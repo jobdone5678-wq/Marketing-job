@@ -1,8 +1,16 @@
+import { idRoot } from './formDom';
 // How a form control is named for a person: the label text the autofill matches questions by.
 import { collapse, isChoicePlaceholder, isComboWidget, isLocationRejection, isOnScreen } from './comboWidget';
 import { normalizeLabel } from './fieldKeys';
 import { demographicKey, isCommunitySelfIdQuestion } from '../../src/lib/profile/demographic-preferences';
 import type { Fillable } from './form';
+
+export const EDITOR = '[contenteditable="true" i], [contenteditable="plaintext-only" i], [contenteditable=""]';
+const autocompleteLabels = new Map(Object.entries({
+  'given-name': 'First name', 'family-name': 'Last name', name: 'Full name',
+  email: 'Email', tel: 'Phone', 'postal-code': 'Postal code', 'country-name': 'Country of residence',
+  'address-level1': 'State', 'address-level2': 'City',
+}));
 
 /** Best-effort human label for a control, in decreasing reliability. */
 export function extractLabel(el: Fillable): string {
@@ -22,7 +30,7 @@ export function extractLabel(el: Fillable): string {
 
   const placeholder = collapse(el.getAttribute('placeholder'));
   const ariaLabel = collapse(el.getAttribute('aria-label'));
-  const ariaHeading = textFromIds(el.ownerDocument, el.getAttribute('aria-labelledby'));
+  const ariaHeading = textFromIds(idRoot(el), el.getAttribute('aria-labelledby'));
   return (
     (placeholderText(ariaHeading) ? '' : ariaHeading) ||
     // LinkedIn names a radio after its QUESTION; the option's own words sit beside it.
@@ -30,8 +38,8 @@ export function extractLabel(el: Fillable): string {
     // A typeahead often repeats its placeholder as aria-label; the visible label is the question.
     (ariaLabel === placeholder || placeholderText(ariaLabel) ? '' : ariaLabel) ||
     visibleTextBeside(el, 'label') ||
-    (!choiceType(el) && (isChoice || [fromLabels, ariaHeading, ariaLabel, placeholder].some(placeholderText))
-      ? nearbyPrompt(el, isChoice) : '') ||
+    (!choiceType(el) ? nearbyPrompt(el, isChoice) : '') ||
+    (!placeholder || placeholderText(placeholder) ? autocompleteLabels.get(el.getAttribute('autocomplete')?.trim().toLowerCase() ?? '') : '') ||
     placeholder ||
     ariaLabel ||
     (choiceType(el) ? collapse(labelText(el)) : '') ||
@@ -42,7 +50,7 @@ export function extractLabel(el: Fillable): string {
 
 const genericPrompt = /^(?:(?:type|enter|write) (?:(?:your|an?) (?:response|answer)(?:\s+here)?|here))[. …]*$/i;
 const questionPrompt = /\?\s*\*?$|^(?:describe|explain|tell us|share|provide|list)\b/i;
-const namedControl = 'input:not([type="hidden"]), select, textarea, [role="combobox"], [role="checkbox"], [role="radio"], [aria-haspopup="listbox"]';
+const namedControl = `input:not([type="hidden"]), select, textarea, ${EDITOR}, [role="combobox"], [role="checkbox"], [role="radio"], [aria-haspopup="listbox"]`;
 const helperTags = 'p, span, div, small';
 const headingTags = 'label, legend, h1, h2, h3, h4, h5, h6';
 const liveOrErrorSelector = '[role="status"], [role="alert"], [aria-live]:not([aria-live="off"])';
@@ -67,7 +75,7 @@ export function extractHelperText(el: Fillable, questionLabel: string): string {
   for (const id of rawIds) {
     if (seenIds.has(id) || errIds.has(id)) continue;
     seenIds.add(id);
-    const node = el.ownerDocument.getElementById(id);
+    const node = idRoot(el).getElementById(id);
     if (!node || isExcludedHelperNode(node, el, true)) continue;
     const text = cleanHelperText(node, el, questionLabel);
     if (text && !fromDescribedBy.includes(text)) fromDescribedBy.push(text);
@@ -189,7 +197,7 @@ function labelText(label: Element): string {
 }
 
 /** The joined text of the elements an `aria-labelledby`-style id list names. */
-export function textFromIds(doc: Document, ids: string | null): string {
+export function textFromIds(doc: Document | ShadowRoot, ids: string | null): string {
   if (!ids) return '';
   return ids
     .split(/\s+/)
@@ -234,7 +242,7 @@ export function extractSection(el: Fillable, questionLabel: string): string {
     if (node.matches('body, html')) break;
     if (node.matches('fieldset, section, [role="region"], [role="group"], [data-section]')) {
       const aria =
-        textFromIds(el.ownerDocument, node.getAttribute('aria-labelledby')) ||
+        textFromIds(idRoot(el), node.getAttribute('aria-labelledby')) ||
         collapse(node.getAttribute('aria-label'));
       const ariaSection = accept(aria);
       if (ariaSection) return ariaSection;

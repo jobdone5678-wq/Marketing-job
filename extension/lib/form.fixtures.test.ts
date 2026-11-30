@@ -65,15 +65,17 @@ describe.each([
       'E-Mail *': 'email',
       'Telefon *': 'phone',
       'Wie ist Ihre Kündigungsfrist? *': 'noticePeriod',
+      'Bitte geben Sie Ihren Gehaltswunsch an *': 'desiredSalary',
     } as Record<string, string>,
     ids: {
       'Wie ist Ihre Kündigungsfrist? *': 'id13',
+      'Bitte geben Sie Ihren Gehaltswunsch an *': 'id14',
       'Vorname *': 'id3',
       'Nachname *': 'id4',
       'E-Mail *': 'id6',
       'Telefon *': 'id9',
     } as Record<string, string>,
-    untouched: ['id1', 'idb', 'id14'],
+    untouched: ['id1', 'idb'],
   },
 ])('$name fixture', ({ file, labels, matched, ids, untouched }) => {
   beforeEach(() => load(file));
@@ -110,14 +112,13 @@ describe.each([
   });
 });
 
-describe('softgarden question-shaped labels', () => {
-  beforeEach(() => load('softgarden-de.html'));
+it('finds the Personio résumé picker when the native input is hidden behind its upload button', () => {
+  load('personio-de.html');
+  input('doc-input-cv').hidden = true;
+  expect(extractUploads(document).filter((upload) => upload.resume)).toEqual([{ form: 0, resume: true }]);
+});
 
-  // A short synonym has to open the label, so a full question around it never matches
-  // ('gehaltswunsch') unless the whole question is a synonym too ('wie ist ihre kündigungsfrist'). The short case is
-  // left to the agent path; this test documents the boundary rather than hiding it.
-  it('match only on a long synonym', () => {
-    expect(matchFieldKey('Wie ist Ihre Kündigungsfrist? *')).toBe('noticePeriod');
-    expect(matchFieldKey('Bitte geben Sie Ihren Gehaltswunsch an *')).toBeNull();
-  });
+it('matches a personal website without treating an employer website as the candidate’s', () => {
+  expect(matchFieldKey('Personal Website')).toBe('portfolio');
+  expect(matchFieldKey('Employer Website')).toBeNull();
 });

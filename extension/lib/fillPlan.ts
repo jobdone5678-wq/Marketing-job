@@ -24,18 +24,18 @@ export function looksLikeApplication(uploads: { form: number }[], easyApply = fa
  *
  * Both the frame and the form identify the group: an ATS iframe numbers its own
  * forms from zero, so the frame alone would merge two unrelated first forms.
- * When the upload names a group holding no questions — a page rendering them
- * outside its form element — every field is kept, because filling nothing at all
- * is the worse answer.
+ * An upload-only step has no text questions in its scope.
  */
-export function scopeToApplication<T extends { frame: number; form: number }>(
+export function scopeToApplication<T extends { frame: number; form: number; applicationForm?: true }>(
   fields: T[],
   uploads: { frame: number; form: number }[],
 ): T[] {
   const [target] = uploads;
-  if (!target) return fields;
-  const scoped = fields.filter((f) => f.frame === target.frame && f.form === target.form);
-  return scoped.length > 0 ? scoped : fields;
+  if (!target) {
+    const marked = fields.filter((field) => field.applicationForm);
+    return marked.length ? marked : fields;
+  }
+  return fields.filter((f) => f.frame === target.frame && f.form === target.form);
 }
 
 /**

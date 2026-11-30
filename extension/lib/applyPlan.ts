@@ -99,7 +99,7 @@ export function showsApplicationForm(
    *  says a LinkedIn Easy Apply dialog is open, whose one-question steps are short. */
   evidence: { filled?: boolean; easyApply?: boolean } = {},
 ): boolean {
-  if (uploads.length > 0 || evidence.filled || evidence.easyApply) return true;
+  if (uploads.length > 0 || fields.some((field) => field.applicationForm) || evidence.filled || evidence.easyApply) return true;
   return fields.filter((f) => f.label.trim() !== '').length >= QUESTIONNAIRE_SIZE;
 }
 

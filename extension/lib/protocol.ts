@@ -41,6 +41,7 @@ export type OptionsState = 'loaded' | 'deferred' | 'empty' | 'unknown';
  * `legend` is one field offering their labels as `options` — see `Question`.
  */
 export interface FormField {
+  applicationForm?: true;
   /** Unique question identifier within the captured form snapshot. */
   fieldId?: string;
   /** Snapshot identifier produced by `extractForm` for staleness/recapture checks. */

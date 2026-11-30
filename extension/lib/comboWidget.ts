@@ -1,3 +1,4 @@
+import { idRoot } from './formDom';
 // How a custom combobox widget is recognised and read — its listbox, its option nodes,
 // the values it displays — split out of form.ts.
 import type { Fillable } from './form';
@@ -46,7 +47,7 @@ export function comboListbox(el: Element): Element | null {
   const ids = [el, owner].flatMap((node) =>
     [node?.getAttribute('aria-controls'), node?.getAttribute('aria-owns')].flatMap((value) => value?.split(/\s+/) ?? []),
   ).filter(Boolean);
-  const named = ids.map((id) => el.ownerDocument.getElementById(id)).filter((node): node is HTMLElement => !!node);
+  const named = ids.map((id) => idRoot(el).getElementById(id)).filter((node): node is HTMLElement => !!node);
   const listbox = named.find((n) => n.getAttribute('role') === 'listbox' || n.querySelector('[role="option"]'));
   return listbox ?? owner?.querySelector('[role="listbox"]') ?? null;
 }
@@ -114,7 +115,7 @@ export function isLocationRejection(text: string | null): boolean {
 function hasLocationRejection(widget: Element): boolean {
   const described = widget.getAttribute('aria-describedby')?.split(/\s+/) ?? [];
   if (described.some((id) => {
-    const node = widget.ownerDocument.getElementById(id);
+    const node = idRoot(widget).getElementById(id);
     return node && isLocationRejection(node.textContent) && isOnScreen(node);
   })) return true;
 

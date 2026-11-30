@@ -1,3 +1,4 @@
+import { pageForms } from './formDom';
 /**
  * The four primitives that drive a custom-widget combobox the way a person does:
  * open it, read what it actually offers, choose one, confirm what got committed.
@@ -199,11 +200,11 @@ function findWidget(
   form?: number,
   fieldId?: string,
 ): { widget: Element | null; status: 'not_found' | 'ambiguous' } {
-  const forms = form === undefined ? [] : Array.from(doc.querySelectorAll('form'));
+  const forms = form === undefined ? [] : pageForms(doc);
   const byId = fieldId ? questionsById(doc).get(fieldId) : undefined;
-  const candidates = byId ? [byId] : collectQuestions(doc);
+  const candidates = fieldId ? (byId ? [byId] : []) : collectQuestions(doc);
   const widgets = candidates
-    .filter((q) => byId || normalizeLabel(q.label) === normalizeLabel(label))
+    .filter((q) => normalizeLabel(q.label) === normalizeLabel(label))
     .map((q) => q.controls[0])
     .filter((control) => form === undefined || formIndex(control, forms) === form)
     .filter(isComboWidget);

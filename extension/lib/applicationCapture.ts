@@ -162,9 +162,8 @@ export function applicationReceiptEvidence(doc: Document): string | undefined {
     return 'Your application was sent';
   const lever = leverHost(host) && /^\/[^/]+\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}(?:\/|$)/i.test(doc.location?.pathname ?? '');
   const headings = 'main h1, main h2, h1, [role=heading], [role=alert], [role=status], [role=dialog] h2, dialog[open] h2';
-  const signals = doc.querySelectorAll(lever
-    ? headings + ', .application-confirmation, .application-submitted, [data-qa="confirmation-page"], .confirmation-section, .lever-confirmation'
-    : headings);
+  const confirmations = ', .application-confirmation, .application-submitted, [data-qa="confirmation-page"]';
+  const signals = doc.querySelectorAll(headings + confirmations + (lever ? ', .confirmation-section, .lever-confirmation' : ''));
   for (const element of signals) {
     const text = cleanText(element.textContent);
     if (!uncertainText.test(text)) {

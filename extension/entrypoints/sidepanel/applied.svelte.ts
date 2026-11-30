@@ -237,6 +237,7 @@ export class AppliedTracker {
       first &&
       page &&
       (upload ||
+        this.form.formFields.some((field) => field.applicationForm) ||
         this.form.easyApply ||
         this.form.formFilled ||
         continuing ||

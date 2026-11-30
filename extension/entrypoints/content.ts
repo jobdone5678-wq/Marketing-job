@@ -2,6 +2,8 @@ import { startErrorTelemetry } from '../lib/telemetry';
 import { extractSnapshot, hasJobPostingMarkup } from '../lib/scraper';
 import { attachSavedResume, clearUserEdited, extractForm, extractUploads, fillByLabel, markUserEdited } from '../lib/form';
 import { revealField } from '../lib/revealField';
+import { EDITOR } from '../lib/formLabel';
+import { formRoots, pageForms } from '../lib/formDom';
 import { easyApplyDialog, easyApplyOnResumeStep, easyApplySent, linkedInPostingClosed } from '../lib/easyApply';
 import { isNextkinhrOrigin } from '../lib/nextkinhr';
 import { runStep } from '../lib/combobox';
@@ -29,9 +31,10 @@ const notifyPanel = () => {
 /** Whether a node is, or contains, something the panel would ask about. Keeps the
  *  observer below from waking the panel for every unrelated re-render — an ATS
  *  page swaps nodes constantly. */
+const stepControls = `input, select, textarea, ${EDITOR}, [role="combobox"], [role="checkbox"], [role="radio"], button`;
 function holdsControl(node: Node): boolean {
   if (!(node instanceof Element)) return false;
-  return node.matches('input, select, textarea') || node.querySelector('input, select, textarea') !== null;
+  return node.matches(stepControls) || node.querySelector(stepControls) !== null;
 }
 
 /**
@@ -68,6 +71,7 @@ export default defineContentScript({
           // The frame tag is stamped by the background relay, which is the only
           // side that knows this frame's id. The document key binds résumé
           // attachment to the same document that exposed the upload.
+          observeFormRoots(document);
           const fields = extractForm(document);
           return Promise.resolve<RuntimeMessage>({
             kind: 'FORM',
@@ -122,8 +126,8 @@ export default defineContentScript({
 
     const announce = debounce(notifyPanel, FORM_CHANGE_QUIET_MS);
     const onUserControlEvent = (event: Event) => {
-      if (event.isTrusted && event.target instanceof Element) {
-        const el = event.target;
+      const el = event.composedPath()[0];
+      if (event.isTrusted && el instanceof Element) {
         if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) {
           markUserEdited(el);
         } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
@@ -137,31 +141,31 @@ export default defineContentScript({
     };
     document.addEventListener('input', onUserControlEvent, true);
     document.addEventListener('change', onUserControlEvent, true);
-    document.addEventListener('submit', (event) => {
-      if (!(event.target instanceof HTMLFormElement) || isNextkinhrOrigin(location.origin)) return;
-      const form = Array.from(document.querySelectorAll('form')).indexOf(event.target);
+    const onFormSubmit = (event: Event) => {
+      if (!(event.target instanceof HTMLFormElement) || event.target.getRootNode() !== event.currentTarget || isNextkinhrOrigin(location.origin)) return;
+      const form = pageForms(document).indexOf(event.target);
       if (form < 0) return;
       const answers = collectApplicationAnswers(extractForm(document).filter((field) => field.form === form), true);
       void browser.runtime.sendMessage({
         kind: 'APPLICATION_SUBMITTING', form, answers, page: observeApplicationPage(document),
       } satisfies RuntimeMessage).catch(() => {});
-    }, true);
+    };
 
     // A form the page renders later — the next step of an ATS application, an
     // "Apply" button expanding one in place — arrives with no page load and no
     // typing, so neither the panel's tab listeners nor the two above would ever
     // notice it.
     //
-    // Only a change in HOW MANY controls the page holds is announced. A React ATS
-    // form re-renders its inputs constantly, and announcing every re-render kept
-    // the panel re-reading the form without pause — which is what starved its
-    // reads and left the checklist permanently absent. Typing is already covered
-    // by the two listeners above, where the count does not change.
-    let controlCount = document.querySelectorAll('input, select, textarea').length;
-    const announceIfCountChanged = debounce(() => {
-      const count = document.querySelectorAll('input, select, textarea').length;
-      if (count === controlCount) return;
-      controlCount = count;
+    // A wizard can replace one question with another without changing the control count.
+    const stepSignature = () => JSON.stringify([
+      extractForm(document).map((f) => [f.fieldId, f.label, f.type, f.widgetType, f.required, f.applicationForm, f.options]),
+      extractUploads(document),
+    ]);
+    let previousStep: string | undefined;
+    const announceIfStepChanged = debounce(() => {
+      const current = stepSignature();
+      if (current === previousStep) return;
+      previousStep = current;
       notifyPanel();
     }, FORM_CHANGE_QUIET_MS);
     // LinkedIn closing the posting (its apply button disabled, a notice added) adds no control,
@@ -180,22 +184,41 @@ export default defineContentScript({
       postingClosed = closed;
       notifyPanel();
     }, FORM_CHANGE_QUIET_MS);
-    new MutationObserver((records) => {
+    const observer = new MutationObserver((records) => {
       if (onLinkedIn) announceIfClosedChanged();
       announceIfReceiptChanged();
       for (const record of records) {
-        if ([...record.addedNodes, ...record.removedNodes].some(holdsControl)) {
-          announceIfCountChanged();
-          return;
+        for (const node of record.addedNodes) {
+          if (node instanceof Element && (node.shadowRoot || node.childElementCount)) {
+            if (observeFormRoots(node.shadowRoot ?? node)) announceIfStepChanged();
+          }
+        }
+        const element = record.target instanceof Element ? record.target : record.target.parentElement;
+        if ((record.type === 'attributes' && holdsControl(record.target)) ||
+            element?.closest('label, legend, [role="heading"], option') ||
+            [...record.addedNodes, ...record.removedNodes].some(holdsControl)) {
+          announceIfStepChanged();
         }
       }
-    }).observe(document.documentElement, {
+    });
+    const options: MutationObserverInit = {
       childList: true,
       subtree: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ['disabled', 'aria-disabled', 'open', 'hidden', 'aria-hidden'],
-    });
+      attributeFilter: ['disabled', 'aria-disabled', 'readonly', 'aria-readonly', 'open', 'hidden', 'inert', 'aria-hidden', 'aria-label', 'aria-labelledby', 'required', 'aria-required', 'contenteditable'],
+    };
+    function observeFormRoots(root: Document | ShadowRoot | Element) {
+      let found = false;
+      for (const scope of formRoots(root)) {
+        if (scope instanceof Element) continue;
+        found = true;
+        observer.observe(scope, options);
+        scope.addEventListener('submit', onFormSubmit, true);
+      }
+      return found;
+    }
+    observeFormRoots(document);
     // A full navigation can finish before the new frame's message listener is ready.
     notifyPanel();
   },

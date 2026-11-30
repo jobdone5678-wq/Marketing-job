@@ -7,6 +7,16 @@ import { labeledInput, must, reset, formWith } from './test-utils';
 describe('extractForm', () => {
   beforeEach(reset);
 
+  it.each(['aria-label="Employment application"', 'id="job-application-form"', 'aria-labelledby="heading"', ''])(
+    'isolates an upload-free application step from a signup (%s)', (attributes) => {
+      document.body.innerHTML = `<h2 id="heading">Job application</h2>
+        <form aria-label="Job alerts"><label>Email<input></label><button>Subscribe</button></form>
+        <form ${attributes}><label>Phone<input></label><button type="submit">${attributes ? 'Continue' : 'Submit application'}</button></form>`;
+      const fields = extractForm(document).map((field) => ({ ...field, frame: 0 }));
+      expect(scopeToApplication(fields, []).map((field) => field.label)).toEqual(['Phone']);
+    },
+  );
+
   it('indexes fillable fields with their label, type and required flag', () => {
     labeledInput('fn', 'First Name', { type: 'text', name: 'first', required: '' });
     labeledInput('em', 'Email Address', { type: 'email', name: 'email' });
@@ -102,7 +112,7 @@ describe('extractUploads', () => {
 
   it('attaches a saved PDF to the scoped résumé field and preserves existing files', () => {
     document.body.innerHTML = `
-      <form><label>Résumé <input type="file" accept=".pdf"></label>
+      <form><label for="cv">Résumé</label><input hidden id="cv" type="file" accept=".pdf">
       <label>Cover letter <input type="file" accept=".pdf"></label></form>
       <form><label>Résumé <input type="file"></label></form>
     `;
@@ -162,10 +172,8 @@ describe('scopeToApplication', () => {
     expect(scopeToApplication(framed, [{ frame: 18, form: 0 }])).toEqual([{ frame: 18, form: 0, label: 'First Name' }]);
   });
 
-  it('keeps every field when the upload names a group holding none', () => {
-    // Rather than fill nothing at all: a page that renders its questions outside
-    // the form the upload sits in is unusual, but silence would be worse.
-    expect(scopeToApplication(fields, [{ frame: 3, form: 9 }])).toEqual(fields);
+  it('keeps unrelated fields outside an upload-only step', () => {
+    expect(scopeToApplication(fields, [{ frame: 3, form: 9 }])).toEqual([]);
   });
 });
 

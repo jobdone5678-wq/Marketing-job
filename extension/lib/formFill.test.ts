@@ -24,6 +24,7 @@ vi.mock('./nextkinhr', async () => {
 vi.mock('./analytics', () => ({ track: vi.fn() }));
 
 import { runAutofill, type FillPanel } from './formFill';
+import { extractForm, fillByLabel } from './form';
 import { isAutofillProse } from './autofillSafety';
 import {
   ExtensionApiError,
@@ -293,6 +294,56 @@ describe('deterministicAutofill job-alert guard', () => {
       vi.useRealTimers();
     }
   }
+
+  it.each(['document', 'nested web component'])('fills an unbranded application in a %s and rescans conditional questions', async (layout) => {
+    document.body.innerHTML = '<form><label>Email<input id="alert"></label></form><main></main>';
+    const mount = document.querySelector('main')!;
+    const root = layout === 'document' ? mount : mount.attachShadow({ mode: 'open' });
+    root.innerHTML = '<section></section>';
+    const section = root.querySelector('section')!;
+    const container = layout === 'document' ? section : section.attachShadow({ mode: 'open' });
+    container.innerHTML = `
+      <form>
+        <div><input autocomplete="given-name"></div><div><input autocomplete="family-name"></div>
+        <input aria-label="Email" type="email"><input aria-label="Phone" type="tel">
+        <label>Postal code<input></label>
+        <label>Are you legally authorized to work in Canada?<select><option value="">Choose</option><option>Yes</option></select></label>
+        <label>Preferred shift<select><option value="">Choose</option><option>Morning</option></select></label>
+        <fieldset><legend>Travel preference?</legend><label><input type="radio" name="travel">Often</label>
+          <label><input type="radio" name="travel">Never</label></fieldset>
+        <fieldset><legend>Which teams?</legend><label><input type="checkbox">Support</label>
+          <label><input type="checkbox">Operations</label></fieldset>
+        <div><span>Describe a project you led</span><div contenteditable="true" role="textbox"></div></div>
+        <label>Password<input type="password"></label><label>Notes<input readonly></label></form>`;
+    const application = container.querySelector('form')!;
+    application.querySelectorAll('select')[1]!.addEventListener('change', () => {
+      application.insertAdjacentHTML('beforeend', '<label>Preferred weekday<input></label>');
+    });
+    const data = { first_name: 'Ada', last_name: 'Example', email: 'ada@example.test', phone: '5550100', postal_code: '10001', authorized_countries: 'CA' };
+    vi.mocked(getAutofillSessionProfile).mockResolvedValueOnce({
+      data: data as Awaited<ReturnType<typeof getAutofillSessionProfile>>['data'], meta: { candidateId: 'candidate' },
+    });
+    vi.mocked(getAutofillSettings).mockResolvedValueOnce({ mode: 'server', configVersion: 1 });
+    const planned = new Map([['Are you legally authorized to work in Canada?', 'Yes'], ['Preferred shift', 'Morning'], ['Travel preference?', 'Often'],
+      ['Which teams?', 'Support, Operations'], ['Preferred weekday', 'Friday']]);
+    vi.mocked(requestAutofillPlan).mockImplementation(async ({ fields }) => ({
+      ok: true, executableFills: fields.filter((f) => planned.has(f.label)).map((f) =>
+        ({ fieldId: f.id!, label: f.label, value: planned.get(f.label)!, grounded: true })),
+    }));
+    vi.mocked(generateAutofillAnswer).mockResolvedValueOnce({ ok: true, answer: 'I led a migration.' });
+    sendMessage.mockImplementation(async (m) => {
+      if (m.kind === 'GET_FRAMED_FORM') return { kind: 'FRAMED_FORM', uploads: [],
+        fields: extractForm(document).map((f) => ({ ...f, frame: 0 })) };
+      if (m.kind === 'FILL_BY_LABEL') return { kind: 'FILL_OUTCOMES', outcomes: fillByLabel(document, m.fills) };
+      return undefined;
+    });
+    await runWithTimers(makePanel().panel);
+    const values = Array.from(application.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input, select')).map((el) =>
+      el instanceof HTMLInputElement && ['radio', 'checkbox'].includes(el.type) ? el.checked : el.value);
+    expect(values).toEqual(['Ada', 'Example', 'ada@example.test', '5550100', '10001', 'Yes', 'Morning', true, false, true, true, '', '', 'Friday']);
+    expect(application.querySelector('[contenteditable]')?.textContent).toBe('I led a migration.');
+    expect(document.querySelector<HTMLInputElement>('#alert')?.value).toBe('');
+  });
 
   it('(a) executes typeahead location combobox and linked boolean_buttons sponsorship in DOM order, skipping when combobox fails to commit, and re-planning on country mismatch', async () => {
     const locLabel = 'Which country do you intend to work from?';

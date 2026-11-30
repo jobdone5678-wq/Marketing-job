@@ -126,7 +126,11 @@ export async function withUpstreamTransientRetry<T>(
       throw new ProviderError('Autofill global deadline exceeded', 504, 'TIMEOUT', undefined, 'TIMEOUT');
     }
     try {
-      return await run();
+      const result = await run();
+      if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+        throw new ProviderError('Autofill global deadline exceeded', 504, 'TIMEOUT', undefined, 'TIMEOUT');
+      }
+      return result;
     } catch (err) {
       if (!isUpstreamTransientError(err) || attempt >= delaysMs.length || signal?.aborted) {
         throw err;

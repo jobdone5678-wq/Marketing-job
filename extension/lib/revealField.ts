@@ -1,3 +1,4 @@
+import { pageForms } from './formDom';
 // Scrolling a form field into view and outlining it for a moment, on the side panel's request.
 
 import { collectQuestions, findQuestion, unfillableLabels } from './form';
@@ -43,7 +44,7 @@ export function revealField(
   const resolved = findQuestion(
     unfillableLabels(doc),
     collectQuestions(doc),
-    Array.from(doc.querySelectorAll('form')),
+    pageForms(doc),
     label,
     form,
   );

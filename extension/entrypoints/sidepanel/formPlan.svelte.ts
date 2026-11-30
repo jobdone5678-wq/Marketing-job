@@ -166,7 +166,7 @@ export class FormPlan {
     // application and a job-alert signup each have their own "Email". With no
     // upload to scope by — every step of an ATS form after the first — the page's
     // questions ARE the form.
-    this.formFields = reply.uploads.length > 0 ? scopeToApplication(reply.fields, reply.uploads) : reply.fields;
+    this.formFields = scopeToApplication(reply.fields, reply.uploads);
     this.plan = buildPlan(this.formFields);
   }
 

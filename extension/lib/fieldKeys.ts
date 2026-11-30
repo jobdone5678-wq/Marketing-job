@@ -65,7 +65,7 @@ const FIELD_SYNONYMS: Record<string, string[]> = {
   postalCode: ['postal code', 'zip', 'zip code', 'pincode', 'pin code', 'plz', 'postleitzahl'],
   linkedin: ['linkedin'],
   github: ['github'],
-  portfolio: ['portfolio', 'website', 'personal site', 'webseite', 'homepage'],
+  portfolio: ['portfolio', 'website', 'personal site', 'personal website', 'webseite', 'homepage'],
   // The candidate's own screening answers (internal/screeninganswers), not a
   // boolean "are you authorized to work" question — that asks something the
   // profile does not carry an answer to, so it stays unmatched rather than
@@ -110,6 +110,7 @@ const FIELD_SYNONYMS: Record<string, string[]> = {
     'gehaltsvorstellung',
     'gehaltsvorstellungen',
     'gehaltswunsch',
+    'bitte geben sie ihren gehaltswunsch an',
     'gewünschtes gehalt',
     'ihre gehaltsvorstellung',
   ],

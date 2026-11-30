@@ -1,3 +1,4 @@
+import { idRoot, pageForms, queryFormDom } from './formDom';
 /**
  * The extension's "eyes + hands" for a page's form: a serialisable observation
  * (extractForm) the agent can reason over, and an executor (fillByLabel) that
@@ -13,7 +14,7 @@ import { collapse, COMBO_TRIGGER, comboOptions, displayedValues, isComboWidget, 
 import type { FieldTag, FormField, LabelFill, FillOutcome, FillStatus, OptionsState, ResumeAttachmentStatus, SavedResumeFile, Upload, WidgetType } from './protocol';
 import type { AutofillProfile } from './nextkinhr';
 import { easyApplyDialog, easyApplyFieldError, isStoredResumeChoice } from './easyApply';
-import { choiceType, extractHelperText, extractLabel, extractPlaceholder, extractSection, precedingPrompt, textFromIds } from './formLabel';
+import { choiceType, EDITOR, extractHelperText, extractLabel, extractPlaceholder, extractSection, precedingPrompt, textFromIds } from './formLabel';
 import { demographicKey, isCommunitySelfIdQuestion } from '../../src/lib/profile/demographic-preferences';
 import { asksVisaSponsorship, binaryChoice, formatAuthorizedCountries, matchChoice, matchFieldKey, normalizeLabel, workAuthorizationCountry } from './fieldKeys';
 
@@ -84,9 +85,10 @@ function isBooleanButtonSelected(btn: HTMLButtonElement): boolean {
  */
 function collectFillable(doc: Document): Fillable[] {
   const easyApply = easyApplyDialog(doc);
-  const all = Array.from((easyApply ?? doc).querySelectorAll<Fillable>(`input, select, textarea, button, ${COMBO_TRIGGER}, ${CHOICES}`));
+  const all = queryFormDom<Fillable>(easyApply ?? doc, `input, select, textarea, button, ${EDITOR}, ${COMBO_TRIGGER}, ${CHOICES}`);
   return all.filter((el) => {
-    if (el.matches(':disabled') || el.closest('[aria-disabled="true"]')) return false;
+    if (el.matches(':disabled, [readonly]') || el.closest('[inert], [aria-disabled="true"], [aria-readonly="true"]')) return false;
+    if (el.matches(EDITOR) && (el.parentElement?.closest(EDITOR) || el.querySelector('input, select, textarea, button, [contenteditable="false"]'))) return false;
     if (el instanceof HTMLButtonElement && /^(submit|reset)$/i.test(el.getAttribute('type') ?? '')) return false;
     if (el.matches(COMBO_TRIGGER) && el.querySelector('input:not([type="hidden"]), select, textarea')) return false;
     if (!(el instanceof HTMLInputElement) && choiceType(el) && el.querySelector(CHOICES)) return false;
@@ -170,7 +172,7 @@ function inferWidgetType(controls: Question['controls']): WidgetType {
   if (controls.length > 1) return choiceType(el) === 'checkbox' ? 'checkbox_group' : 'radio';
   if (isComboWidget(el)) return 'combobox';
   if (el instanceof HTMLSelectElement) return 'select';
-  if (el instanceof HTMLTextAreaElement) return 'textarea';
+  if (el instanceof HTMLTextAreaElement || el.matches(EDITOR)) return 'textarea';
   const choice = choiceType(el);
   if (choice === 'radio') return 'radio';
   if (choice === 'checkbox') return 'checkbox';
@@ -245,7 +247,7 @@ function booleanButtonGroup(el: HTMLButtonElement): { container: Element; questi
     while (branch.parentElement && branch.parentElement !== container) branch = branch.parentElement;
 
     const ariaQuestion =
-      textFromIds(el.ownerDocument, container.getAttribute('aria-labelledby')) ||
+      textFromIds(idRoot(el), container.getAttribute('aria-labelledby')) ||
       collapse(container.getAttribute('aria-label')) ||
       collapse(Array.from(container.children).find((c) => c.tagName === 'LEGEND')?.textContent);
 
@@ -369,7 +371,7 @@ function labelledContainer(el: Element): { container: Element; question: string 
   for (let group = el.closest(selector); group; group = group.parentElement?.closest(selector) ?? null) {
     const legend = Array.from(group.children).find((c) => c.tagName === 'LEGEND');
     const question =
-      textFromIds(el.ownerDocument, group.getAttribute('aria-labelledby')) ||
+      textFromIds(idRoot(el), group.getAttribute('aria-labelledby')) ||
       collapse(group.getAttribute('aria-label')) || collapse(legend?.textContent);
     if (question) return { container: group, question };
   }
@@ -392,16 +394,34 @@ function isHidden(el: Fillable): boolean {
 
 /** Serialises the page's form into indexed FormFields. Pure over the document. */
 export function extractForm(doc: Document): FormField[] {
-  const forms = Array.from(doc.querySelectorAll('form'));
+  const forms = pageForms(doc);
   const snapshotId = `snap_${++snapshotSeq}`;
+  const applicationForms = forms.map((form) => {
+    const name = form.getAttribute('aria-label') || textFromIds(idRoot(form), form.getAttribute('aria-labelledby')) || form.id;
+    if (/^(?:job|employment)[\s_-]*application(?:[\s_-]*form)?$/i.test(name.trim())) return true;
+    return Array.from(form.elements).some((el) => {
+      if (!(el instanceof HTMLButtonElement || el instanceof HTMLInputElement) || el.type !== 'submit' || isHidden(el)) return false;
+      const label = el.getAttribute('aria-label') || (el instanceof HTMLInputElement ? el.value : el.textContent);
+      return /^(?:submit|send) (?:my |your |job )?application$/i.test(label?.trim() ?? '');
+    });
+  });
   const seenFieldIds = new Map<string, number>();
   const questions = collectQuestions(doc);
   const fields = questions.map((q, i) => {
     const field = describeQuestion(q, i, forms);
+    if (applicationForms[field.form]) field.applicationForm = true;
     field.snapshotId = snapshotId;
     field.fieldId = assignUniqueFieldId(q, field, seenFieldIds);
     return field;
   });
+  // Upload-free screening steps often expose only their questions as application evidence.
+  const employmentForms = new Set(fields.filter((f) => f.form >= 0 &&
+    /\b(?:authorized|eligible|legally permitted) to (?:legally )?work\b|\b(?:require|need)\b.{0,40}\bsponsorship\b/i.test(f.label)).map((f) => f.form));
+  const corroborated = new Set(fields.filter((f) => employmentForms.has(f.form) &&
+    /\b(?:first name|last name|years of experience|notice period|salary expectations|earliest start date)\b/i.test(f.label)).map((f) => f.form));
+  for (const field of fields) {
+    if (corroborated.has(field.form)) field.applicationForm = true;
+  }
   annotateParentFieldIds(questions, fields);
   return fields;
 }
@@ -497,15 +517,23 @@ export function extractUploads(doc: Document): Upload[] {
 }
 
 function uploadInputs(doc: Document) {
-  const forms = Array.from(doc.querySelectorAll('form'));
-  return Array.from(doc.querySelectorAll<HTMLInputElement>('input[type="file"]'))
-    .filter((input) => !input.matches(':disabled, [aria-disabled="true"]') && !isHidden(input))
+  const forms = pageForms(doc);
+  return queryFormDom<HTMLInputElement>(doc, 'input[type="file"]')
+    .filter((input) => !input.matches(':disabled, [aria-disabled="true"]'))
     .map((input) => {
       const label = [extractLabel(input), input.name, input.id].join(' ')
         .normalize('NFD').replace(/\p{M}/gu, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ');
       const resume = /\b(?:resume|curriculum vitae|cv|lebenslauf)\b/i.test(label) &&
         !/\b(?:cover letter|coverletter|references?|transcript|portfolio)\b/i.test(label);
       return { input, form: formIndex(input, forms), resume };
+    })
+    .filter(({ input, resume }) => {
+      if (!isHidden(input)) return true;
+      if (!resume || input.parentElement?.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+      if (Array.from(input.labels ?? []).some((label) => !isHidden(label) && label.textContent?.trim())) return true;
+      const trigger = input.previousElementSibling;
+      return trigger instanceof HTMLButtonElement && trigger.type === 'button' && !trigger.disabled &&
+        !isHidden(trigger) && /upload|attach|choose file|datei hinzufügen/i.test(trigger.textContent ?? '');
     });
 }
 
@@ -540,9 +568,12 @@ export function attachSavedResume(doc: Document, form: number, resume: SavedResu
   }
 }
 
+const shadowScopes = new WeakMap<ShadowRoot, number>();
+let nextShadowScope = -2;
+
 /**
  * The index of the form a control answers within, or -1 when it sits outside
- * one.
+ * one in the document. A formless web component has its own negative scope.
  *
  * Asked of the control itself rather than of the tree around it. `.form` is the
  * form owner HTML defines, and a control carrying `form="signup"` answers that
@@ -559,7 +590,18 @@ export function attachSavedResume(doc: Document, form: number, resume: SavedResu
  */
 export function formIndex(el: Fillable, forms: HTMLFormElement[]): number {
   const owner = 'form' in el ? el.form as HTMLFormElement | null : el.closest('form');
-  return owner ? forms.indexOf(owner) : -1;
+  if (owner) return forms.indexOf(owner);
+  const root = el.getRootNode();
+  if (root instanceof ShadowRoot && root.host instanceof HTMLElement) {
+    const outer = formIndex(root.host, forms);
+    if (outer !== -1) return outer;
+    const existing = shadowScopes.get(root);
+    if (existing !== undefined) return existing;
+    const scope = nextShadowScope--;
+    shadowScopes.set(root, scope);
+    return scope;
+  }
+  return -1;
 }
 
 function resolveOptionsState(widget: WidgetType, options: string[] | undefined): OptionsState {
@@ -575,7 +617,7 @@ function describeQuestion({ label, controls, helperText, widgetType }: Question,
   const resolvedWidget = widgetType ?? inferWidgetType(controls);
   const booleanButtons = resolvedWidget === 'boolean_buttons';
   const tag: FieldTag = el instanceof HTMLSelectElement ? 'select' :
-    el instanceof HTMLTextAreaElement ? 'textarea' : 'input';
+    resolvedWidget === 'textarea' ? 'textarea' : 'input';
   const field: FormField = {
     index,
     form: formIndex(el, forms),
@@ -589,7 +631,8 @@ function describeQuestion({ label, controls, helperText, widgetType }: Question,
     // Plenty of forms (LinkedIn Easy Apply's radio groups) mark it only as a trailing
     // asterisk in the question's text.
     required: controls.some((c) => ('required' in c && c.required) || c.getAttribute('aria-required') === 'true') || /\*\s*$/.test(label),
-    value: 'value' in el && typeof el.value === 'string' && !booleanButtons ? el.value : '',
+    value: 'value' in el && typeof el.value === 'string' && !booleanButtons ? el.value :
+      el.matches(EDITOR) ? el.textContent ?? '' : '',
     combo: isComboWidget(el),
     userEdited: controls.some(isUserEdited),
   };
@@ -692,7 +735,7 @@ function verifyWrittenValue(
 export function questionsById(
   doc: Document,
   questions = collectQuestions(doc),
-  forms = Array.from(doc.querySelectorAll('form')),
+  forms = pageForms(doc),
 ): Map<string, Question> {
   const seen = new Map<string, number>();
   const byId = new Map<string, Question>();
@@ -705,7 +748,7 @@ export function questionsById(
 
 export function fillByLabel(doc: Document, fills: LabelFill[]): FillOutcome[] {
   const questions = collectQuestions(doc);
-  const forms = Array.from(doc.querySelectorAll('form'));
+  const forms = pageForms(doc);
   const unfillable = unfillableLabels(doc);
   const questionByFieldId = questionsById(doc, questions, forms);
 
@@ -1044,6 +1087,14 @@ function fillField(el: Fillable, value: string, label = ''): boolean {
     dispatchNative(el);
     return el.value === matches[0].value;
   }
+  if (el.matches(EDITOR)) {
+    if (el.textContent?.trim() || el.querySelector('img, video, audio, iframe, svg')) return false;
+    if (!el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: value }))) return false;
+    el.textContent = value;
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return el.isConnected;
+  }
   if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return false;
   setNativeValue(el, value);
   return true;
@@ -1064,7 +1115,7 @@ export function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value
 }
 
 function dispatchNative(el: Fillable): void {
-  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
 }
 

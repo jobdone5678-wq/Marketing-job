@@ -418,7 +418,7 @@ async function fillApplication(
       return;
     }
     const authorized = force || panel.authorizedTabs?.has(target.tabId) === true;
-    if (!authorized && !looksLikeApplication(observed.uploads, observed.easyApply)) {
+    if (!authorized && !observed.fields.some((field) => field.applicationForm) && !looksLikeApplication(observed.uploads, observed.easyApply)) {
       panel.notice(
         "This doesn't look like the application form. Open the application, or choose Fill it anyway."
       );
@@ -610,7 +610,7 @@ async function fillApplication(
         const value = field.options?.length ? choice(field.options) :
           /^(?:text|textarea|email|tel|url|number|date)$/.test(descriptor.type ?? '') && grounded(entry.answer)
             ? entry.answer : undefined;
-        if (value) bankFills.push({ label: field.label, frame: field.frame, form: field.form, value });
+        if (value) bankFills.push({ fieldId: field.fieldId, label: field.label, frame: field.frame, form: field.form, value });
       }
     }
     if (bankFills.length && !stopped()) await walk(bankFills);
@@ -1048,7 +1048,7 @@ async function fillApplication(
         );
         if (result.ok && result.answer?.trim() && !stopped()) {
           await walk([
-            { label: field.label, value: result.answer, frame: field.frame, form: field.form },
+            { fieldId: field.fieldId, label: field.label, value: result.answer, frame: field.frame, form: field.form },
           ]);
         }
       } catch {

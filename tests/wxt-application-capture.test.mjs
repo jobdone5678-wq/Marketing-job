@@ -218,6 +218,16 @@ test('manual confirmation stays with the original posting and reuses its event a
   assert.equal(app.tracker.asks(false), false);
 });
 
+test('recognizes an external portal confirmation panel outside a form', () => {
+  const { capture } = fixture();
+  const doc = {
+    location: new URL('https://careers.example.test/jobs/123'),
+    querySelectorAll: (selector) => selector.includes('.application-confirmation')
+      ? [{ closest: () => null, getClientRects: () => [1], textContent: 'Thank you for applying.' }] : [],
+  };
+  assert.equal(capture.applicationReceiptEvidence(doc), 'Thank you for applying');
+});
+
 test('rejects uncertain page text and keeps LinkedIn posting identity without session parameters', () => {
   const { capture } = fixture();
   const doc = {

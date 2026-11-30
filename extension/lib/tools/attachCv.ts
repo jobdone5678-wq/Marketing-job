@@ -29,6 +29,7 @@ import type { FramedUpload } from '../protocol';
  * caller reports that as a failure, not this expression.
  */
 export function uploadInputExpression(form: number): string {
+  if (form < -1) return 'null';
   const scope = form >= 0 ? `document.querySelectorAll('form')[${form}]` : 'document';
   const isHidden =
     `(el) => (el.hidden || el.closest('[hidden]')) || ` +

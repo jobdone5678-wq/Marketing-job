@@ -1155,6 +1155,7 @@ test('autofill orchestrator: server-enforced endpoints, feature flag, ownership 
         return db.from(table);
       },
     };
+    seenPlanPayload = null;
     const legacyRes = await executePlan(
       {
         candidateId: CANDIDATE_OWNED,
@@ -1164,7 +1165,8 @@ test('autofill orchestrator: server-enforced endpoints, feature flag, ownership 
       { db: legacyMockDb, fetchFn: planFetch },
     );
     assert.equal(legacyRes.ok, true);
-    assert.equal(seenPlanPayload.profile['demographics.raceEthnicity'], undefined);
+    assert.deepEqual(legacyRes.executableFills, []);
+    assert.equal(seenPlanPayload, null, 'Missing demographic preferences must leave the field unanswered without a provider call');
 
     // Unexpected DB/permission/timeout errors mentioning demographic_preferences must NOT degrade silently
     const failingMockDb = {
