@@ -19,8 +19,11 @@ import { PlanRefused } from './planRefused';
 import { HIRE_ORIGIN } from './auth';
 
 describe('nextkinhrSlugFromUrl', () => {
-  it('extracts the slug from a NextKinHR job URL', () => {
+  it('extracts the slug from a NextKinHR or FreeHire job URL', () => {
     expect(nextkinhrSlugFromUrl('https://nextkinhr.com/jobs/backend-engineer-stripe-abc')).toBe(
+      'backend-engineer-stripe-abc',
+    );
+    expect(nextkinhrSlugFromUrl('https://freehire.me/jobs/backend-engineer-stripe-abc')).toBe(
       'backend-engineer-stripe-abc',
     );
   });
@@ -274,6 +277,8 @@ describe('isNextkinhrOrigin', () => {
   it('classifies a bare origin and a full page URL on it alike', () => {
     expect(isNextkinhrOrigin('https://nextkinhr.com')).toBe(true);
     expect(isNextkinhrOrigin('https://nextkinhr.com/my/profile')).toBe(true);
+    expect(isNextkinhrOrigin('https://freehire.me')).toBe(true);
+    expect(isNextkinhrOrigin('https://freehire.me/jobs/backend-engineer')).toBe(true);
     expect(isNextkinhrOrigin(HIRE_ORIGIN)).toBe(true);
     expect(isNextkinhrOrigin(new URL('/my/profile', HIRE_ORIGIN).href)).toBe(true);
   });

@@ -12,6 +12,10 @@ export interface WalkHooks {
   wrote(): void;
   /** A question was answered; `frame` and `form` narrow it when the caller knows them. */
   answered(label: string, frame?: number, form?: number, fieldId?: string): void;
+  /** A fill was attempted but the DOM refused it (`not_found`, `ambiguous`, …). */
+  unresolved?(fill: LabelFill, status: string): void;
+  /** Override the visual pause between fills (0 for a silent batch-style run). */
+  delayMs?: number;
 }
 
 /** How long each filled question stays in view before the walk moves on. It is
@@ -56,10 +60,11 @@ export async function walkFills(fills: LabelFill[], hooks: WalkHooks, target?: A
         // the counter a step behind the value on screen.
         hooks.answered(fill.label, fill.frame, fill.form, fill.fieldId);
       } else {
+        hooks.unresolved?.(fill, outcome?.status ?? 'not_found');
         walk = skipStep(walk, fill);
       }
       if (hooks.stopped()) return stopWalk(walk);
-      await pause(WALK_STEP_MS);
+      await pause(hooks.delayMs ?? WALK_STEP_MS);
     }
     return walk;
   } finally {
@@ -79,7 +84,7 @@ export async function walkReported(labels: string[], hooks: WalkHooks): Promise<
         request: { label },
       } satisfies RuntimeMessage);
       hooks.answered(label);
-      await pause(WALK_STEP_MS);
+      await pause(hooks.delayMs ?? WALK_STEP_MS);
     }
   } finally {
     // Whatever ended the walk — the list, Stop, or a throw — no question is

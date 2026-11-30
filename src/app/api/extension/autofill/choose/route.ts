@@ -39,6 +39,18 @@ export async function POST(request: Request) {
         Response.json({ ok: false, error: 'Invalid JSON body', code: 'BAD_REQUEST' }, { status: 400 })
       );
     }
+    if (
+      !body?.question ||
+      typeof body.question.label !== 'string' ||
+      body.question.label.length > 500 ||
+      !Array.isArray(body.options) ||
+      body.options.length > 200
+    ) {
+      return cors(
+        request,
+        Response.json({ ok: false, error: 'Too many or oversized options', code: 'BAD_REQUEST' }, { status: 400 })
+      );
+    }
 
     const result = await executeChoose(body, actor.id, {
       signal: request.signal,

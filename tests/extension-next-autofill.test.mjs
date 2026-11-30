@@ -42,7 +42,7 @@ profile.email = 'fixture@example.test';
 
 function fixture({
   mode = 'server', uploads = [{ frame: 3, form: 1 }], abortOnPlan = false, timeoutOnBatch, planError = 504,
-  includeDemographics = false, demographicsEnabled = false,
+  includeDemographics = false, demographicsEnabled = false, panel: suppliedPanel,
 } = {}) {
   const controller = new AbortController();
   const fields = [
@@ -224,7 +224,8 @@ function fixture({
     return exports;
   }
   const { runAutofill } = load(resolve(root, 'extension/lib/formFill.ts'));
-  const panel = {
+  const panel = suppliedPanel ?? {
+    authorizedTabs: new Set(),
     notice: (message) => notices.push(message),
     offerOverride: (run) => {
       panel.override = run;
@@ -329,4 +330,17 @@ test('requires confirmation before autofilling a form without application marker
   assert.equal(typeof app.panel.override, 'function');
   await app.panel.override(app.controller.signal);
   assert.equal(app.events[0], 'Email');
+});
+
+test('remembers the explicit override for the tab so later application steps do not ask again', async () => {
+  const first = fixture({ uploads: [] });
+  await first.run();
+  assert.equal(typeof first.panel.override, 'function');
+  await first.panel.override(first.controller.signal);
+  assert.ok(first.events.length > 0);
+
+  const laterStep = fixture({ uploads: [], panel: first.panel });
+  await laterStep.run();
+  assert.equal(laterStep.panel.override, null, 'no confirmation prompt on the next step');
+  assert.equal(laterStep.events[0], 'Email');
 });

@@ -11,7 +11,7 @@
  */
 
 import type { ComboboxReply, ComboboxStep } from './protocol';
-import { collectQuestions, formIndex, setNativeValue } from './form';
+import { collectQuestions, formIndex, questionsById, setNativeValue } from './form';
 import { comboListbox, comboOptionNodes, comboQueries, displayedValues, isComboWidget, isLocationRejection, isOnScreen, shownText } from './comboWidget';
 import { normalizeLabel } from './fieldKeys';
 import { assertNever } from './utils';
@@ -39,8 +39,8 @@ const offered = new WeakMap<Element, string[]>();
  * Reveals the widget's listbox. Reports `did_not_open` rather than assuming, so
  * the agent stops instead of acting blind on a widget it cannot drive.
  */
-export async function open(doc: Document, label: string, form?: number): Promise<{ status: OpenStatus }> {
-  const found = findWidget(doc, label, form);
+export async function open(doc: Document, label: string, form?: number, fieldId?: string): Promise<{ status: OpenStatus }> {
+  const found = findWidget(doc, label, form, fieldId);
   if (!found.widget) return { status: found.status };
   const widget = found.widget;
   if (isOpen(widget)) return { status: 'opened' };
@@ -55,8 +55,8 @@ export async function open(doc: Document, label: string, form?: number): Promise
  * their remedies differ: the first needs opening, while the second is a typeahead
  * that fetches its options over the network and is out of scope.
  */
-export function options(doc: Document, label: string, form?: number): { status: OptionsStatus; options: string[]; multiple?: boolean } {
-  const { widget, status } = findWidget(doc, label, form);
+export function options(doc: Document, label: string, form?: number, fieldId?: string): { status: OptionsStatus; options: string[]; multiple?: boolean } {
+  const { widget, status } = findWidget(doc, label, form, fieldId);
   if (!widget) return { status, options: [] };
   if (!isOpen(widget)) return { status: 'not_open', options: [] };
   const multiple = comboListbox(widget)?.getAttribute('aria-multiselectable') === 'true';
@@ -68,8 +68,8 @@ export function options(doc: Document, label: string, form?: number): { status: 
  * does not offer commits nothing: approximating it is how a question wanting
  * "No" ends up holding "Norfolk Island".
  */
-export async function select(doc: Document, label: string, value: string, form?: number, onlyEmpty?: boolean, expectedSelections?: string[]): Promise<{ status: SelectStatus }> {
-  const found = findWidget(doc, label, form);
+export async function select(doc: Document, label: string, value: string, form?: number, onlyEmpty?: boolean, expectedSelections?: string[], fieldId?: string): Promise<{ status: SelectStatus }> {
+  const found = findWidget(doc, label, form, fieldId);
   if (!found.widget) return { status: found.status };
   const widget = found.widget;
   if (!isOpen(widget)) return { status: 'not_open' };
@@ -115,8 +115,8 @@ export async function select(doc: Document, label: string, value: string, form?:
  * Containment is not enough on its own: a committed text that is itself another
  * whole option ("Niger" for "Nigeria") is a different answer, not a short form.
  */
-export function verify(doc: Document, label: string, expected: string, form?: number, exact?: boolean): { status: VerifyStatus; committed: string } {
-  const { widget, status } = findWidget(doc, label, form);
+export function verify(doc: Document, label: string, expected: string, form?: number, exact?: boolean, fieldId?: string): { status: VerifyStatus; committed: string } {
+  const { widget, status } = findWidget(doc, label, form, fieldId);
   if (!widget) return { status, committed: '' };
 
   const committed = displayedValues(widget);
@@ -142,19 +142,19 @@ export function verify(doc: Document, label: string, expected: string, form?: nu
 export async function runStep(doc: Document, step: ComboboxStep): Promise<ComboboxReply> {
   switch (step.action) {
     case 'open':
-      return open(doc, step.label, step.form);
+      return open(doc, step.label, step.form, step.fieldId);
     case 'options':
       await settle(() => {
-        const current = options(doc, step.label, step.form);
+        const current = options(doc, step.label, step.form, step.fieldId);
         return current.status !== 'open' || current.options.length > 0;
       });
-      return options(doc, step.label, step.form);
+      return options(doc, step.label, step.form, step.fieldId);
     case 'select':
-      return select(doc, step.label, step.value, step.form, step.onlyEmpty, step.expectedSelections);
+      return select(doc, step.label, step.value, step.form, step.onlyEmpty, step.expectedSelections, step.fieldId);
     case 'verify':
-      return verify(doc, step.label, step.value, step.form, step.exact);
+      return verify(doc, step.label, step.value, step.form, step.exact, step.fieldId);
     case 'query': {
-      const { widget } = findWidget(doc, step.label, step.form);
+      const { widget } = findWidget(doc, step.label, step.form, step.fieldId);
       if (!(widget instanceof HTMLInputElement) || widget.readOnly || widget.value || displayedValues(widget).length) {
         return { status: 'not_searchable' };
       }
@@ -176,7 +176,7 @@ export async function runStep(doc: Document, step: ComboboxStep): Promise<Combob
       return { status: 'queried' };
     }
     case 'clear': {
-      const { widget } = findWidget(doc, step.label, step.form);
+      const { widget } = findWidget(doc, step.label, step.form, step.fieldId);
       if (widget instanceof HTMLInputElement) {
         const query = comboQueries.get(widget);
         if (query !== undefined && widget.value === query && !displayedValues(widget).length) {
@@ -191,11 +191,19 @@ export async function runStep(doc: Document, step: ComboboxStep): Promise<Combob
   }
 }
 
-/** The custom-widget combobox carrying `label`, or null when none does. */
-function findWidget(doc: Document, label: string, form?: number): { widget: Element | null; status: 'not_found' | 'ambiguous' } {
+/** The custom-widget combobox carrying `label`, or null when none does. A
+ *  `fieldId` addresses one question even when several share the same label. */
+function findWidget(
+  doc: Document,
+  label: string,
+  form?: number,
+  fieldId?: string,
+): { widget: Element | null; status: 'not_found' | 'ambiguous' } {
   const forms = form === undefined ? [] : Array.from(doc.querySelectorAll('form'));
-  const widgets = collectQuestions(doc)
-    .filter((q) => normalizeLabel(q.label) === normalizeLabel(label))
+  const byId = fieldId ? questionsById(doc).get(fieldId) : undefined;
+  const candidates = byId ? [byId] : collectQuestions(doc);
+  const widgets = candidates
+    .filter((q) => byId || normalizeLabel(q.label) === normalizeLabel(label))
     .map((q) => q.controls[0])
     .filter((control) => form === undefined || formIndex(control, forms) === form)
     .filter(isComboWidget);

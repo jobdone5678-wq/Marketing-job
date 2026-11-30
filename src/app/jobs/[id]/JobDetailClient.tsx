@@ -99,7 +99,7 @@ export function JobDetailClient({
   const postedTime = formatRelativeTime(job.posted_at);
   const updatedTime = formatRelativeTime(job.updated_at || job.created_at);
   const freehireUrl = `https://freehire.me/jobs/${encodeURIComponent(job.public_slug)}`;
-  const applyUrl = getJobLink(job.url);
+  const applyUrl = getJobLink(job.url) || getJobLink(job.apply_url);
   const applicationHref = applyUrl || freehireUrl;
   const category = job.enrichment?.category;
   const categoryDisplay = category ? CATEGORY_LABELS[category] || category.replace(/_/g, ' ') : 'Software Engineering';

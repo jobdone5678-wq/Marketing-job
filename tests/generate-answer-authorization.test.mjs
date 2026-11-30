@@ -316,6 +316,19 @@ test('an approved choice is reused only when it matches a current option', async
   assert.equal((await unchanged.json()).stored, true);
 });
 
+test('factual questions cannot reach the provider through answer generation', async () => {
+  const factual = 'How many years of professional experience do you have?';
+  for (const body of [
+    { fieldLabel: factual, fieldType: 'text' },
+    { fieldLabel: factual, fieldType: 'select', options: ['2', '5', '10'] },
+  ]) {
+    const { call, providerCalls } = fixture();
+    const result = await call('POST', activeToken, { question: factual, ...body });
+    assert.equal(result.status, 422, 'factual fields require a confirmed answer or manual review');
+    assert.equal(providerCalls.length, 0, 'no ungrounded provider call may be made');
+  }
+});
+
 test('URL questions cannot reach the provider or reusable answer store', async () => {
   const { call, candidate, providerCalls } = fixture();
   const typed = await call('POST', activeToken, { fieldLabel: 'Other', fieldType: 'url' });

@@ -17,6 +17,31 @@ function hooks(stopAfter: number): WalkHooks & { calls: (string | null)[] } {
   };
 }
 
+describe('walk diagnostics', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    sendMessage.mockReset();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('reports a DOM refusal instead of silently skipping the fill', async () => {
+    sendMessage.mockResolvedValue({ kind: 'FILL_OUTCOMES', outcomes: [{ status: 'ambiguous' }] });
+    const unresolved: Array<{ label: string; status: string }> = [];
+    const h = { ...hooks(99), unresolved: (fill: { label: string }, status: string) => unresolved.push({ label: fill.label, status }) };
+    const p = walkFills([{ label: 'Email', value: 'a@example.test' }], h);
+    await vi.runAllTimersAsync().then(() => p);
+    expect(unresolved).toEqual([{ label: 'Email', status: 'ambiguous' }]);
+  });
+
+  it('honours a caller-supplied zero delay for a silent run', async () => {
+    sendMessage.mockResolvedValue({ kind: 'FILL_OUTCOMES', outcomes: [{ status: 'filled' }] });
+    const h = { ...hooks(99), delayMs: 0 };
+    const p = walkFills([{ label: 'A', value: '1' }], h);
+    await vi.runAllTimersAsync().then(() => p);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('Stop during a walk', () => {
   beforeEach(() => {
     vi.useFakeTimers();

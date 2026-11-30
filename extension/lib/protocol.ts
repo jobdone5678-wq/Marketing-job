@@ -208,6 +208,9 @@ export interface FillOutcome {
  */
 export interface ComboboxStep {
   action: 'open' | 'options' | 'select' | 'verify' | 'query' | 'clear';
+  /** Preferred address. When present the widget is found by id even if several
+   *  questions share a label (e.g. School/Degree repeated per education row). */
+  fieldId?: string;
   label: string;
   value: string;
   frame?: number;

@@ -4,7 +4,9 @@ export type TaskKind =
   | 'candidate_match'
   | 'packet_generate'
   | 'resume_tailor'
-  | 'application_answers';
+  | 'application_answers'
+  | 'embed_answer_bank'
+  | 'embed_experience_atom';
 export interface BackgroundTask {
   id: string;
   actor_id: string;

@@ -2,6 +2,8 @@
   import { Check, Loader, Minus } from '@lucide/svelte';
   import { Card } from 'nextkinhr-design-system';
   import type { ApplyPlan, PlanItem } from '../../lib/applyPlan';
+  import type { AutofillDiagnostics } from '../../lib/formFill';
+  import { normalizeLabel } from '../../lib/fieldKeys';
 
   /**
    * The panel's account of the application form in front of the user: what it
@@ -20,18 +22,37 @@
     walking = false,
     onReveal,
     onCancel,
+    autofillDiagnostics = null,
   }: {
     plan: ApplyPlan;
     filling?: string | null;
     walking?: boolean;
     onReveal: (item: PlanItem) => void;
     onCancel: () => void;
+    autofillDiagnostics: AutofillDiagnostics | null;
   } = $props();
+
+  /** Field ids and normalised labels the last autofill could not complete. */
+  let needsReview = $derived.by(() => {
+    const report = autofillDiagnostics;
+    if (!report) return new Set<string>();
+    const ids = new Set<string>();
+    for (const entry of [...report.requiresReview, ...report.unresolved]) {
+      if (entry.fieldId) ids.add(`id:${entry.fieldId}`);
+      if (entry.label) ids.add(`label:${normalizeLabel(entry.label)}`);
+    }
+    return ids;
+  });
+
+  function reviewState(item: PlanItem): boolean {
+    return needsReview.has(`id:${item.fieldId}`) || needsReview.has(`label:${normalizeLabel(item.label)}`);
+  }
 
   /** What the icon says, for a reader that cannot see it — the icon itself is
    *  aria-hidden, so without this the state never reaches a screen reader. */
   function itemState(item: PlanItem): string {
     if (filling === item.label) return 'filling now';
+    if (reviewState(item)) return 'needs review — autofill could not complete this field';
     return item.answered ? 'answered' : 'not answered';
   }
 
@@ -51,12 +72,15 @@
             type="button"
             class="item"
             class:answered={item.answered}
+            class:needs-review={reviewState(item)}
             aria-label="{item.label}: {itemState(item)}"
             onclick={() => onReveal(item)}
           >
             <span class="mark" aria-hidden="true">
               {#if filling === item.label}
                 <Loader class="size-3 spin" />
+              {:else if reviewState(item)}
+                <Minus class="size-3" />
               {:else if item.answered}
                 <Check class="size-3" />
               {:else}
@@ -64,6 +88,7 @@
               {/if}
             </span>
             <span class="label">{item.label}</span>
+            {#if reviewState(item)}<span class="review-tag">Review</span>{/if}
           </button>
         </li>
       {/each}
@@ -195,6 +220,21 @@
 
   .item.answered {
     color: var(--foreground);
+  }
+
+  .item.needs-review {
+    color: var(--warning, var(--foreground));
+  }
+
+  .review-tag {
+    margin-left: auto;
+    flex: none;
+    padding: 0 5px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
   }
 
   .mark {

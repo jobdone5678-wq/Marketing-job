@@ -6,6 +6,7 @@ import { generatePacket } from '@/lib/ai/packet';
 import type { BackgroundTask } from './types';
 import { generateScreening } from '@/lib/extension-answers/service';
 import { withAIExecutionWindow } from '@/lib/ai/execution-window';
+import { embedAnswerBank, embedExperienceAtom } from '@/lib/ai/embedding-tasks';
 
 export const handlers: Record<string, (task: BackgroundTask) => Promise<unknown>> = {
   resume_extract: extractResume,
@@ -14,6 +15,10 @@ export const handlers: Record<string, (task: BackgroundTask) => Promise<unknown>
   packet_generate: generatePacket,
   application_answers: (task: BackgroundTask) =>
     withAIExecutionWindow(45000, () => generateScreening(task)),
+  embed_answer_bank: (task: BackgroundTask) =>
+    withAIExecutionWindow(45000, () => embedAnswerBank(task)),
+  embed_experience_atom: (task: BackgroundTask) =>
+    withAIExecutionWindow(45000, () => embedExperienceAtom(task)),
 };
 
 export async function handleTask(task: BackgroundTask) {

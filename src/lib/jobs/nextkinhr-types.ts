@@ -52,6 +52,7 @@ export interface Job {
   manually_added?: boolean;
   external_id?: string;
   url: string;
+  apply_url?: string;
   source_url?: string;
   title: string;
   company: string;

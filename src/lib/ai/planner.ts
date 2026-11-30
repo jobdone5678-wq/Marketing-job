@@ -630,7 +630,7 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
  * Per-batch data minimization (PC-06): serializes only the verified facts relevant
  * to the fields in the current batch. Never leaks demographics.* to non-demographic batches.
  */
-function factsToProfileObject(facts: Map<string, VerifiedFact>, targetFields?: Field[]): Record<string, any> {
+export function factsToProfileObject(facts: Map<string, VerifiedFact>, targetFields?: Field[]): Record<string, any> {
   if (!targetFields || targetFields.length === 0) {
     const out: Record<string, any> = {};
     for (const [id, fact] of facts.entries()) {

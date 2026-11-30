@@ -5,6 +5,7 @@
   import type { AppliedJob } from './applied.svelte';
   import type { PlanItem } from '../../lib/applyPlan';
   import type { PlanRefused } from '../../lib/planRefused';
+  import type { AutofillDiagnostics } from '../../lib/formFill';
   import type { AnswerOffer } from '../../lib/answerOffer';
   import type { FormPlan } from './formPlan.svelte';
   import type { PageMatch } from './pageMatch.svelte';
@@ -32,6 +33,7 @@
     answerOffers,
     savingAnswers,
     autofillRefusal,
+    autofillDiagnostics,
     aiSettings,
     settingsBusy,
     settingsError,
@@ -58,6 +60,7 @@
     answerOffers: AnswerOffer[];
     savingAnswers: boolean;
     autofillRefusal: PlanRefused | null;
+    autofillDiagnostics: AutofillDiagnostics | null;
     aiSettings: AutofillSettings | null;
     settingsBusy: boolean;
     settingsError: string;
@@ -128,6 +131,7 @@
         {answerOffers}
         {savingAnswers}
         {onSave}
+        {autofillDiagnostics}
       />
 
       {#if autofillRefusal}

@@ -8,7 +8,7 @@
   import { getAutofillSettings, saveAutofillSettings, type AutofillSettings } from '../../lib/nextkinhr';
   import { normalizeLabel } from '../../lib/fieldKeys';
   import type { PlanItem } from '../../lib/applyPlan';
-  import { runAutofill, saveChosenAnswers, type FillPanel } from '../../lib/formFill';
+  import { runAutofill, saveChosenAnswers, type FillPanel, type AutofillDiagnostics } from '../../lib/formFill';
   import { FormPlan } from './formPlan.svelte';
   import { PageMatch } from './pageMatch.svelte';
   import { isApplicationPageUrl } from '../../lib/pageMatch';
@@ -33,6 +33,7 @@
   let fillController: AbortController | null = null;
   let overrideFill = $state<((signal: AbortSignal) => Promise<void>) | null>(null);
   let autofillRefusal = $state<PlanRefused | null>(null);
+  let autofillDiagnostics = $state<AutofillDiagnostics | null>(null);
   let savingAnswers = $state(false);
 
   const pageMatch = new PageMatch((notice) => notices.push(notice));
@@ -57,7 +58,9 @@
     };
     const onUpdated = (id: number, info: { status?: string; url?: string }) => {
       if (id !== currentTab.id) return;
-      if (info.status === 'loading' || info.url) cancelPageFill();
+      if (info.status === 'loading' || info.url) {
+        cancelPageFill(autofilling ? 'Autofill stopped because the page changed.' : undefined);
+      }
       if (info.status === 'complete' || info.url) refresh();
     };
     const onPageMessage = (message: RuntimeMessage, sender: { tab?: { id?: number }; frameId?: number }) => {
@@ -88,7 +91,8 @@
     };
   });
 
-  function cancelPageFill() {
+  function cancelPageFill(reason?: string) {
+    if (reason && fillController && !fillController.signal.aborted) notices.push(reason);
     fillController?.abort();
     overrideFill = null;
   }
@@ -216,16 +220,18 @@
   }
 
   const fillPanel: FillPanel = {
+    authorizedTabs: new Set<number>(),
     notice: (text) => notices.push(text),
     offerOverride: (run) => (overrideFill = run),
     refreshPlan,
     known: (label) => form.autofilled.add(normalizeLabel(label)),
     refused: (error) => (autofillRefusal = error),
+    diagnostics: (report) => (autofillDiagnostics = report),
     walk: {
       filling: (label) => (form.fillingLabel = label),
       stopped: () => walkStop,
       wrote: () => (form.formFilled = true),
-      answered: (label, frame, formIndex) => form.tickOff(label, frame, formIndex),
+      answered: (label, frame, formIndex, fieldId) => form.tickOff(label, frame, formIndex, fieldId),
     },
   };
 
@@ -234,6 +240,7 @@
     autofilling = true;
     walkStop = false;
     autofillRefusal = null;
+    autofillDiagnostics = null;
     const controller = new AbortController();
     fillController = controller;
     try {
@@ -303,6 +310,7 @@
     {answerOffers}
     {savingAnswers}
     {autofillRefusal}
+    {autofillDiagnostics}
     {aiSettings}
     {settingsBusy}
     {settingsError}

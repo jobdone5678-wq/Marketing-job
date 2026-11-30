@@ -182,6 +182,31 @@ test('Extension Answer Bank API uses screening_answer_bank with topic normalizat
   assert.equal(upserted.answer.answer, '$195,000 USD per year');
   assert.equal(upserted.answer.question, 'What is your compensation expectation?');
 
+  // Provenance is derived from the authenticated candidate endpoint. A caller must
+  // not be able to self-mark an inferred answer as an approved candidate answer.
+  const resForged = await route.POST(
+    new Request('http://localhost/api/extension/answer-bank', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${activeToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        question: 'Where did you hear about us?',
+        answer: 'A colleague',
+        provenance: 'agent_inferred',
+      }),
+    })
+  );
+  assert.equal(resForged.status, 200);
+  assert.equal((await resForged.json()).answer.provenance, 'candidate');
+  const sendable = await route.GET(
+    new Request('http://localhost/api/extension/answer-bank?sendableOnly=true', {
+      headers: { Authorization: `Bearer ${activeToken}` },
+    })
+  );
+  assert.ok(
+    (await sendable.json()).answers.some((entry) => entry.question === 'Where did you hear about us?'),
+    'candidate-authored answer must be immediately sendable'
+  );
+
   // Blocks EEO and cross-country work-auth yes/no questions
   const resEeo = await route.POST(
     new Request('http://localhost/api/extension/answer-bank', {

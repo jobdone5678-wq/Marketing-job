@@ -159,6 +159,90 @@ test('autofill orchestrator: server-enforced endpoints, feature flag, ownership 
     assert.equal(chosen.choice, 'Jira');
   });
 
+  await t.test('uses pgvector hits from candidate-owned answers to ground differently-phrased fields', async () => {
+    process.env.EMBEDDING_API_KEY = 'embed-key';
+    process.env.EMBEDDING_BASE_URL = 'https://api.openai.com/v1';
+    process.env.SEMANTIC_ANSWER_RETRIEVAL = 'true';
+    const base = createMockDb({}, {}, { [CANDIDATE_OWNED]: { user_id: USER_OWNER, full_name: 'Candidate' } });
+    const db = {
+      ...base,
+      async rpc(name, args) {
+        if (name === 'match_candidate_answers') {
+          assert.equal(args.p_user_id, USER_OWNER);
+          return {
+            data: [{ id: 'bank-1', question: 'Where did you find out about this opening?', answer: 'Company website', similarity: 0.81 }],
+            error: null,
+          };
+        }
+        return { data: null, error: null };
+      },
+    };
+    const fetchFn = async (url, init) => {
+      if (String(url).endsWith('/embeddings')) {
+        return new Response(
+          JSON.stringify({ data: [{ index: 0, embedding: Array(1536).fill(0.2) }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      assert.fail('Semantic hit should resolve deterministically without a chat call');
+    };
+    const result = await executePlan({
+      candidateId: CANDIDATE_OWNED,
+      fields: [{ id: 'referral', label: 'How did you hear about us?', options: ['Company website', 'Referral'] }],
+    }, USER_OWNER, { db, fetchFn });
+    assert.deepEqual(result.executableFills.map(({ fieldId, value }) => [fieldId, value]), [['referral', 'Company website']]);
+  });
+
+  await t.test('uses confirmed resume-imported experience atoms to ground skill questions', async () => {
+    const db = createMockDb({}, {}, { [CANDIDATE_OWNED]: { user_id: USER_OWNER, full_name: 'Candidate' } },
+      {}, [], [
+        { id: 'imported', user_id: USER_OWNER, claim: 'Built web apps in React.', skills: ['react'], provenance: 'cv_import' },
+        { id: 'draft', user_id: USER_OWNER, claim: 'Mentions Go.', skills: ['go'], provenance: 'agent_inferred' },
+      ]);
+    const fetchFn = async () => new Response(
+      JSON.stringify({ choices: [{ message: { content: JSON.stringify({ fills: [] }) } }] }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+    const result = await executePlan({
+      candidateId: CANDIDATE_OWNED,
+      fields: [
+        { id: 'react', label: 'Do you have professional experience with React?', options: ['Yes', 'No'] },
+        { id: 'go', label: 'Do you have professional experience with Go?', options: ['Yes', 'No'] },
+      ],
+    }, USER_OWNER, { db, fetchFn });
+    assert.deepEqual(result.executableFills.map(({ fieldId, value }) => [fieldId, value]), [['react', 'Yes']],
+      'cv_import skills resolve deterministically; agent_inferred skills do not');
+  });
+
+  await t.test('uses candidate-approved saved answers to ground plan and choose', async () => {
+    const question = 'Which tools do you use for project management?';
+    const db = createMockDb({}, {}, {
+      [CANDIDATE_OWNED]: {
+        user_id: USER_OWNER,
+        full_name: 'Candidate',
+        confirmed_facts: {
+          saved_answers: {
+            'tools:jira': { approved: true, answer: 'Jira', question },
+            'tools:unapproved': { approved: false, answer: 'Asana', question },
+          },
+        },
+      },
+    });
+    const fetchFn = async () => assert.fail('An approved saved answer must resolve without a model call');
+    const result = await executePlan({
+      candidateId: CANDIDATE_OWNED,
+      fields: [{ id: 'tools', label: question, options: ['Asana', 'Trello', 'Jira'] }],
+    }, USER_OWNER, { db, fetchFn });
+    assert.deepEqual(result.executableFills.map(({ value }) => value), ['Jira']);
+
+    const choice = await executeChoose({
+      candidateId: CANDIDATE_OWNED,
+      question: { label: question, combo: true },
+      options: ['Asana', 'Trello', 'Jira'],
+    }, USER_OWNER, { db, fetchFn });
+    assert.equal(choice.choice, 'Jira');
+  });
+
   await t.test('uses scoped Answer Bank topics before provider settings and preserves typed precedence', async () => {
     const rows = [
       ['relocation', 'Are you willing to relocate?', 'Yes'],
@@ -531,6 +615,27 @@ test('autofill orchestrator: server-enforced endpoints, feature flag, ownership 
     const chooseData = await chooseRes.json();
     assert.equal(chooseData.ok, true);
     assert.equal(chooseData.choice, 'Option A');
+
+    // Unbounded payloads are rejected before provider calls.
+    const oversizedPlan = await planRoute.POST(new Request('http://localhost/api/extension/autofill/plan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        candidateId: CANDIDATE_OWNED,
+        fields: Array.from({ length: 201 }, (_, i) => ({ id: `f${i}`, label: `Field ${i}` })),
+      }),
+    }));
+    assert.equal(oversizedPlan.status, 400);
+    const oversizedChoose = await chooseRoute.POST(new Request('http://localhost/api/extension/autofill/choose', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        candidateId: CANDIDATE_OWNED,
+        question: { label: 'Q' },
+        options: Array.from({ length: 201 }, (_, i) => `Option ${i}`),
+      }),
+    }));
+    assert.equal(oversizedChoose.status, 400);
   });
 
   await t.test('8. SERVER_ENABLE_VERCEL_AI_SDK enables ServerVercelProviderClient by default and when true/1, and rolls back when false', async () => {

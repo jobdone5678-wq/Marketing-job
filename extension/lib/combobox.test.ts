@@ -389,6 +389,23 @@ describe('combobox.verify cannot claim a write that did not happen', () => {
     expect(combobox.options(document, 'School')).toEqual({ status: 'ambiguous', options: [] });
   });
 
+  it('addresses one of two identically labelled widgets by fieldId', () => {
+    const first = committedWidget('School', ['MIT']);
+    const second = committedWidget('School', []);
+    const fields = extractForm(document).filter((field) => field.label === 'School');
+    expect(fields).toHaveLength(2);
+    const secondId = fields.find((field) => field.fieldId?.endsWith(second.input.id))?.fieldId;
+    expect(secondId).toBeTruthy();
+
+    expect(combobox.verify(document, 'School', 'MIT').status).toBe('ambiguous');
+    expect(combobox.verify(document, 'School', 'MIT', undefined, undefined, secondId)).toEqual({
+      status: 'empty',
+      committed: '',
+    });
+    expect(combobox.verify(document, 'School', 'MIT', undefined, undefined, fields[0]?.fieldId).status).toBe('verified');
+    expect(first.input.id).not.toBe(second.input.id);
+  });
+
   it('accepts a pick that is one of several committed values', () => {
     // A multi-select widget renders one chip per choice. Reading only the first
     // would report a correct second pick as a mismatch.

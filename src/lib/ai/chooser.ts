@@ -18,6 +18,7 @@ import {
   type Field,
   type FormContext,
   extractCountryCodeFromLocation,
+  factsToProfileObject,
   hasExplicitCountryInLabel,
   inferQuestionDescriptor,
 } from './planner';
@@ -61,17 +62,6 @@ Rules:
 - Never infer a claim the profile does not state.
 
 Respond with JSON: {"choice":"..."}`;
-
-/**
- * Formats VerifiedFact Map into a plain object for prompt serialization.
- */
-function factsToProfileObject(facts: Map<string, VerifiedFact>): Record<string, any> {
-  const profile: Record<string, any> = {};
-  for (const [id, fact] of facts.entries()) {
-    profile[id] = fact.value;
-  }
-  return profile;
-}
 
 function inferUpstreamLocationContext(
   question: Field,
@@ -162,7 +152,10 @@ export async function chooseComboboxOption(
     }
   }
 
-  const profile = factsToProfileObject(facts);
+  // Same per-question data minimization the planner uses: a choice on a
+  // non-demographic field must never serialise demographics.* (or any other
+  // unrelated category) into the provider payload.
+  const profile = factsToProfileObject(facts, [{ ...question, options }]);
 
   const userPayload = {
     question: question.label,

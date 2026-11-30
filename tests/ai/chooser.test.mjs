@@ -244,3 +244,42 @@ test('Chooser: NextKinHR combobox option selection from live DOM options', async
     assert.equal(disabledRes.choice, null);
   });
 });
+
+test('Chooser: never serialises unrelated demographics facts into the provider payload', async () => {
+  const question = { label: 'Country of Residence', type: 'select', required: true };
+  const options = ['United States', 'Canada'];
+  const facts = buildVerifiedFacts(
+    { full_name: 'Jane Doe', country: 'United States' },
+    undefined,
+    undefined,
+    { enabled: true, answers: { gender: ['Female'], raceEthnicity: ['Asian'] } },
+  );
+
+  let captured = null;
+  const client = new ProviderClient({
+    baseUrl: 'https://api.openai.com/v1',
+    apiKey: 'test-key',
+    model: 'gpt-4o',
+    fetchFn: async (_url, opts) => {
+      captured = JSON.parse(opts.body);
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ choice: 'United States' }) } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    },
+  });
+
+  await chooseComboboxOption(question, options, facts, client);
+  const payload = JSON.parse(captured.messages.find((m) => m.role === 'user').content);
+  assert.equal(
+    Object.keys(payload.profile).some((key) => key.startsWith('demographics.')),
+    false,
+    'demographics facts must stay out of a non-demographic choice prompt',
+  );
+  assert.ok(
+    Object.keys(payload.profile).some((key) => key.startsWith('profile.location')),
+    'location facts relevant to the question must still be present',
+  );
+});

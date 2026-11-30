@@ -8,6 +8,7 @@
 
 import type { LabelFill, FillOutcome, FillStatus, ComboboxStep, ComboboxReply, PageSnapshot } from '../protocol';
 import type { FramedField, FramedUpload, ToolCall, ToolResult } from './wire';
+import { isBlockedAutofillField, isPrivateAutofillField } from '../autofillSafety';
 
 /** What one read of the page reports: its questions, and its resume uploads. */
 export interface FormObservation {
@@ -36,6 +37,8 @@ export interface PageBridge {
 const COMBOBOX_TOOLS: Record<string, ComboboxStep['action']> = {
   'combobox.open': 'open',
   'combobox.options': 'options',
+  'combobox.query': 'query',
+  'combobox.clear': 'clear',
   'combobox.select': 'select',
   'combobox.verify': 'verify',
 };
@@ -56,7 +59,16 @@ export async function executeTool(call: ToolCall, page: PageBridge): Promise<Too
         return { id: call.id, result: await page.readForm() };
       case 'fill_simple': {
         const fills = readFills(call.args);
-        return { id: call.id, result: { outcomes: await page.fillSimple(fills) } };
+        const blocked = fills.map((fill) => isBlockedAutofillField(fill) || isPrivateAutofillField(fill));
+        const allowed = fills.filter((_, index) => !blocked[index]);
+        const written = allowed.length ? await page.fillSimple(allowed) : [];
+        let next = 0;
+        const outcomes: FillOutcome[] = fills.map((fill, index) =>
+          blocked[index]
+            ? { label: fill.label, status: 'not_fillable', verificationError: 'Requires manual review' }
+            : written[next++] ?? { label: fill.label, status: 'not_found' },
+        );
+        return { id: call.id, result: { outcomes } };
       }
       default: {
         const action = COMBOBOX_TOOLS[call.tool];
@@ -74,9 +86,10 @@ function readFills(args: Record<string, unknown> | undefined): LabelFill[] {
   const fills = args?.fills;
   if (!Array.isArray(fills)) throw new Error('fill_simple requires args.fills: [{label, value}]');
   return fills.map((f) => {
-    const { label, value, frame, form } = (f ?? {}) as Record<string, unknown>;
+    const { label, value, frame, form, fieldId } = (f ?? {}) as Record<string, unknown>;
     if (typeof label !== 'string' || !label) throw new Error('every fill needs a non-empty label');
     return {
+      ...(typeof fieldId === 'string' && fieldId ? { fieldId } : {}),
       label,
       value: typeof value === 'string' ? value : String(value ?? ''),
       frame: readIndex(frame, 0),
@@ -111,7 +124,7 @@ function readIndex(v: unknown, least: number): number | undefined {
  * are better refused than reported as a result.
  */
 function readComboboxStep(action: ComboboxStep['action'], args: Record<string, unknown> | undefined): ComboboxStep {
-  const { label, value, frame, form } = args ?? {};
+  const { label, value, frame, form, fieldId, onlyEmpty, expectedSelections, exact } = args ?? {};
   if (typeof label !== 'string' || !label) throw new Error(`combobox.${action} requires args.label`);
   if ((action === 'select' || action === 'verify') && (typeof value !== 'string' || !value)) {
     throw new Error(`combobox.${action} requires args.value: the option in play`);
@@ -123,8 +136,14 @@ function readComboboxStep(action: ComboboxStep['action'], args: Record<string, u
   }
   return {
     action, label, value: typeof value === 'string' ? value : '',
+    ...(typeof fieldId === 'string' && fieldId ? { fieldId } : {}),
     ...(frameIndex !== undefined ? { frame: frameIndex } : {}),
     ...(formIndex !== undefined ? { form: formIndex } : {}),
+    ...(onlyEmpty === true ? { onlyEmpty: true } : {}),
+    ...(Array.isArray(expectedSelections)
+      ? { expectedSelections: expectedSelections.filter((option): option is string => typeof option === 'string') }
+      : {}),
+    ...(exact === true ? { exact: true } : {}),
   };
 }
 

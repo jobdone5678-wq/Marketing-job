@@ -1,6 +1,7 @@
 import { cors, extensionProfile, extensionRoute } from '@/lib/capture/server';
 import { CaptureError } from '@/lib/db/admin';
 import {
+  AUTHOR_CANDIDATE,
   assertQuestionAllowedInAnswerBank,
   confirmScreeningAnswerBankEntry,
   deleteScreeningAnswerBankEntry,
@@ -9,12 +10,18 @@ import {
   upsertScreeningAnswerBankEntry,
 } from '@/lib/candidate/answerbank';
 import { z } from 'zod';
+import { checkRateLimit } from '@/lib/rate-limit';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 
 export async function OPTIONS(request: Request) {
   return cors(request, new Response(null, { status: 204 }));
+}
+
+function enforceRateLimit(actorId: string): void {
+  const limit = checkRateLimit(`answer-bank:${actorId}`, { windowMs: 60000, max: 60 });
+  if (!limit.allowed) throw new CaptureError('Rate limit exceeded. Please wait a moment.', 429);
 }
 
 function normalizeQuestion(text: string): string {
@@ -28,6 +35,7 @@ function normalizeQuestion(text: string): string {
 export async function GET(request: Request) {
   return extensionRoute(request, async () => {
     const actor = await extensionProfile(request);
+    enforceRateLimit(actor.id);
     const url = new URL(request.url);
     const sendableOnly = url.searchParams.get('sendableOnly') !== 'false';
     const entries = await listScreeningAnswerBank(actor.id, { sendableOnly });
@@ -38,19 +46,20 @@ export async function GET(request: Request) {
 const postSchema = z.object({
   question: z.string().trim().min(1, 'Question is required').max(3000),
   answer: z.string().trim().min(1, 'Answer is required'),
-  provenance: z.enum(['candidate', 'agent_inferred']).optional().default('candidate'),
 });
 
 export async function POST(request: Request) {
   return extensionRoute(request, async () => {
     const actor = await extensionProfile(request);
+    enforceRateLimit(actor.id);
     const body = postSchema.parse(await request.json());
     assertQuestionAllowedInAnswerBank(body.question);
+    // Provenance is derived from the authenticated candidate endpoint, never from the body.
     const saved = await upsertScreeningAnswerBankEntry(
       actor.id,
       body,
       undefined,
-      body.provenance ?? 'candidate'
+      AUTHOR_CANDIDATE
     );
     return { answer: saved };
   });
@@ -60,13 +69,13 @@ const putSchema = z.object({
   id: z.string().uuid().optional(),
   question: z.string().trim().max(3000).optional(),
   answer: z.string().trim().min(1).optional(),
-  provenance: z.enum(['candidate', 'agent_inferred']).optional(),
   confirm: z.boolean().optional(),
 });
 
 export async function PUT(request: Request) {
   return extensionRoute(request, async () => {
     const actor = await extensionProfile(request);
+    enforceRateLimit(actor.id);
     const body = putSchema.parse(await request.json());
 
     if (body.confirm && body.id) {
@@ -85,7 +94,7 @@ export async function PUT(request: Request) {
         answer: body.answer,
       },
       undefined,
-      body.provenance ?? 'candidate'
+      AUTHOR_CANDIDATE
     );
     return { answer: saved };
   });
@@ -94,6 +103,7 @@ export async function PUT(request: Request) {
 export async function DELETE(request: Request) {
   return extensionRoute(request, async () => {
     const actor = await extensionProfile(request);
+    enforceRateLimit(actor.id);
     const url = new URL(request.url);
 
     let id = url.searchParams.get('id') ?? undefined;

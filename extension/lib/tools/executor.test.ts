@@ -247,6 +247,43 @@ describe('executeTool', () => {
     ]);
   });
 
+  it('exposes typeahead query/clear and forwards the field id and selection guards', async () => {
+    const seen: ComboboxStep[] = [];
+    const page = bridge({ combobox: async (step) => {
+      seen.push(step);
+      return { status: 'queried' };
+    } });
+    await executeTool({ id: 'q1', tool: 'combobox.query', args: {
+      label: 'School', fieldId: 'f0:school-2', value: 'MIT', onlyEmpty: true,
+    } }, page);
+    await executeTool({ id: 'q2', tool: 'combobox.clear', args: { label: 'School', fieldId: 'f0:school-2' } }, page);
+    await executeTool({ id: 'q3', tool: 'combobox.select', args: {
+      label: 'School', fieldId: 'f0:school-2', value: 'MIT', expectedSelections: ['MIT'], exact: true,
+    } }, page);
+
+    expect(seen).toEqual([
+      { action: 'query', label: 'School', value: 'MIT', fieldId: 'f0:school-2', onlyEmpty: true },
+      { action: 'clear', label: 'School', value: '', fieldId: 'f0:school-2' },
+      { action: 'select', label: 'School', value: 'MIT', fieldId: 'f0:school-2', expectedSelections: ['MIT'], exact: true },
+    ]);
+  });
+
+  it('refuses private or blocked fills before they reach the page', async () => {
+    const seen: Array<{ label: string }> = [];
+    const page = bridge({ fillSimple: async (fills) => {
+      seen.push(...fills);
+      return fills.map((fill) => ({ label: fill.label, status: 'filled' as const }));
+    } });
+    const result = await executeTool({ id: 'p1', tool: 'fill_simple', args: { fills: [
+      { label: 'Email', value: 'a@example.test' },
+      { label: 'Social security number', value: '123' },
+      { label: 'Race', value: 'Asian' },
+    ] } }, page);
+    expect(seen.map((fill) => fill.label)).toEqual(['Email']);
+    const outcomes = (result.result as { outcomes: Array<{ label: string; status: string }> }).outcomes;
+    expect(outcomes.map((outcome) => outcome.status)).toEqual(['filled', 'not_fillable', 'not_fillable']);
+  });
+
   it('rejects a combobox call that names no widget', async () => {
     const res = await executeTool({ id: 'c9', tool: 'combobox.open', args: {} }, bridge());
 

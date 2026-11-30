@@ -10,16 +10,25 @@ import { parseDemographicPreferences, type DemographicPreferences } from '../../
  * nextkinhr.dev stays on purpose: it is the pre-migration domain, and a user can
  * still land on one of its job pages from an old link or bookmark. This list
  * recognises what a tab might show, so it must outlive the canonical domain. */
-const JOB_HOSTS = new Set(['nextkinhr.com', 'www.nextkinhr.com', 'nextkinhr.dev', 'localhost']);
+const JOB_HOSTS = new Set([
+  'freehire.me',
+  'www.freehire.me',
+  'freehire.dev',
+  'nextkinhr.com',
+  'www.nextkinhr.com',
+  'nextkinhr.dev',
+  'localhost',
+]);
 
-/** Whether a page's origin is NextKinHR's own (the sites and the app's configured origin): its
+/** Whether a page's origin is NextKinHR's own (or the FreeHire job catalog origins): its
  *  settings and profile forms are not an application to read, fill or ask "did you submit" about. */
 export function isNextkinhrOrigin(origin: string): boolean {
   try {
     const url = new URL(origin);
     return (
-      ['nextkinhr.com', 'www.nextkinhr.com', 'nextkinhr.dev'].includes(url.hostname) ||
-      url.origin === new URL(HIRE_ORIGIN).origin
+      ['freehire.me', 'www.freehire.me', 'freehire.dev', 'nextkinhr.com', 'www.nextkinhr.com', 'nextkinhr.dev'].includes(
+        url.hostname,
+      ) || url.origin === new URL(HIRE_ORIGIN).origin
     );
   } catch {
     return false;
@@ -27,8 +36,8 @@ export function isNextkinhrOrigin(origin: string): boolean {
 }
 
 /**
- * Returns the NextKinHR job slug for a page URL, or null if the URL is not a
- * NextKinHR job posting. Pure over its input.
+ * Returns the catalog job slug for a page URL, or null if the URL is not a
+ * recognized job posting. Pure over its input.
  */
 export function nextkinhrSlugFromUrl(rawUrl: string): string | null {
   let u: URL;
@@ -42,14 +51,10 @@ export function nextkinhrSlugFromUrl(rawUrl: string): string | null {
   return m ? (m[1] ?? null) : null;
 }
 
-/** NextKinHR's company-logo proxy URL for a company name (404s → placeholder).
- *
- * logo.nextkinhr.com, matching the web app's COMPANY_LOGO_BASE. Both hosts serve,
- * so this was not broken — only divergent, and divergence is what leaves one of
- * two call sites behind on the next change. */
+/** FreeHire's company-logo proxy URL for a company name (404s → placeholder). */
 export function companyLogoUrl(company: string): string | null {
   const c = company.trim();
-  return c ? `https://logo.nextkinhr.com/${encodeURIComponent(c)}` : null;
+  return c ? `https://logo.freehire.me/${encodeURIComponent(c)}` : null;
 }
 
 /** The slice of a NextKinHR job the card renders. Facet fields mirror

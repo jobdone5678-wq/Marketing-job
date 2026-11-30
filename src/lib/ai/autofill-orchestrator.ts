@@ -40,6 +40,8 @@ import { getScreeningAnswers, resolveAutofillScreening } from '../ingest/screeni
 import { getUserAiProviderSecret } from './ai-provider-data';
 import { experienceSkillQuestion } from './grounded';
 import { findReusableAnswer } from './reusable-answers';
+import { approvedAnswerEntries } from '../extension-answers/saved-answers';
+import { retrieveSemanticAnswers } from './semantic-answers';
 import { requestJevChoice } from './jev-choice';
 
 export { isVercelAiSdkEnabled, resolveDefaultServerAiConfig } from './server-ai-config';
@@ -197,7 +199,13 @@ async function loadProfileFallback(actorId: string, db: any): Promise<Record<str
   }
 }
 
-async function loadVerifiedFacts(actorId: string, candidate: Parameters<typeof buildVerifiedFacts>[0], fields: Field[], db: any) {
+async function loadVerifiedFacts(
+  actorId: string,
+  candidate: Parameters<typeof buildVerifiedFacts>[0],
+  fields: Field[],
+  db: any,
+  options?: OrchestratorOptions,
+) {
   const skillsAsked = new Set(fields.map((field) => experienceSkillQuestion(field.label)).filter(Boolean));
   const [typedScreening, entries, experience, demographics, profileFallback] = await Promise.all([
     getScreeningAnswers(actorId, db),
@@ -223,14 +231,31 @@ async function loadVerifiedFacts(actorId: string, candidate: Parameters<typeof b
       : {}),
     ...(!candidate.phone && profileContacts?.phone ? { phone: String(profileContacts.phone) } : {}),
   };
+  // Candidate-approved answers saved by /generate-answer are confirmed truth too.
+  // Without this they influence prose generation but never /autofill/plan or /choose.
+  const approvedSaved = approvedAnswerEntries(candidate.confirmed_facts?.saved_answers);
+  // pgvector is a retrieval hint for differently-phrased candidate-approved
+  // answers. It is best-effort and never bypasses buildVerifiedFacts/grounding.
+  const semantic = await retrieveSemanticAnswers(
+    actorId,
+    fields.map((field) => field.label),
+    { db, signal: options?.signal, fetchFn: options?.fetchFn },
+  );
   const answers = fields.flatMap(({ label }) => {
-    const entry = findReusableAnswer(label, entries);
-    return entry ? [{ question: label, answer: entry.answer }] : [];
+    const entry = findReusableAnswer(label, entries) ?? findReusableAnswer(label, approvedSaved);
+    if (entry) return [{ question: label, answer: entry.answer }];
+    const hit = semantic.get(label);
+    return hit ? [{ question: label, answer: hit.answer }] : [];
   });
   const screening = resolveAutofillScreening(typedScreening, candidate.confirmed_facts?.screeningAnswers);
   const facts = buildVerifiedFacts(hydratedCandidate, answers, screening, demographics);
+  // cv_import is a tailorable, reviewed provenance (TAILORABLE_PROVENANCES) —
+  // resume-imported skills are confirmed candidate truth and must reach the
+  // planner just like manually confirmed ones. Unreviewed agent_inferred atoms
+  // stay out.
+  const eligibleSkillProvenances = new Set(['cv_import', 'stated_in_chat', 'manual']);
   const skills = new Set(experience?.atoms.flatMap((atom) => {
-    if (atom.provenance !== 'manual' && atom.provenance !== 'stated_in_chat') return [];
+    if (!eligibleSkillProvenances.has(atom.provenance)) return [];
     return (atom.skills ?? []).map((skill) => skill.trim().toLowerCase()).filter((skill) => skillsAsked.has(skill));
   }));
   if (skills.size) {
@@ -437,7 +462,7 @@ export async function executePlan(
 
   try {
     const fields = (req.fields || []).filter((field) => field && !isBlockedAutofillField(field));
-    const facts = await loadVerifiedFacts(actorId, candidate, fields, db);
+    const facts = await loadVerifiedFacts(actorId, candidate, fields, db, options);
     const planResult = await planFormBatch(
       fields,
       facts,
@@ -549,7 +574,7 @@ export async function executeChoose(
       : Date.now() + DEFAULT_GLOBAL_DEADLINE_MS;
 
   try {
-    const facts = await loadVerifiedFacts(actorId, candidate, [req.question], db);
+    const facts = await loadVerifiedFacts(actorId, candidate, [req.question], db, options);
     const jevKey = process.env.TYPESAFE_API_KEY?.trim();
     let config: ReturnType<typeof loadProviderConfig> | undefined;
     const getConfig = () => config ??= loadProviderConfig(actorId, db);

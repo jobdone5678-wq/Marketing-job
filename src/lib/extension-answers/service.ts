@@ -113,6 +113,22 @@ export async function generateScreening(task: BackgroundTask) {
   return { ...result, sessionId: input.sessionId, scopeKey: input.scopeKey };
 }
 export async function requestScreening(actor: UserProfile, body: unknown) {
+  // Screening drafts run through the server-key structured pipeline. A BYOK
+  // caller must be told this explicitly rather than getting a task that never
+  // runs (zero silent fallback).
+  const { data: aiConfig, error: configError } = await database()
+    .from('user_ai_provider_configs')
+    .select('mode')
+    .eq('user_id', actor.id)
+    .maybeSingle();
+  checkDb(configError);
+  if (aiConfig && ['portal_byok', 'extension_byok', 'local'].includes(String(aiConfig.mode))) {
+    throw new CaptureError(
+      'Screening drafts need Server AI mode. Switch to Server in AI Provider Settings, or use autofill instead.',
+      422,
+    );
+  }
+
   const parsed = answerRequestSchema.safeParse(body);
   if (!parsed.success)
     throw new CaptureError(

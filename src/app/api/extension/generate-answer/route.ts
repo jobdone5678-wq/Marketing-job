@@ -16,6 +16,7 @@ import { ProviderError } from '@/lib/ai/provider-client';
 import { listExperienceBank } from '@/lib/candidate/experience';
 import { listScreeningAnswerBank } from '@/lib/candidate/answerbank';
 import { findReusableAnswer } from '@/lib/ai/reusable-answers';
+import { retrieveSemanticAnswers } from '@/lib/ai/semantic-answers';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -161,8 +162,15 @@ export async function POST(request: Request) {
     if (isUrlField({ type: fieldType, label: fieldLabel || prompt, id: questionId }))
       throw new CaptureError('Profile URL fields require a saved candidate link.', 422);
     const questionText = fieldLabel || prompt || '';
-    if (isPrivateAutofillField({ type: fieldType, label: questionText }) ||
-        (fieldType === 'textarea' && !isAutofillProse(questionText))) {
+    // Generation is only for open-ended prose. Every factual field (years of
+    // experience, salary, work authorization, sponsorship, education) must come
+    // from confirmed facts via /autofill/plan and validateGroundedAnswer — this
+    // endpoint has no grounding gate of its own.
+    if (
+      isPrivateAutofillField({ type: fieldType, label: questionText }) ||
+      !isAutofillProse(questionText) ||
+      (fieldType !== undefined && fieldType !== 'textarea')
+    ) {
       throw new CaptureError('This question requires a confirmed answer or manual review.', 422);
     }
     const candidate = await extensionOwnedCandidate(actor, candidateId);
@@ -174,8 +182,12 @@ export async function POST(request: Request) {
     const globalKey = normalizeQuestionKey(questionText);
     const confirmedFacts = candidate.confirmed_facts || {};
     const candidateSaved = approvedSavedAnswers(confirmedFacts.saved_answers);
+    const semantic = !isCompanySpecificQuestion(questionText, companyName)
+      ? await retrieveSemanticAnswers(actor.id, [questionText], { db: database() })
+      : new Map();
     const bankAnswer = !isCompanySpecificQuestion(questionText, companyName)
-      ? findReusableAnswer(questionText, await listScreeningAnswerBank(actor.id, { sendableOnly: true }))?.answer
+      ? findReusableAnswer(questionText, await listScreeningAnswerBank(actor.id, { sendableOnly: true }))?.answer ??
+        semantic.get(questionText)?.answer
       : undefined;
     const savedAnswer =
       (scopedKey ? candidateSaved[scopedKey]?.answer : undefined) ||

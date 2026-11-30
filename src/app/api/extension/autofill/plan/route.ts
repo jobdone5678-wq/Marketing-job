@@ -46,6 +46,24 @@ export async function POST(request: Request) {
         Response.json({ ok: false, error: 'fields array is required', code: 'BAD_REQUEST' }, { status: 400 })
       );
     }
+    // Bound the payload before it reaches the LLM: a page with thousands of
+    // controls must not turn one request into an unbounded prompt/cost.
+    if (
+      body.fields.length > 200 ||
+      body.fields.some(
+        (field) =>
+          !field ||
+          typeof field.label !== 'string' ||
+          field.label.length > 500 ||
+          (field.helperText?.length ?? 0) > 1000 ||
+          (field.options?.length ?? 0) > 100
+      )
+    ) {
+      return cors(
+        request,
+        Response.json({ ok: false, error: 'Too many or oversized fields', code: 'BAD_REQUEST' }, { status: 400 })
+      );
+    }
 
     const result = await executePlan(body, actor.id, {
       signal: request.signal,

@@ -917,6 +917,31 @@ describe('control naming', () => {
     expect(secondYearsInput.value).toBe('2');
   });
 
+  it('does not write a stale fieldId into a different question after the DOM changes', () => {
+    reset();
+    const form = document.createElement('form');
+    const first = document.createElement('input');
+    first.type = 'text';
+    first.name = 'dup';
+    first.setAttribute('aria-label', 'First');
+    const second = document.createElement('input');
+    second.type = 'text';
+    second.name = 'dup';
+    second.setAttribute('aria-label', 'Second');
+    form.append(first, second);
+    document.body.append(form);
+
+    const [firstField] = extractForm(document);
+    expect(firstField?.fieldId).toBe('f0:dup');
+    // A conditional field disappears before the plan is applied: the surviving
+    // question now owns the id the plan meant for the removed one.
+    first.remove();
+
+    const outcomes = fillByLabel(document, [{ fieldId: 'f0:dup', label: 'First', value: 'Austin' }]);
+    expect(outcomes[0]?.status).toBe('not_found');
+    expect(second.value).toBe('');
+  });
+
   it('reports DOM verification failure when a controlled input reverts its written value', () => {
     reset();
     const input = labeledInput('reverted', 'City', { type: 'text' });

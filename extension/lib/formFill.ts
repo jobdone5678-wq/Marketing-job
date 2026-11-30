@@ -87,6 +87,10 @@ export interface AutofillDiagnostics {
 export interface FillPanel {
   /** A line for the panel's notices. */
   notice(text: string): void;
+  /** Tabs the candidate explicitly authorised with "Fill it anyway". Later steps of a
+   *  multi-step ATS form have no resume upload, so this keeps them from re-asking on
+   *  every step while preserving the one-time confirmation on a new tab. */
+  authorizedTabs?: Set<number>;
   /** Offer "Fill it anyway" with what it would run, or withdraw the offer (null). */
   offerOverride(run: ((signal: AbortSignal) => Promise<void>) | null): void;
   /** What the walk reports back. */
@@ -99,6 +103,8 @@ export interface FillPanel {
   refused(err: PlanRefused): void;
   /** Structured diagnostics for fields requiring review or unresolved after planning. */
   diagnostics?(report: AutofillDiagnostics): void;
+  /** Set to 0 for a fast, silent run instead of the default watched walk. */
+  walkDelayMs?: number;
 }
 
 /**
@@ -315,6 +321,17 @@ async function fillApplication(
   const hooks: WalkHooks = {
     ...panel.walk,
     stopped,
+    delayMs: panel.walkDelayMs,
+    unresolved(fill, status) {
+      recordUnresolved({
+        ...(fill.fieldId ? { fieldId: fill.fieldId } : {}),
+        label: fill.label,
+        reason: `The form did not accept this fill (${status}).`,
+        reasonCode: `DOM_${status.toUpperCase()}`,
+        stage: 'dom',
+        retryable: false,
+      });
+    },
     answered(label, frame, form, fieldId) {
       done.add(fieldKey({ fieldId, label, frame, form }));
       panel.known(label);
@@ -341,6 +358,7 @@ async function fillApplication(
         kind: 'COMBOBOX_STEP', target,
         step: {
           action, label: field.label, value, frame: field.frame, form: field.form,
+          ...(field.fieldId ? { fieldId: field.fieldId } : {}),
           onlyEmpty: !expectedSelections?.length, expectedSelections, exact,
         },
       });
@@ -399,11 +417,15 @@ async function fillApplication(
       panel.notice('No form fields found on this page.');
       return;
     }
-    if (!force && !looksLikeApplication(observed.uploads, observed.easyApply)) {
+    const authorized = force || panel.authorizedTabs?.has(target.tabId) === true;
+    if (!authorized && !looksLikeApplication(observed.uploads, observed.easyApply)) {
       panel.notice(
         "This doesn't look like the application form. Open the application, or choose Fill it anyway."
       );
-      panel.offerOverride((nextSignal) => fillApplication(token, panel, nextSignal, target, true));
+      panel.offerOverride((nextSignal) => {
+        panel.authorizedTabs?.add(target.tabId);
+        return fillApplication(token, panel, nextSignal, target, true);
+      });
       return;
     }
     const uploadScopes = new Set(observed.uploads.map(({ frame, form }) => `${frame}:${form}`));

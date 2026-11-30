@@ -687,17 +687,27 @@ function verifyWrittenValue(
   return { ok: true, verifiedValue: observed };
 }
 
+/** The live DOM's questions keyed by the same fieldId a plan addresses. Used by
+ *  the combobox wire so a step can name a widget by id, not just by label. */
+export function questionsById(
+  doc: Document,
+  questions = collectQuestions(doc),
+  forms = Array.from(doc.querySelectorAll('form')),
+): Map<string, Question> {
+  const seen = new Map<string, number>();
+  const byId = new Map<string, Question>();
+  questions.forEach((q, i) => {
+    const described = describeQuestion(q, i, forms);
+    byId.set(assignUniqueFieldId(q, described, seen), q);
+  });
+  return byId;
+}
+
 export function fillByLabel(doc: Document, fills: LabelFill[]): FillOutcome[] {
   const questions = collectQuestions(doc);
   const forms = Array.from(doc.querySelectorAll('form'));
   const unfillable = unfillableLabels(doc);
-  const seenFieldIds = new Map<string, number>();
-  const questionByFieldId = new Map<string, Question>();
-  questions.forEach((q, i) => {
-    const described = describeQuestion(q, i, forms);
-    const id = assignUniqueFieldId(q, described, seenFieldIds);
-    questionByFieldId.set(id, q);
-  });
+  const questionByFieldId = questionsById(doc, questions, forms);
 
   return fills.map(({ fieldId, label, value, form, onlyEmpty, choices, requiresReview }) => {
     const withId = fieldId ? { fieldId } : {};
@@ -707,8 +717,14 @@ export function fillByLabel(doc: Document, fills: LabelFill[]): FillOutcome[] {
 
     let question: Question | undefined;
     if (fieldId) {
-      question = questionByFieldId.get(fieldId);
-      if (!question) {
+      const byId = questionByFieldId.get(fieldId);
+      // IDs are recomputed from the live DOM at fill time. A conditional field
+      // appearing or disappearing can hand its id to another question, so the
+      // label is a required part of the address — never write a planned value
+      // into a question the plan did not name.
+      if (byId && normalizeLabel(byId.label) === normalizeLabel(label)) {
+        question = byId;
+      } else {
         const miss = findQuestion(unfillable, questions, forms, label, form);
         return {
           ...withId,
