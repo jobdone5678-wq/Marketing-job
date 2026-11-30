@@ -347,7 +347,7 @@ async function fillApplication(
   };
   async function fillCombobox(
     field: { fieldId?: string; label: string; frame: number; form: number },
-    choose: (options: string[]) => Promise<string | string[] | undefined>,
+    choose: (options: string[], multiple: boolean) => Promise<string | string[] | undefined>,
     search?: string,
     exact = false,
   ): Promise<string | undefined> {
@@ -369,14 +369,14 @@ async function fillApplication(
       const opened = (await step('open'))?.status === 'opened';
       let offer = opened ? await step('options') : undefined;
       let options = offer?.options ?? [];
-      let chosen = options.length && !stopped() ? await choose(options) : undefined;
+      let chosen = options.length && !stopped() ? await choose(options, offer?.multiple === true) : undefined;
       if (search && (!chosen || (Array.isArray(chosen) && !chosen.length)) && !stopped() &&
           !isBlockedAutofillField({ ...field, options })) {
         queried = (await step('query', search))?.status === 'queried';
         if (queried) {
           offer = await step('options');
           options = offer?.options ?? [];
-          chosen = options.length && !stopped() ? await choose(options) : undefined;
+          chosen = options.length && !stopped() ? await choose(options, offer?.multiple === true) : undefined;
         }
       }
       if (!options.length || stopped()) return undefined;
@@ -478,7 +478,7 @@ async function fillApplication(
     const recordResolvedFromForm = (allFields: FramedField[]) => {
       for (const f of allFields) {
         const val = (f.currentValue ?? f.value).trim();
-        if (scopes.has(`${f.frame}:${f.form}`) && !isBlockedAutofillField(f) && val) {
+        if (scopes.has(`${f.frame}:${f.form}`) && !isPrivateAutofillField(f) && !isBlockedAutofillField(f) && val) {
           previouslyResolved[f.label] = val;
         }
       }
@@ -737,8 +737,19 @@ async function fillApplication(
       try {
         const committed = await fillCombobox(
           field,
-          async (options) => {
+          async (options, multiple) => {
             if (isBlockedAutofillField({ ...field, options })) return;
+            const question = { ...plannerField(field), options };
+            if (multiple && inferQuestionDescriptor(question).category === 'demographics') {
+              // Opening the menu supplies the option list the grounded multi-select planner needs.
+              const result = await retryOnceOnRateLimit(() => requestAutofillPlan({
+                candidateId, fields: [{ ...question, type: 'select', widgetType: 'select', multiple: true, combo: false, optionsState: 'loaded' }],
+                context,
+              }, token, signal), signal);
+              const fill = result.ok && result.executableFills?.find((item) =>
+                item.fieldId === id && item.grounded && !item.requiresReview);
+              return fill ? splitCheckboxChoices(fill.value, options) : undefined;
+            }
             const result = await retryOnceOnRateLimit(
               () =>
                 requestAutofillChoice(
@@ -763,7 +774,7 @@ async function fillApplication(
         );
         if (committed) {
           committedByFieldId.set(id, committed);
-          previouslyResolved[field.label] = committed;
+          if (!isPrivateAutofillField(field)) previouslyResolved[field.label] = committed;
           recordCommittedParent(field);
         } else {
           markFailedField(field);
@@ -925,11 +936,12 @@ async function fillApplication(
           if (field.combo) {
             let dp = deferredPlanById.get(id);
             if (!dp) {
-              if (hasExplicitDeferred) {
+              const planned = fillById.get(id);
+              if (hasExplicitDeferred && !planned) {
                 markFailedField(field);
                 continue;
               }
-              dp = { fieldId: id, label: field.label };
+              dp = { fieldId: id, label: field.label, dependsOnFieldId: planned?.dependsOnFieldId };
             }
             const failedEarlierLoc = !dp.dependsOnFieldId && isLocationLinkedWorkAuth(field.label) && !hasExplicitCountryInLabel(field.label)
               ? findFailedEarlierLocation(field)
@@ -1010,7 +1022,7 @@ async function fillApplication(
           if (done.has(fieldKey(field))) {
             wroteInPass = true;
             committedByFieldId.set(id, labelFill.value);
-            previouslyResolved[field.label] = labelFill.value;
+            if (!isPrivateAutofillField(field)) previouslyResolved[field.label] = labelFill.value;
             recordCommittedParent(field);
           } else {
             markFailedField(field);

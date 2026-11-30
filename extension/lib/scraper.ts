@@ -23,8 +23,9 @@ const boundedText = (value: unknown, max: number) =>
   typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : undefined;
 
 export function extractJobPosting(doc: Document, includeDescription = false): PageSnapshot['jobPosting'] {
-  const posting = findJobPostingMarkup(doc);
-  if (!posting) return;
+  const postings = jobPostings(doc);
+  const posting = postings.next().value;
+  if (!posting || !postings.next().done) return;
   const org = posting.hiringOrganization;
   let description: string | undefined;
   if (includeDescription && typeof posting.description === 'string') {
@@ -79,10 +80,10 @@ const MAX_LD_DEPTH = 8;
  * does not parse is skipped, never fatal. Pure over its Document argument.
  */
 export function hasJobPostingMarkup(doc: Document): boolean {
-  return findJobPostingMarkup(doc) !== undefined;
+  return !jobPostings(doc).next().done;
 }
 
-function findJobPostingMarkup(doc: Document): Record<string, unknown> | undefined {
+function* jobPostings(doc: Document): Generator<Record<string, unknown>, void> {
   for (const script of doc.querySelectorAll('script[type="application/ld+json"]')) {
     let data: unknown;
     try {
@@ -90,22 +91,19 @@ function findJobPostingMarkup(doc: Document): Record<string, unknown> | undefine
     } catch {
       continue;
     }
-    const posting = findPosting(data, 0);
-    if (posting) return posting;
+    yield* findPostings(data, 0);
   }
   return undefined;
 }
 
-function findPosting(node: unknown, depth: number): Record<string, unknown> | undefined {
-  if (depth > MAX_LD_DEPTH || node === null || typeof node !== 'object') return undefined;
+function* findPostings(node: unknown, depth: number): Generator<Record<string, unknown>, void> {
+  if (depth > MAX_LD_DEPTH || node === null || typeof node !== 'object') return;
   const record = node as Record<string, unknown>;
   const types: unknown[] = Array.isArray(record['@type']) ? record['@type'] : [record['@type']];
-  if (types.some(isJobPostingType)) return record;
+  if (types.some(isJobPostingType)) yield record;
   for (const value of Object.values(record)) {
-    const child = findPosting(value, depth + 1);
-    if (child) return child;
+    yield* findPostings(value, depth + 1);
   }
-  return undefined;
 }
 
 /** `JobPosting`, also written as a compact IRI (`schema:JobPosting`) or a full one. */

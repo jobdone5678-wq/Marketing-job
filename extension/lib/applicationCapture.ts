@@ -21,6 +21,29 @@ export interface ApplicationAnswer {
   value: string;
 }
 
+export interface CapturedPosting {
+  jobUrl: string;
+  title: string;
+  company: string;
+  description: string;
+}
+
+/** Capture only posting metadata, even when an application form shares the page. */
+export function capturePosting(doc: Document): CapturedPosting | undefined {
+  const page = observeApplicationPage(doc);
+  if (page.evidence || !page.jobTitle || !page.companyName || !page.jobUrl) return;
+  let description = extractJobPosting(doc, true)?.description;
+  if (!description) {
+    const sections = doc.querySelectorAll('[itemprop="description"], [data-automation-id="jobPostingDescription"], .job-description, .jobs-description__content');
+    if (sections.length !== 1) return;
+    const section = sections[0];
+    if (!section || section.closest('form') || section.querySelector('form, input, textarea, select, [contenteditable]')) return;
+    description = section.textContent?.replace(/\s+/g, ' ').trim().slice(0, 60000);
+  }
+  if (!description || description.length < 10) return;
+  return { jobUrl: page.jobUrl, title: page.jobTitle, company: page.companyName, description };
+}
+
 export interface ApplicationReceipt {
   candidateId: string;
   eventKey: string;

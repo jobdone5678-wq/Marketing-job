@@ -3,7 +3,7 @@
  * (panel <-> background <-> content), discriminated by `kind`. The chat itself
  * talks to hire's assistant over HTTP (see `lib/assistant/`), not through here.
  */
-import type { ApplicationAnswer, ApplicationPage } from './applicationCapture';
+import type { ApplicationAnswer, ApplicationPage, CapturedPosting } from './applicationCapture';
 
 /** A read of whatever page the user is currently looking at. */
 export interface PageSnapshot {
@@ -256,6 +256,8 @@ export interface RevealRequest {
 
 /** Messages passed inside the extension via chrome.runtime. */
 export type RuntimeMessage =
+  | { kind: 'GET_POSTING_TO_SAVE'; target: AutofillTarget }
+  | { kind: 'POSTING_TO_SAVE'; posting?: CapturedPosting }
   | { kind: 'GET_PAGE_SNAPSHOT'; target?: AutofillTarget }
   | { kind: 'PAGE_SNAPSHOT'; snapshot: PageSnapshot }
   // Whether the top document marks itself up as a schema.org JobPosting — one of the two

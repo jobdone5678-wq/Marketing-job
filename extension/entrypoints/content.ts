@@ -8,7 +8,7 @@ import { easyApplyDialog, easyApplyOnResumeStep, easyApplySent, linkedInPostingC
 import { isNextkinhrOrigin } from '../lib/nextkinhr';
 import { runStep } from '../lib/combobox';
 import { debounce } from '../lib/debounce';
-import { applicationReceiptEvidence, collectApplicationAnswers, observeApplicationPage } from '../lib/applicationCapture';
+import { applicationReceiptEvidence, capturePosting, collectApplicationAnswers, observeApplicationPage } from '../lib/applicationCapture';
 import type { RuntimeMessage } from '../lib/protocol';
 
 /** How long the page waits for typing to stop before telling the panel its form
@@ -53,6 +53,9 @@ export default defineContentScript({
     const documentKey = crypto.getRandomValues(new Uint32Array(4)).join('-');
     browser.runtime.onMessage.addListener((message: RuntimeMessage) => {
       switch (message.kind) {
+        case 'GET_POSTING_TO_SAVE':
+          return Promise.resolve<RuntimeMessage>({ kind: 'POSTING_TO_SAVE', posting:
+            location.href === message.target.url ? capturePosting(document) : undefined });
         case 'GET_PAGE_SNAPSHOT':
           return Promise.resolve<RuntimeMessage>({
             kind: 'PAGE_SNAPSHOT',

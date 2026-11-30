@@ -1,6 +1,6 @@
 import { APPLICATION_RECEIPT_WEBHOOK, HIRE_ORIGIN } from './auth';
 import { planRefusedFrom } from './planRefused';
-import type { ApplicationReceipt } from './applicationCapture';
+import type { ApplicationReceipt, CapturedPosting } from './applicationCapture';
 import type { PlanApiRequest, PlanApiResponse, ChooseApiRequest, ChooseApiResponse } from '../../src/lib/ai/autofill-api-types';
 export type { PlanApiRequest, PlanApiResponse, ChooseApiRequest, ChooseApiResponse };
 import { parseDemographicPreferences, type DemographicPreferences } from '../../src/lib/profile/demographic-preferences';
@@ -325,6 +325,11 @@ async function extensionApi<T>(
   if (res.status === 402) throw planRefusedFrom(parseOrNull(raw), "Your plan doesn't include this.");
   if (!res.ok) throw new ExtensionApiError(path, res.status, raw);
   return JSON.parse(raw) as T;
+}
+
+export async function saveCapturedPosting(posting: CapturedPosting, token: string) {
+  const result = await extensionApi<{ success: boolean }>('/api/extension/save-external-job', token, 'POST', posting);
+  if (!result.success) throw new Error('Could not save the job posting.');
 }
 
 export function getAutofillSessionProfile(token: string, signal?: AbortSignal) {

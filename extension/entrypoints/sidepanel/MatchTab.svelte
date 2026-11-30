@@ -150,7 +150,7 @@
     {/if}
   </div>
 
-  {#if user && (autofilling || (!form.closed && !form.sent && form.questionsSeen > 0))}
+  {#if user && (autofilling || (!form.closed && !form.sent && (form.questionsSeen > 0 || form.uploads.some((upload) => upload.resume))))}
     <AutofillFooter {autofilling} disabled={settingsBusy} bind:walkStop {onAutofill} />
   {/if}
 </div>

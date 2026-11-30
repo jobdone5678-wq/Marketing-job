@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Plus } from '@lucide/svelte';
   import { Button, Card } from 'nextkinhr-design-system';
+  import { jobCatalogEnabled } from '../../lib/pageMatch';
 
   // The Match tab's offer on a vacancy NextKinHR does not carry yet: add it in one click.
   let { adding, onAdd }: { adding: boolean; onAdd: () => void } = $props();
@@ -9,9 +10,9 @@
 <Card class="add-job">
   <Button class="add-job-cta" variant="primary" size="lg" onclick={onAdd} disabled={adding}>
     <Plus class="size-4" />
-    {adding ? 'Adding this job…' : 'Add this job in one click'}
+    {adding ? 'Saving…' : jobCatalogEnabled() ? 'Add this job' : 'Save job'}
   </Button>
-  <p class="add-job-hint">See your match score and tailor your CV</p>
+  {#if jobCatalogEnabled()}<p class="add-job-hint">See your match score and tailor your CV</p>{/if}
 </Card>
 
 <style>

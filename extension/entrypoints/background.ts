@@ -51,6 +51,9 @@ export default defineBackground(() => {
 
   browser.runtime.onMessage.addListener((message: RuntimeMessage) => {
     switch (message.kind) {
+      case 'GET_POSTING_TO_SAVE':
+        return activeTabId(message.target).then((id) => id == null ? undefined :
+          browser.tabs.sendMessage(id, message, { frameId: TOP_FRAME })).catch(() => undefined);
       case 'GET_PAGE_SNAPSHOT':
         return readTopFrameSnapshot(message.target);
       case 'GET_JOB_POSTING_MARKUP':

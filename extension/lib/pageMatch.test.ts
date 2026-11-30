@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-vi.mock('wxt/browser', () => ({ browser: {} }));
+const readPage = vi.hoisted(() => vi.fn());
+vi.mock('wxt/browser', () => ({ browser: {
+  runtime: { sendMessage: readPage },
+  tabs: { query: async () => [{ id: 9, url: 'https://jobs.example.com/123' }] },
+  storage: { local: { get: async () => ({ hireToken: 'paired' }) } },
+} }));
 import { matchPage } from './pageMatch';
 import { HIRE_ORIGIN } from './auth';
+import { PageMatch } from '../entrypoints/sidepanel/pageMatch.svelte';
 
 describe('matchPage lookup URL', () => {
   afterEach(() => {
@@ -18,6 +24,27 @@ describe('matchPage lookup URL', () => {
       canAddJob: false,
     });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('saves only the posting that was offered (same posting: %s)', async (samePosting) => {
+    vi.stubEnv('WXT_ENABLE_JOB_CATALOG', '');
+    vi.stubGlobal('$state', (value: unknown) => value);
+    const job = { title: 'Engineer', company: 'Acme', description: 'Build application tools.', jobUrl: 'https://jobs.example.com/123' };
+    readPage.mockReset().mockResolvedValue({ kind: 'POSTING_TO_SAVE', posting: job });
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ success: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    const panel = new PageMatch(vi.fn());
+    await panel.load();
+    expect(panel.canAddJob).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+    if (!samePosting) readPage.mockResolvedValue({ kind: 'POSTING_TO_SAVE', posting: { ...job, title: 'Designer' } });
+    await panel.contribute();
+    if (samePosting) {
+      expect(fetchMock).toHaveBeenCalledWith(HIRE_ORIGIN + '/api/extension/save-external-job', expect.objectContaining({
+        method: 'POST', body: JSON.stringify(job), headers: expect.objectContaining({ Authorization: 'Bearer paired' }),
+      }));
+      expect(panel.canAddJob).toBe(false);
+    } else expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { extractSnapshot, extractHeadline, hasJobPostingMarkup } from './scraper';
+import { capturePosting } from './applicationCapture';
 
 function reset() {
   document.title = '';
@@ -77,9 +78,31 @@ function addLd(json: string) {
 describe('hasJobPostingMarkup', () => {
   beforeEach(reset);
 
+  it('captures a posting for saving without including answers from the application form', () => {
+    addLd(JSON.stringify({ '@type': 'JobPosting', title: 'Engineer', hiringOrganization: { name: 'Acme' },
+      description: '<p>Build application tools.</p>' }));
+    document.body.innerHTML = '<form><textarea>Private candidate answer</textarea></form>';
+    expect(capturePosting(document)).toEqual({ jobUrl: new URL('/', document.URL).href,
+      title: 'Engineer', company: 'Acme', description: 'Build application tools.' });
+  });
+
+  it('can read a dedicated description without JSON-LD and rejects a description that contains application inputs', () => {
+    document.body.innerHTML = '<h1>Engineer</h1><span class="company-name">Acme</span><div class="job-description">Build application tools.</div>';
+    expect(capturePosting(document)?.description).toBe('Build application tools.');
+    document.querySelector('.job-description')!.innerHTML += '<textarea>Private answer</textarea>';
+    expect(capturePosting(document)).toBeUndefined();
+  });
+
   it('finds a top-level JobPosting', () => {
     addLd('{"@context":"https://schema.org","@type":"JobPosting","title":"Go Engineer"}');
     expect(hasJobPostingMarkup(document)).toBe(true);
+  });
+
+  it('keeps a collection of vacancies from becoming the first job’s saved URL', () => {
+    const job = { '@type': 'JobPosting', title: 'Engineer', hiringOrganization: 'Acme', description: 'Build tools.' };
+    addLd(JSON.stringify([job, { ...job, title: 'Designer' }]));
+    expect(hasJobPostingMarkup(document)).toBe(true);
+    expect(capturePosting(document)).toBeUndefined();
   });
 
   it('finds one under @graph, in a list, or as a type array', () => {

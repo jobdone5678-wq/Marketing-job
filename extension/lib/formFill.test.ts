@@ -295,6 +295,34 @@ describe('deterministicAutofill job-alert guard', () => {
     }
   }
 
+  it.each([[true, false], [true, true], [false, false]])('uses grounded live options for multi-select self-ID (enabled %s, options preloaded %s)', async (enabled, preloaded) => {
+    const label = 'Race or ethnicity';
+    const options = ['Asian', 'White', 'Black or African American'];
+    const selected: string[] = [];
+    vi.mocked(getAutofillSessionProfile).mockResolvedValueOnce({ meta: { candidateId: 'candidate' },
+      data: {} as Awaited<ReturnType<typeof getAutofillSessionProfile>>['data'] });
+    vi.mocked(getAutofillSettings).mockResolvedValueOnce({ mode: 'server', configVersion: 1 });
+    vi.mocked(requestAutofillPlan).mockImplementation(async ({ fields }) => {
+      const question = fields[0]!;
+      if (question.combo) return preloaded
+        ? { ok: true, deferredPlans: [], executableFills: [{ fieldId: question.id!, label, grounded: true, value: 'Asian, White' }] }
+        : { ok: true, deferredFieldIds: [question.id!] };
+      expect(question).toMatchObject({ multiple: true, options, combo: false });
+      return { ok: true, executableFills: enabled ? [{ fieldId: question.id!, label, grounded: true, value: 'Asian, White' }] : [] };
+    });
+    sendMessage.mockImplementation(async (m) => {
+      if (m.kind === 'GET_FRAMED_FORM') return { kind: 'FRAMED_FORM', uploads: [{ form: 0, frame: 0 }],
+        fields: [field(0, label, { combo: true, widgetType: 'combobox', options: preloaded ? options : undefined, value: selected.join(', ') })] };
+      if (m.kind !== 'COMBOBOX_STEP') return undefined;
+      const action = m.step.action;
+      if (action === 'select') selected.push(m.step.value);
+      return { kind: 'COMBOBOX_REPLY', reply: { options, multiple: true, status:
+        action === 'open' ? 'opened' : action === 'options' ? 'open' : action === 'select' ? 'selected' : 'verified' } };
+    });
+    await runWithTimers(makePanel().panel);
+    expect(selected).toEqual(enabled ? ['Asian', 'White'] : []);
+  });
+
   it.each(['document', 'nested web component'])('fills an unbranded application in a %s and rescans conditional questions', async (layout) => {
     document.body.innerHTML = '<form><label>Email<input id="alert"></label></form><main></main>';
     const mount = document.querySelector('main')!;

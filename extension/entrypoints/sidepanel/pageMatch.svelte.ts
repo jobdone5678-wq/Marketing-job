@@ -1,10 +1,17 @@
 import { pageIdentity } from '../../lib/assistant/pageIdentity';
 import { browser } from 'wxt/browser';
-import { getToken } from '../../lib/auth';
-import { type NextkinhrJob, type JobMatch } from '../../lib/nextkinhr';
+import { getToken, HIRE_ORIGIN } from '../../lib/auth';
+import { saveCapturedPosting, type NextkinhrJob, type JobMatch } from '../../lib/nextkinhr';
+import type { AutofillTarget, RuntimeMessage } from '../../lib/protocol';
+import type { CapturedPosting } from '../../lib/applicationCapture';
 import { contributePageUrl, isApplicationPageUrl, jobCatalogEnabled, matchPage } from '../../lib/pageMatch';
 
 export type MatchStatus = 'idle' | 'loading' | 'ready' | 'error' | 'empty';
+
+async function readPosting(target: AutofillTarget) {
+  const reply: RuntimeMessage | undefined = await browser.runtime.sendMessage({ kind: 'GET_POSTING_TO_SAVE', target } satisfies RuntimeMessage);
+  return reply?.kind === 'POSTING_TO_SAVE' ? reply.posting : undefined;
+}
 
 /**
  * The "Match" tab's account of the active page: the NextKinHR job it is, the caller's
@@ -31,6 +38,7 @@ export class PageMatch {
   #requestId = 0;
   /** The page the ready card belongs to: only that page may keep it through a reload. */
   #cardPage = '';
+  #saveOffer?: { target: AutofillTarget; posting: CapturedPosting };
 
   /** `notify` adds a line to the panel's action notices. */
   constructor(private readonly notify: (notice: string) => void) {}
@@ -40,6 +48,8 @@ export class PageMatch {
   reset() {
     this.#requestId++;
     this.#cardPage = '';
+    this.#saveOffer = undefined;
+    this.canAddJob = false;
     this.status = 'idle';
     this.job = null;
     this.match = null;
@@ -47,11 +57,8 @@ export class PageMatch {
 
   load = async () => {
     const requestId = ++this.#requestId;
-    if (!jobCatalogEnabled()) {
-      this.status = 'empty';
-      this.canAddJob = false;
-      return;
-    }
+    this.#saveOffer = undefined;
+    this.canAddJob = false;
     const token = await getToken();
     if (requestId !== this.#requestId) return;
     if (!token) {
@@ -64,7 +71,10 @@ export class PageMatch {
     const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
     if (requestId !== this.#requestId) return;
     const url = tab?.url ?? '';
-    if (!isApplicationPageUrl(url)) {
+    const pageUrl = URL.canParse(url) ? new URL(url) : undefined;
+    const internalPosting = pageUrl?.origin === new URL(HIRE_ORIGIN).origin &&
+      /^\/(?:dashboard\/jobs|jobs\/info)\/[\da-f-]{36}\/?$/i.test(pageUrl.pathname);
+    if (!isApplicationPageUrl(url) && !internalPosting) {
       this.status = 'empty';
       this.canAddJob = false;
       return;
@@ -74,6 +84,15 @@ export class PageMatch {
     if (!(this.keepCard && this.status === 'ready' && this.#cardPage === page)) this.status = 'loading';
     this.error = '';
     try {
+      if (!jobCatalogEnabled()) {
+        const target = tab?.id === undefined ? undefined : { tabId: tab.id, url };
+        const posting = target && await readPosting(target);
+        if (requestId !== this.#requestId) return;
+        if (target && posting) this.#saveOffer = { target, posting };
+        this.canAddJob = Boolean(posting);
+        this.status = 'empty';
+        return;
+      }
       const result = await matchPage(url, token, () => requestId !== this.#requestId);
       if (!result) return;
       if (result.status === 'ready') {
@@ -102,11 +121,27 @@ export class PageMatch {
     // activation landing while the token is being read would otherwise pass the guard
     // too and post the page twice — two imports, and two charges against the rate limit
     // the endpoint carries.
-    if (this.contributing || !jobCatalogEnabled()) return;
+    if (this.contributing) return;
+    const requestId = this.#requestId;
+    const offer = this.#saveOffer;
     this.contributing = true;
     try {
       const token = await getToken();
-      if (!token) return;
+      if (!token || requestId !== this.#requestId) return;
+      if (!jobCatalogEnabled()) {
+        if (!offer) return;
+        const posting = await readPosting(offer.target);
+        if (requestId !== this.#requestId) return;
+        if (!posting || posting.jobUrl !== offer.posting.jobUrl || posting.title !== offer.posting.title || posting.company !== offer.posting.company) {
+          await this.load();
+          return;
+        }
+        await saveCapturedPosting(posting, token);
+        if (requestId !== this.#requestId) return;
+        this.canAddJob = false;
+        this.notify(`Saved ${posting.title} at ${posting.company}.`);
+        return;
+      }
       const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
       const url = tab?.url ?? '';
       if (!isApplicationPageUrl(url)) {
@@ -117,7 +152,7 @@ export class PageMatch {
       this.notify(resolved.notice);
       if (resolved.slug) await this.load();
     } catch (err) {
-      this.notify(`Could not add this page: ${err instanceof Error ? err.message : 'error'}`);
+      if (requestId === this.#requestId) this.notify(`Could not add this page: ${err instanceof Error ? err.message : 'error'}`);
     } finally {
       this.contributing = false;
     }
