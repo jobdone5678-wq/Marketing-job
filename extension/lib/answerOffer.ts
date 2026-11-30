@@ -10,7 +10,7 @@
 
 import { matchFieldKey, normalizeLabel } from './fieldKeys';
 import type { FramedField } from './protocol';
-import { isPrivateAutofillField } from './autofillSafety';
+import { isBlockedAutofillField } from './autofillSafety';
 
 /** One answer the panel offers to save. */
 export interface AnswerOffer {
@@ -43,7 +43,14 @@ export function answersToOffer(
   return fields
     .filter((f) => {
       const answer = f.value.trim();
-      if (isPrivateAutofillField(f)) return false;
+      if (
+        isBlockedAutofillField(f) ||
+        /\b(?:payment|credit.?card|bank|routing|tax.?id|secret|token|credential|otp|one.?time.?code)\b/i.test(
+          `${f.label} ${f.name}`,
+        )
+      ) {
+        return false;
+      }
       if (!answer || [...answer].length > MAX_ANSWER_LEN) return false;
       if (!f.label.trim() || matchFieldKey(f.label)) return false;
       return !autofilled.has(normalizeLabel(f.label));

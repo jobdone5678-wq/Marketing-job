@@ -961,4 +961,79 @@ describe('control naming', () => {
     expect(outcome?.status).toBe('not_fillable');
     expect(outcome?.verificationError).toContain('empty');
   });
+
+  it('extracts readonly combobox inputs (direct and wrapped) and non-? headings across multiple radio groups in one fieldset', () => {
+    reset();
+    const form = document.createElement('form');
+
+    // Direct <input role="combobox" readonly>
+    const countryLabel = document.createElement('label');
+    countryLabel.htmlFor = 'combo-direct';
+    countryLabel.textContent = 'Country';
+    const directCombo = document.createElement('input');
+    directCombo.id = 'combo-direct';
+    directCombo.setAttribute('role', 'combobox');
+    directCombo.readOnly = true;
+
+    // Wrapped <div role="combobox"><input readonly></div>
+    const locationLabel = document.createElement('label');
+    locationLabel.htmlFor = 'combo-wrapped';
+    locationLabel.textContent = 'Office location';
+    const wrapper = document.createElement('div');
+    wrapper.setAttribute('role', 'combobox');
+    const wrappedInput = document.createElement('input');
+    wrappedInput.id = 'combo-wrapped';
+    wrappedInput.readOnly = true;
+    wrapper.append(wrappedInput);
+
+    // One <fieldset> holding two distinct radio groups introduced by non-? headings
+    const fs = document.createElement('fieldset');
+    const g1 = document.createElement('div');
+    const h1 = document.createElement('h4');
+    h1.textContent = 'Gender Identity';
+    const r1a = document.createElement('input');
+    r1a.type = 'radio';
+    r1a.name = 'gender';
+    r1a.id = 'g-f';
+    const l1a = document.createElement('label');
+    l1a.htmlFor = 'g-f';
+    l1a.textContent = 'Female';
+    const r1b = document.createElement('input');
+    r1b.type = 'radio';
+    r1b.name = 'gender';
+    r1b.id = 'g-m';
+    const l1b = document.createElement('label');
+    l1b.htmlFor = 'g-m';
+    l1b.textContent = 'Male';
+    g1.append(h1, r1a, l1a, r1b, l1b);
+
+    const g2 = document.createElement('div');
+    const h2 = document.createElement('h4');
+    h2.textContent = 'Veteran Status';
+    const r2a = document.createElement('input');
+    r2a.type = 'radio';
+    r2a.name = 'veteran';
+    r2a.id = 'v-y';
+    const l2a = document.createElement('label');
+    l2a.htmlFor = 'v-y';
+    l2a.textContent = 'Yes';
+    const r2b = document.createElement('input');
+    r2b.type = 'radio';
+    r2b.name = 'veteran';
+    r2b.id = 'v-n';
+    const l2b = document.createElement('label');
+    l2b.htmlFor = 'v-n';
+    l2b.textContent = 'No';
+    g2.append(h2, r2a, l2a, r2b, l2b);
+
+    fs.append(g1, g2);
+    form.append(countryLabel, directCombo, locationLabel, wrapper, fs);
+    document.body.append(form);
+
+    const fields = extractForm(document);
+    expect(fields.find((f) => f.label === 'Country')).toMatchObject({ combo: true });
+    expect(fields.find((f) => f.label === 'Office location')).toMatchObject({ combo: true });
+    expect(fields.find((f) => f.label === 'Gender Identity')?.options).toEqual(['Female', 'Male']);
+    expect(fields.find((f) => f.label === 'Veteran Status')?.options).toEqual(['Yes', 'No']);
+  });
 });

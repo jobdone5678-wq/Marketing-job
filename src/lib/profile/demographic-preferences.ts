@@ -84,8 +84,8 @@ export function isNoneOfTheAboveOption(text: string): boolean {
 function statusChoice(key: DemographicKey, option: string): boolean | undefined {
   const status = {
     disability: [
-      /^(?:yes|(?:yes )?i have a disability(?: or have (?:had one in the past|a history(?: record)? of having one))?|person with (?:a )?disability)$/,
-      /^(?:no|(?:no )?i do not have a disability(?: and have not had one in the past)?)$/,
+      /^(?:yes|(?:yes )?i have a disability(?: or have (?:had one in the past|a history(?: record)? of having one|previously had a disability))?|person with (?:a )?disability)$/,
+      /^(?:no|(?:no )?i (?:do not|don t) have a disability(?: and have not had one in the past)?)$/,
     ],
     veteran: [
       /^(?:yes|(?:yes )?(?:i am )?a veteran|veteran)$/,
@@ -93,7 +93,7 @@ function statusChoice(key: DemographicKey, option: string): boolean | undefined 
     ],
     protectedVeteran: [
       /^(?:yes|(?:yes )?(?:i am )?a protected veteran|(?:yes )?i identify as (?:one or more(?: of the)? classifications of )?(?:a )?protected veteran)$/,
-      /^(?:no|(?:no )?(?:i am )?not a protected veteran|(?:no )?i do not identify as a protected veteran)$/,
+      /^(?:no|(?:no )?(?:i am )?not a protected veteran|(?:no )?i (?:do not|don t) identify as (?:one or more(?: of the)? classifications of )?(?:a )?protected veteran)$/,
     ],
     hispanicOrigin: [
       /^(?:yes|(?:yes )?(?:i am )?hispanic or latin[eoax]|hispanic|latin[eoax])$/,

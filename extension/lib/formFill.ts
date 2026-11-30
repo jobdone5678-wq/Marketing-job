@@ -6,6 +6,7 @@ import {
   generateAutofillAnswer,
   getAutofillSessionProfile,
   getAutofillSettings,
+  getDemographicPreferences,
   getReusableAnswers,
   getSavedResumeFile,
   requestAutofillChoice,
@@ -14,6 +15,12 @@ import {
   type PlanApiResponse,
 } from './nextkinhr';
 import { isAutofillProse, isBlockedAutofillField, isPrivateAutofillField } from './autofillSafety';
+import {
+  demographicChoices,
+  demographicKey,
+  mixedDemographicChoices,
+  type DemographicPreferences,
+} from '../../src/lib/profile/demographic-preferences';
 import {
   hasExplicitCountryInLabel,
   inferQuestionDescriptor,
@@ -378,6 +385,16 @@ async function fillApplication(
           options = offer?.options ?? [];
           chosen = options.length && !stopped() ? await choose(options, offer?.multiple === true) : undefined;
         }
+        const cityOnly = search.includes(',') ? search.split(',')[0]?.trim() : '';
+        if (cityOnly && !options.length && !stopped()) {
+          const cityQueried = (await step('query', cityOnly))?.status === 'queried';
+          if (cityQueried) {
+            queried = true;
+            offer = await step('options');
+            options = offer?.options ?? [];
+            chosen = options.length && !stopped() ? await choose(options, offer?.multiple === true) : undefined;
+          }
+        }
       }
       if (!options.length || stopped()) return undefined;
       const choices = Array.isArray(chosen) ? chosen : chosen ? [chosen] : [];
@@ -428,15 +445,14 @@ async function fillApplication(
       });
       return;
     }
-    const uploadScopes = new Set(observed.uploads.map(({ frame, form }) => `${frame}:${form}`));
-    if (uploadScopes.size > 1) {
-      panel.notice('Could not identify one application form on this page.');
-      return;
-    }
-    const scoped = scopeToApplication(observed.fields, observed.uploads);
+    const resumeUploadsAll = observed.uploads.filter((upload) => upload.resume);
+    const scoped = scopeToApplication(
+      observed.fields,
+      resumeUploadsAll.length ? resumeUploadsAll : observed.uploads,
+    );
     const scopes = new Set((scoped.length ? scoped : observed.uploads).map(({ frame, form }) => `${frame}:${form}`));
-    if (scopes.size !== 1) {
-      panel.notice('Could not identify one application form on this page.');
+    if (scopes.size === 0) {
+      panel.notice('No form fields found on this page.');
       return;
     }
     panel.offerOverride(null);
@@ -569,7 +585,7 @@ async function fillApplication(
         ? fallbackLocationSearch(field, profile, values) ?? confirmedValue : confirmedValue;
       if (!field.combo || !value) continue;
       const committed = await fillCombobox(field, async (options) => {
-        if (isPrivateAutofillField({ ...field, options })) return;
+        if (isBlockedAutofillField({ ...field, options })) return;
         return offeredChoice(value, options, field.label);
       }, value);
       if (committed) recordCommittedParent(field);
@@ -578,6 +594,61 @@ async function fillApplication(
     if (stopped()) return;
     let fields = await remaining();
     if (!fields.length || stopped()) return;
+
+    const hasDemographicCandidate = fields.some(
+      (field) => inferQuestionDescriptor(plannerField(field)).category === 'demographics',
+    );
+    if (hasDemographicCandidate && !stopped()) {
+      const demographicPrefs: DemographicPreferences = await getDemographicPreferences(token, signal).catch(
+        () => ({ enabled: false, answers: {} }),
+      );
+      if (stopped()) return;
+      if (demographicPrefs.enabled && Object.keys(demographicPrefs.answers).length > 0) {
+        const demoFills: LabelFill[] = [];
+        for (const field of fields) {
+          if (stopped()) return;
+          if (isBlockedAutofillField(field)) continue;
+          const desc = inferQuestionDescriptor(plannerField(field));
+          if (desc.category !== 'demographics' && desc.intent !== 'demographic') continue;
+          const dKey = desc.demographicKey ?? demographicKey(field.label);
+          const pickFromOptions = (options: string[]): string[] => {
+            if (dKey) {
+              const saved = demographicPrefs.answers[dKey];
+              return saved?.length ? demographicChoices(dKey, saved, options) : [];
+            }
+            return mixedDemographicChoices(demographicPrefs.answers, options);
+          };
+          if (field.combo) {
+            await fillCombobox(field, async (options, multiple) => {
+              if (isBlockedAutofillField({ ...field, options })) return;
+              const picked = pickFromOptions(options);
+              if (!picked.length) return undefined;
+              return multiple ? picked : picked.length === 1 ? picked[0] : undefined;
+            });
+          } else if (field.options?.length) {
+            const picked = pickFromOptions(field.options);
+            const isMulti =
+              field.widgetType === 'checkbox_group' || Boolean(field.multiple) || field.type === 'checkbox';
+            if (picked.length && (isMulti || picked.length === 1)) {
+              demoFills.push({
+                ...(field.fieldId ? { fieldId: field.fieldId } : {}),
+                label: field.label,
+                frame: field.frame,
+                form: field.form,
+                value: picked.join(', '),
+                ...(isMulti ? { choices: picked } : {}),
+              });
+            }
+          }
+        }
+        if (demoFills.length && !stopped()) {
+          await walk(demoFills);
+          fields = await remaining();
+          if (!fields.length || stopped()) return;
+        }
+      }
+    }
+
     if (!candidateId) {
       panel.notice('Save a confirmed candidate profile in the portal to use AI autofill.');
       return;
@@ -590,7 +661,7 @@ async function fillApplication(
       if (stopped()) return;
       const field = fields[i];
       if (!field) continue;
-      if (isPrivateAutofillField(field)) continue;
+      if (isBlockedAutofillField(field)) continue;
       if (isLocationLinkedWorkAuth(field.label) && !hasExplicitCountryInLabel(field.label) && hasEarlierUnfilledLocation(fields, i, done)) continue;
       const entry = findReusableAnswer(field.label, bank);
       if (!entry) continue;
@@ -604,7 +675,7 @@ async function fillApplication(
       };
       if (field.combo) {
         await fillCombobox(field, async (options) =>
-          isPrivateAutofillField({ ...field, options }) ? undefined : choice(options),
+          isBlockedAutofillField({ ...field, options }) ? undefined : choice(options),
           grounded(entry.answer) ? entry.answer : undefined);
       } else {
         const value = field.options?.length ? choice(field.options) :
@@ -941,7 +1012,12 @@ async function fillApplication(
                 markFailedField(field);
                 continue;
               }
-              dp = { fieldId: id, label: field.label, dependsOnFieldId: planned?.dependsOnFieldId };
+              dp = {
+                fieldId: id,
+                label: field.label,
+                ...(planned?.value?.trim() ? { searchQuery: planned.value.trim() } : {}),
+                dependsOnFieldId: planned?.dependsOnFieldId,
+              };
             }
             const failedEarlierLoc = !dp.dependsOnFieldId && isLocationLinkedWorkAuth(field.label) && !hasExplicitCountryInLabel(field.label)
               ? findFailedEarlierLocation(field)

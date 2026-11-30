@@ -431,6 +431,10 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
     intent = 'full_address';
     canonical = 'full_address';
     category = 'location';
+  } else if (/\bpreferred\s+(?:work\s+)?locations?\b/i.test(norm)) {
+    intent = 'preferred_locations';
+    canonical = 'preferred_locations';
+    category = 'location';
   } else if (/\b(current\s+location|your\s+location|work\s+location|where\s+(?:are\s+you\s+(?:based|located)|do\s+you\s+live)|^location(?:\s+(?:city|country|required|optional))?$)\b/.test(norm)) {
     intent = 'location';
     canonical = 'location';
@@ -973,9 +977,17 @@ function buildDeterministicCandidates(
     case 'postal_code':
       push(facts.get('profile.location.zip_code')?.value ?? facts.get('profile.location.postal_code')?.value);
       break;
-    case 'street_address':
-      push(facts.get('profile.location.street_address')?.value);
+    case 'street_address': {
+      const explicitStreet = facts.get('profile.location.street_address')?.value;
+      push(explicitStreet);
+      if (!explicitStreet) {
+        const fullAddr = facts.get('profile.location.full_address')?.value;
+        if (typeof fullAddr === 'string' && fullAddr.includes(',')) {
+          push(fullAddr.split(',')[0]?.trim());
+        }
+      }
       break;
+    }
     case 'full_address':
       push(facts.get('profile.location.full_address')?.value);
       break;
@@ -1239,8 +1251,11 @@ function tryDeterministicResolution(
         if (missingEthnicity) return { failure: missingEthnicity };
       }
 
-      // If no demographic facts exist at all, fail fast without unnecessary AI call
-      const hasDemoFacts = [...facts.keys()].some((k) => k.startsWith('demographics.'));
+      // If no demographic facts or saved Answer Bank demographics exist, fail fast without unnecessary AI call
+      const hasDemoFacts =
+        [...facts.keys()].some((k) => k.startsWith('demographics.')) ||
+        facts.has('answer_bank.demographics') ||
+        buildDeterministicCandidates(field, descriptor, facts).length > 0;
       if (!hasDemoFacts) {
         const probe = validateGroundedAnswer(field.options[0] ?? '', facts, descriptor);
         return { failure: probe };
@@ -1313,7 +1328,11 @@ function hasVerifiedSupportForDeferredCombo(
   if (descriptor.hasUnresolvedUpstreamLocation && !descriptor.resolvedCountryCode) return false;
   if (descriptor.category === 'demographics') {
     const key = descriptor.demographicKey ?? demographicKey(field.label);
-    return key ? facts.has(`demographics.${key}`) : [...facts.keys()].some((k) => k.startsWith('demographics.'));
+    return (
+      (key ? facts.has(`demographics.${key}`) : [...facts.keys()].some((k) => k.startsWith('demographics.'))) ||
+      facts.has('answer_bank.demographics') ||
+      buildDeterministicCandidates(field, descriptor, facts).length > 0
+    );
   }
   if (descriptor.intent === 'work_authorization') {
     const code = descriptor.resolvedCountryCode ?? descriptor.targetCountryCode;
@@ -1872,13 +1891,17 @@ export async function planFormBatch(
           : { valid: false, reason: 'Combobox searchQuery lacks verified profile support' };
       };
 
+      const hasDeferredComboOptions =
+        targetField.combo && (!targetField.options?.length || targetField.optionsState === 'deferred');
       const isDeferCombobox =
-        rawFill.action === 'defer_combobox' || (targetField.combo && fillValue.trim() === '');
+        rawFill.action === 'defer_combobox' ||
+        (hasDeferredComboOptions && !fillValue.trim() && rawFill.action !== 'skip');
 
       if (isDeferCombobox) {
         if (targetField.combo) {
-          if (rawSearchQuery) {
-            const queryCheck = validateSearchQuery(rawSearchQuery);
+          const effectiveSearchQuery = rawSearchQuery || (hasDeferredComboOptions ? fillValue.trim() : '');
+          if (effectiveSearchQuery) {
+            const queryCheck = validateSearchQuery(effectiveSearchQuery);
             if (!queryCheck.valid) {
               recordUnresolved(targetField, {
                 reason: queryCheck.reason,
@@ -1903,13 +1926,13 @@ export async function planFormBatch(
           deferredPlans.push({
             ...(targetField.id !== undefined ? { fieldId: targetField.id } : {}),
             label: targetField.label,
-            ...(rawSearchQuery ? { searchQuery: rawSearchQuery } : {}),
+            ...(effectiveSearchQuery ? { searchQuery: effectiveSearchQuery } : {}),
             ...(resolvedDependsOnId ? { dependsOnFieldId: resolvedDependsOnId } : {}),
           });
           // Never treat deferred combobox searchQuery as DOM-confirmed for dependent questions!
           setPreviouslyResolved(
             targetField,
-            rawSearchQuery ? `[deferred combobox: ${rawSearchQuery}]` : '[deferred combobox]',
+            effectiveSearchQuery ? `[deferred combobox: ${effectiveSearchQuery}]` : '[deferred combobox]',
           );
         }
         continue;

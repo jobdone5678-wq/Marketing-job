@@ -13,6 +13,7 @@ vi.mock('./nextkinhr', async () => {
       first_name: 'Ilya', last_name: 'S', email: 'i@x.io',
     } }),
     getAutofillSettings: vi.fn(),
+    getDemographicPreferences: vi.fn().mockResolvedValue({ enabled: false, answers: {} }),
     getReusableAnswers: vi.fn().mockResolvedValue([]),
     getSavedResumeFile: vi.fn(),
     requestAutofillPlan: vi.fn(),
@@ -30,6 +31,7 @@ import {
   ExtensionApiError,
   getAutofillSessionProfile,
   getAutofillSettings,
+  getDemographicPreferences,
   getReusableAnswers,
   getSavedResumeFile,
   requestAutofillPlan,
@@ -215,6 +217,9 @@ describe('deterministicAutofill job-alert guard', () => {
       if (m.kind === 'FILL_BY_LABEL') {
         for (const f of m.fills ?? []) filled[f.label] = f.value;
         return { kind: 'FILL_OUTCOMES', outcomes: (m.fills ?? []).map((f) => ({ label: f.label, status: 'filled' })) };
+      }
+      if (m.kind === 'ATTACH_SAVED_RESUME') {
+        return { kind: 'ATTACH_SAVED_RESUME_RESULT', status: 'attached' };
       }
       if (m.kind === 'COMBOBOX_STEP' && m.step) {
         const { action, label, value } = m.step;
@@ -834,6 +839,9 @@ describe('deterministicAutofill job-alert guard', () => {
         for (const f of m.fills ?? []) filled[f.label] = f.value;
         return { kind: 'FILL_OUTCOMES', outcomes: (m.fills ?? []).map((f) => ({ label: f.label, status: 'filled' })) };
       }
+      if (m.kind === 'ATTACH_SAVED_RESUME') {
+        return { kind: 'ATTACH_SAVED_RESUME_RESULT', status: 'attached' };
+      }
       if (m.kind === 'COMBOBOX_STEP' && m.step) {
         if (m.step.action === 'open') return { kind: 'COMBOBOX_REPLY', reply: { status: 'opened' } };
         if (m.step.action === 'options') return { kind: 'COMBOBOX_REPLY', reply: { status: 'open', options: ['Remote', 'Hybrid'] } };
@@ -919,6 +927,9 @@ describe('deterministicAutofill job-alert guard', () => {
       if (m.kind === 'FILL_BY_LABEL') {
         for (const f of m.fills ?? []) filled[f.label] = f.value;
         return { kind: 'FILL_OUTCOMES', outcomes: (m.fills ?? []).map((f) => ({ label: f.label, status: 'filled' })) };
+      }
+      if (m.kind === 'ATTACH_SAVED_RESUME') {
+        return { kind: 'ATTACH_SAVED_RESUME_RESULT', status: 'attached' };
       }
       if (m.kind === 'COMBOBOX_STEP' && m.step) {
         if (m.step.action === 'open') return { kind: 'COMBOBOX_REPLY', reply: { status: 'opened' } };
@@ -1151,6 +1162,9 @@ describe('deterministicAutofill job-alert guard', () => {
         for (const f of m.fills ?? []) filled[f.label] = f.value;
         return { kind: 'FILL_OUTCOMES', outcomes: (m.fills ?? []).map((f) => ({ label: f.label, status: 'filled' })) };
       }
+      if (m.kind === 'ATTACH_SAVED_RESUME') {
+        return { kind: 'ATTACH_SAVED_RESUME_RESULT', status: 'attached' };
+      }
       return { kind: 'PAGE_SNAPSHOT', snapshot: { url: 'https://jobs.ashbyhq.com/acme/1', title: 'Backend Engineer', headline: 'Backend Engineer', text: '' } };
     });
 
@@ -1281,6 +1295,9 @@ describe('deterministicAutofill job-alert guard', () => {
         for (const f of m.fills ?? []) filled[f.label] = f.value;
         return { kind: 'FILL_OUTCOMES', outcomes: (m.fills ?? []).map((f) => ({ label: f.label, status: 'filled' })) };
       }
+      if (m.kind === 'ATTACH_SAVED_RESUME') {
+        return { kind: 'ATTACH_SAVED_RESUME_RESULT', status: 'attached' };
+      }
       return { kind: 'PAGE_SNAPSHOT', snapshot: { url: 'https://jobs.example.test/apply', title: 'Engineer', headline: 'Engineer', text: '' } };
     });
 
@@ -1362,6 +1379,9 @@ describe('deterministicAutofill job-alert guard', () => {
         for (const f of m.fills ?? []) filled[f.label] = f.value;
         return { kind: 'FILL_OUTCOMES', outcomes: (m.fills ?? []).map((f) => ({ label: f.label, status: 'filled' })) };
       }
+      if (m.kind === 'ATTACH_SAVED_RESUME') {
+        return { kind: 'ATTACH_SAVED_RESUME_RESULT', status: 'attached' };
+      }
       if (m.kind === 'COMBOBOX_STEP' && m.step) {
         if (m.step.action === 'open') return { kind: 'COMBOBOX_REPLY', reply: { status: 'opened' } };
         if (m.step.action === 'options') return { kind: 'COMBOBOX_REPLY', reply: { status: 'open', options: ['United States', 'Canada'] } };
@@ -1395,5 +1415,60 @@ describe('deterministicAutofill job-alert guard', () => {
         { fieldId: '0:f0:note', label: 'Custom note', reason: 'No verified fact', reasonCode: 'MISSING_FACT', stage: 'profile', retryable: false },
       ],
     });
+  });
+
+  it('autofills Self-ID fields via demographic preferences and Answer Bank, and handles multi-upload pages without aborting', async () => {
+    vi.mocked(getAutofillSessionProfile).mockResolvedValueOnce({
+      meta: { candidateId: 'cand-selfid' },
+      data: { first_name: 'Ilya', last_name: 'S', email: 'i@x.io' } as unknown as Awaited<ReturnType<typeof getAutofillSessionProfile>>['data'],
+    });
+    vi.mocked(getAutofillSettings).mockResolvedValueOnce({ mode: 'server', configVersion: 1 });
+    vi.mocked(getDemographicPreferences).mockResolvedValueOnce({
+      enabled: true,
+      answers: { gender: ['Woman'], veteran: ['No'] },
+    });
+    vi.mocked(getReusableAnswers).mockResolvedValueOnce([
+      { question: 'Race / Ethnicity', answer: 'Asian', topic: 'demographics', provenance: 'candidate' },
+    ]);
+    vi.mocked(requestAutofillPlan).mockResolvedValue({ ok: true, executableFills: [] });
+
+    const filled: Record<string, string> = {};
+    sendMessage.mockImplementation(async (m: {
+      kind: string;
+      fills?: Array<{ label: string; value: string }>;
+    }) => {
+      if (m.kind === 'GET_FRAMED_FORM') {
+        return {
+          kind: 'FRAMED_FORM',
+          fields: [
+            field(0, 'First Name', { fieldId: 'f0:first_name', value: filled['First Name'] ?? '' }),
+            field(1, 'Gender', { fieldId: 'f0:gender', tag: 'select', type: 'select', widgetType: 'native_select', options: ['Woman', 'Man', 'Prefer not to say'], value: filled['Gender'] ?? '' }),
+            field(2, 'Veteran Status', { fieldId: 'f0:veteran', type: 'radio', widgetType: 'radio', options: ['Yes', 'No', 'Decline to self-identify'], value: filled['Veteran Status'] ?? '' }),
+            field(3, 'Race / Ethnicity', { fieldId: 'f0:race', tag: 'select', type: 'select', widgetType: 'native_select', options: ['Asian', 'White', 'Prefer not to say'], value: filled['Race / Ethnicity'] ?? '' }),
+          ],
+          uploads: [
+            { frame: 0, form: 0, resume: true, documentKey: 'resume' },
+            { frame: 0, form: 1, resume: false, documentKey: 'cover-letter' },
+          ],
+        };
+      }
+      if (m.kind === 'FILL_BY_LABEL') {
+        for (const f of m.fills ?? []) filled[f.label] = f.value;
+        return { kind: 'FILL_OUTCOMES', outcomes: (m.fills ?? []).map((f) => ({ label: f.label, status: 'filled' })) };
+      }
+      if (m.kind === 'ATTACH_SAVED_RESUME') {
+        return { kind: 'ATTACH_SAVED_RESUME_RESULT', status: 'attached' };
+      }
+      return { kind: 'PAGE_SNAPSHOT', snapshot: { url: 'https://jobs.example.test/apply', title: 'Engineer', headline: 'Engineer', text: '' } };
+    });
+
+    const { panel, notices } = makePanel();
+    await runWithTimers(panel);
+
+    expect(notices.filter((n) => /could not/i.test(n))).toEqual([]);
+    expect(filled['First Name']).toBe('Ilya');
+    expect(filled['Gender']).toBe('Woman');
+    expect(filled['Veteran Status']).toBe('No');
+    expect(filled['Race / Ethnicity']).toBe('Asian');
   });
 });

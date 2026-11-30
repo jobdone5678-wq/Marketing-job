@@ -52,6 +52,19 @@ describe('answersToOffer', () => {
     const offers = answersToOffer([field('Years', '3', { index: 1 }), field('Years', '5', { index: 2 })], new Set());
     expect(offers.map((o) => o.key)).toEqual(['0:1', '0:2']);
   });
+
+  it('offers Self-ID demographic answers while excluding blocked PII and consent fields', () => {
+    const offers = answersToOffer(
+      [
+        field('Gender', 'Woman', { index: 0 }),
+        field('Veteran status', 'I am not a protected veteran', { index: 1 }),
+        field('Social security number', '123-45-6789', { index: 2 }),
+        field('I agree to the privacy policy', 'Yes', { index: 3 }),
+      ],
+      new Set(),
+    );
+    expect(offers.map((o) => o.question)).toEqual(['Gender', 'Veteran status']);
+  });
 });
 
 describe('answersToOffer prefill', () => {

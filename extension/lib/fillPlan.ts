@@ -28,9 +28,9 @@ export function looksLikeApplication(uploads: { form: number }[], easyApply = fa
  */
 export function scopeToApplication<T extends { frame: number; form: number; applicationForm?: true }>(
   fields: T[],
-  uploads: { frame: number; form: number }[],
+  uploads: { frame: number; form: number; resume?: true }[],
 ): T[] {
-  const [target] = uploads;
+  const target = uploads.find((upload) => upload.resume) ?? uploads[0];
   if (!target) {
     const marked = fields.filter((field) => field.applicationForm);
     return marked.length ? marked : fields;

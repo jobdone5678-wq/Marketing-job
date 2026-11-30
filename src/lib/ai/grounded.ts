@@ -1861,11 +1861,14 @@ export function validateGroundedAnswer(
       }
     }
     if (demographicFacts.size === 0) {
-      return unresolvedResult(
-        'Demographic preferences are disabled or unset',
-        [],
-        'DEMOGRAPHIC_DISABLED_OR_UNSET',
-        'demographics',
+      return (
+        fromBank(bankLookup, 'demographics') ??
+        unresolvedResult(
+          'Demographic preferences are disabled or unset',
+          [],
+          'DEMOGRAPHIC_DISABLED_OR_UNSET',
+          'demographics',
+        )
       );
     }
 
@@ -2022,6 +2025,8 @@ export function validateGroundedAnswer(
       }
       const fact = getDemographicFact(optKey);
       if (!fact || !Array.isArray(fact.value) || fact.value.length === 0) {
+        const bankHit = fromBank(bankLookup, 'demographics');
+        if (bankHit) return bankHit;
         return unresolvedResult(
           `Missing saved demographic preference for "${optKey}"`,
           [],
@@ -2565,6 +2570,15 @@ export function validateGroundedAnswer(
         evidenceIds.push(completionFact.id);
       }
 
+      if (!meetsTier && (isPositiveStance(answer) || getDegreeTier(answer) >= targetTier)) {
+        return unresolvedResult(
+          `Degree requirement mismatch: Candidate tier ${candidateTier} does not satisfy target tier ${targetTier}`,
+          evidenceIds,
+          'DEGREE_ELEVATION',
+          'education',
+        );
+      }
+
       if (requiredMajor) {
         if (!majorFact) {
           if (isPositiveStance(answer)) {
@@ -3063,6 +3077,46 @@ export function validateGroundedAnswer(
     );
   }
 
+  if (
+    canonical === 'preferred_locations' ||
+    intent === 'preferred_locations' ||
+    /\b(preferred\s+(?:work\s+)?locations?|list\s+preferred\s+(?:work\s+)?locations?)\b/i.test(normQ)
+  ) {
+    const prefLocFact =
+      facts.get('profile.preferences.preferred_locations') || facts.get('profile.preferred_locations');
+    if (prefLocFact && typeof prefLocFact.value === 'string') {
+      if (prefLocFact.conflicts?.length) {
+        return unresolvedResult('Conflicting preferred locations facts', [prefLocFact.id], 'CONFLICTING_FACTS', 'location');
+      }
+      const allowedLocs = prefLocFact.value
+        .split(/[;\n|]+/)
+        .map((s) => normalize(s))
+        .filter(Boolean);
+      const commaLocs = prefLocFact.value
+        .split(/[,;\n]+/)
+        .map((s) => normalize(s))
+        .filter(Boolean);
+      const ansLocs = answer
+        .split(/[;\n|]+/)
+        .map((s) => normalize(s))
+        .filter(Boolean);
+      if (
+        normalize(prefLocFact.value) === normAns ||
+        (ansLocs.length > 0 && ansLocs.every((loc) => allowedLocs.includes(loc) || commaLocs.includes(loc)))
+      ) {
+        return validResult([prefLocFact.id], 'verified', false, 'location');
+      }
+      return unresolvedResult(
+        `Preferred location "${answer}" does not match profile "${prefLocFact.value}"`,
+        [prefLocFact.id],
+        'FORMAT_MISMATCH',
+        'location',
+      );
+    }
+    const formatted = validateFormattedLocation('location');
+    if (formatted) return formatted;
+  }
+
   if (canonical === 'location' || intent === 'location') {
     const formatted = validateFormattedLocation('location');
     if (formatted) return formatted;
@@ -3236,18 +3290,27 @@ export function validateGroundedAnswer(
   }
 
   // Typed Profile & Contact & Availability Field Mapping (GR-07)
-  const fieldMapping: Record<string, { factIds: string[]; kind: 'exact' | 'postal' | 'email' | 'phone' | 'url' | 'state' | 'city' | 'list'; stage: GroundingStage }> = {
+  const fieldMapping: Record<string, { factIds: string[]; kind: 'exact' | 'postal' | 'email' | 'phone' | 'url' | 'state' | 'city' | 'street' | 'list'; stage: GroundingStage }> = {
     current_city: { factIds: ['profile.location.city'], kind: 'city', stage: 'location' },
     city: { factIds: ['profile.location.city'], kind: 'city', stage: 'location' },
     current_state: { factIds: ['profile.location.state'], kind: 'state', stage: 'location' },
     state: { factIds: ['profile.location.state'], kind: 'state', stage: 'location' },
     zip_code: { factIds: ['profile.location.zip_code', 'profile.location.postal_code'], kind: 'postal', stage: 'location' },
     postal_code: { factIds: ['profile.location.zip_code', 'profile.location.postal_code'], kind: 'postal', stage: 'location' },
-    street_address: { factIds: ['profile.location.street_address'], kind: 'exact', stage: 'location' },
+    street_address: { factIds: ['profile.location.street_address', 'profile.location.full_address'], kind: 'street', stage: 'location' },
     full_address: { factIds: ['profile.location.full_address'], kind: 'exact', stage: 'location' },
     full_name: { factIds: ['profile.name'], kind: 'exact', stage: 'profile' },
     legal_name: { factIds: ['profile.name'], kind: 'exact', stage: 'profile' },
     name: { factIds: ['profile.name'], kind: 'exact', stage: 'profile' },
+    first_name: { factIds: ['profile.first_name'], kind: 'exact', stage: 'profile' },
+    legal_first_name: { factIds: ['profile.first_name'], kind: 'exact', stage: 'profile' },
+    preferred_first_name: { factIds: ['profile.preferred_name', 'profile.first_name'], kind: 'exact', stage: 'profile' },
+    last_name: { factIds: ['profile.last_name'], kind: 'exact', stage: 'profile' },
+    legal_last_name: { factIds: ['profile.last_name'], kind: 'exact', stage: 'profile' },
+    preferred_name: { factIds: ['profile.preferred_name', 'profile.name'], kind: 'exact', stage: 'profile' },
+    education_university: { factIds: ['profile.education.university', 'profile.education.university_name'], kind: 'exact', stage: 'education' },
+    education_major: { factIds: ['profile.education.major'], kind: 'exact', stage: 'education' },
+    education_graduation_year: { factIds: ['profile.education.graduation_year'], kind: 'exact', stage: 'education' },
     email: { factIds: ['profile.contact.email'], kind: 'email', stage: 'profile' },
     phone: { factIds: ['profile.contact.phone'], kind: 'phone', stage: 'profile' },
     linkedin_url: { factIds: ['profile.contact.linkedin'], kind: 'url', stage: 'profile' },
@@ -3307,6 +3370,13 @@ export function validateGroundedAnswer(
       case 'city':
         matched = matchesCityValue(answer, factStr);
         break;
+      case 'street': {
+        const streetPrefix = factStr.split(',')[0]?.trim() ?? '';
+        matched =
+          normalize(factStr) === normAns ||
+          (Boolean(streetPrefix) && normalize(streetPrefix) === normAns);
+        break;
+      }
       case 'list': {
         const items = Array.isArray(fact.value) ? fact.value.map((v) => normalize(v)) : [normalize(factStr)];
         const ansItems = answer
@@ -3479,6 +3549,8 @@ export function validateGroundedAnswer(
         'location',
       );
     }
+    const formatted = validateFormattedLocation('location');
+    if (formatted) return formatted;
   }
 
   // =========================================================================

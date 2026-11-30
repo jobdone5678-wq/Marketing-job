@@ -78,6 +78,21 @@ function isBooleanButtonSelected(btn: HTMLButtonElement): boolean {
   return /(?:^|[^a-z])(?:active|selected|checked)(?:[^a-z]|$)/i.test(btn.className);
 }
 
+function isReadonlyNonCombo(el: Element): boolean {
+  if (isComboWidget(el as Fillable)) return false;
+  return el.matches('[readonly]') || Boolean(el.closest('[aria-readonly="true"]'));
+}
+
+function hasFillableInnerControl(trigger: Element): boolean {
+  return Array.from(trigger.querySelectorAll<Fillable>('input:not([type="hidden"]), select, textarea')).some(
+    (inner) =>
+      !inner.matches(':disabled') &&
+      !inner.closest('[inert], [aria-disabled="true"]') &&
+      !isHidden(inner) &&
+      !isReadonlyNonCombo(inner),
+  );
+}
+
 /**
  * The ordered list of fillable controls on the page. An open Easy Apply dialog is
  * the whole application, so only its controls count: LinkedIn's search box and
@@ -87,10 +102,11 @@ function collectFillable(doc: Document): Fillable[] {
   const easyApply = easyApplyDialog(doc);
   const all = queryFormDom<Fillable>(easyApply ?? doc, `input, select, textarea, button, ${EDITOR}, ${COMBO_TRIGGER}, ${CHOICES}`);
   return all.filter((el) => {
-    if (el.matches(':disabled, [readonly]') || el.closest('[inert], [aria-disabled="true"], [aria-readonly="true"]')) return false;
+    if (el.matches(':disabled') || el.closest('[inert], [aria-disabled="true"]')) return false;
+    if (isReadonlyNonCombo(el)) return false;
     if (el.matches(EDITOR) && (el.parentElement?.closest(EDITOR) || el.querySelector('input, select, textarea, button, [contenteditable="false"]'))) return false;
     if (el instanceof HTMLButtonElement && /^(submit|reset)$/i.test(el.getAttribute('type') ?? '')) return false;
-    if (el.matches(COMBO_TRIGGER) && el.querySelector('input:not([type="hidden"]), select, textarea')) return false;
+    if (el.matches(COMBO_TRIGGER) && hasFillableInnerControl(el)) return false;
     if (!(el instanceof HTMLInputElement) && choiceType(el) && el.querySelector(CHOICES)) return false;
     if (el instanceof HTMLButtonElement && choiceType(el) && !isSafeChoiceButton(el)) return false;
     if (easyApply && isStoredResumeChoice(el)) return false;
@@ -213,6 +229,7 @@ function groupOf(el: Fillable): { container: Element; question: string; key: str
       !(labels.has('yes') && labels.has('no')) && !/\bquestions\b/i.test(labelled.question);
     if ((distinctCheckboxes || checkboxGroup || labelled.container.matches('[role="radiogroup"]') ||
         /\b(?:which|select|choose|check|how|what|where)\b|\?/i.test(labelled.question)) &&
+        (type === 'checkbox' || names.size <= 1) &&
         choices.length > 1 && choices.includes(el) && choices.every((choice) => choiceType(choice) === type) &&
         !labelled.container.querySelector('fieldset, [role="group"], [role="radiogroup"]')) {
       return { ...labelled, key: type };
@@ -327,8 +344,14 @@ function questionBeforeOptions(el: Fillable): { container: Element; question: st
     if (!first) break;
     let branch = first as Element;
     while (branch.parentElement && branch.parentElement !== container) branch = branch.parentElement;
-    const isPrompt = (text: string) => /\?\s*(?:\*\s*)?(?:please select all that apply\.?\s*)?$/i.test(text) ||
-      (checkboxList && isDemographicPrompt(text));
+    const isPrompt = (text: string, sibling: Element) =>
+      /\?\s*(?:\*\s*)?(?:please select all that apply\.?\s*)?$/i.test(text) ||
+      (checkboxList && isDemographicPrompt(text)) ||
+      ((sameName || checkboxList) &&
+        sibling.matches('label, legend, h1, h2, h3, h4, h5, h6, [role="heading"]') &&
+        text.length <= 300 &&
+        !labels.has(normalizeLabel(text)) &&
+        !/^(?:(?:please\s+)?select\s+all\s+that\s+apply\.?|error|invalid|required|loading|optional)$/i.test(text));
     const prefix: string[] = [];
     for (const node of container.childNodes) {
       if (first && node.contains(first)) break;
@@ -764,9 +787,17 @@ export function fillByLabel(doc: Document, fills: LabelFill[]): FillOutcome[] {
       // IDs are recomputed from the live DOM at fill time. A conditional field
       // appearing or disappearing can hand its id to another question, so the
       // label is a required part of the address — never write a planned value
-      // into a question the plan did not name.
+      // into a question the plan did not name. If the old id disappeared
+      // altogether (e.g. dynamic id re-render), fall back to scoped label lookup.
       if (byId && normalizeLabel(byId.label) === normalizeLabel(label)) {
         question = byId;
+      } else if (!byId) {
+        const resolved = findQuestion(unfillable, questions, forms, label, form);
+        if ('found' in resolved) {
+          question = resolved.found;
+        } else {
+          return { ...withId, label, status: resolved.miss };
+        }
       } else {
         const miss = findQuestion(unfillable, questions, forms, label, form);
         return {

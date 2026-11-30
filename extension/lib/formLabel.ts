@@ -139,20 +139,33 @@ function cleanHelperText(node: Element, el: Fillable, questionLabel: string): st
 }
 
 /** Reads a heading immediately before a control or an option list in its own section. */
-export function precedingPrompt(element: Element, accepts = (text: string) => questionPrompt.test(text)): string {
+export function precedingPrompt(
+  element: Element,
+  accepts: (text: string, sibling: Element) => boolean = (text) => questionPrompt.test(text),
+): string {
   for (let sibling = element.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
     if (sibling.matches(namedControl) || sibling.querySelector(namedControl)) break;
     if (!isOnScreen(sibling)) continue;
+    if (sibling.matches(liveOrErrorSelector) || sibling.matches('[class*="error" i], [class*="invalid" i]')) continue;
     const text = collapse(labelText(sibling));
-    if (text && text.length <= 2000 && accepts(text)) return text;
+    if (text && text.length <= 2000 && accepts(text, sibling)) return text;
   }
   return '';
 }
 
 function nearbyPrompt(el: Fillable, isChoice = false): string {
   for (let node: Element = el, depth = 0; depth < 3 && node.parentElement; depth++, node = node.parentElement) {
-    const text = precedingPrompt(node, (t) => questionPrompt.test(t) ||
-      (isChoice && t.length <= 120 && (Boolean(demographicKey(t)) || isCommunitySelfIdQuestion(t))));
+    const text = precedingPrompt(node, (t, sibling) =>
+      questionPrompt.test(t) ||
+      (isChoice && t.length <= 120 && (Boolean(demographicKey(t)) || isCommunitySelfIdQuestion(t))) ||
+      (!isChoice &&
+        sibling.matches(`${headingTags}, [role="heading"]`) &&
+        t.length <= 120 &&
+        !genericPrompt.test(t) &&
+        !isChoicePlaceholder(t) &&
+        !isLocationRejection(t) &&
+        !/^(?:error|invalid|loading|optional)\b/i.test(t)),
+    );
     if (text) return text;
     if (node.parentElement.matches('form, body, [role="dialog"]') ||
         Array.from(node.parentElement.querySelectorAll(namedControl)).some((control) => control !== el && !control.contains(el))) break;

@@ -34,7 +34,10 @@ export function capturePosting(doc: Document): CapturedPosting | undefined {
   if (page.evidence || !page.jobTitle || !page.companyName || !page.jobUrl) return;
   let description = extractJobPosting(doc, true)?.description;
   if (!description) {
-    const sections = doc.querySelectorAll('[itemprop="description"], [data-automation-id="jobPostingDescription"], .job-description, .jobs-description__content');
+    const primary = doc.querySelectorAll(
+      '[itemprop="description"], [data-automation-id="jobPostingDescription"], .job-description, .jobs-description__content, [data-qa="job-description"], .ashby-job-posting-brief-description',
+    );
+    const sections = primary.length > 0 ? primary : doc.querySelectorAll('#content');
     if (sections.length !== 1) return;
     const section = sections[0];
     if (!section || section.closest('form') || section.querySelector('form, input, textarea, select, [contenteditable]')) return;
@@ -134,12 +137,17 @@ export function observeApplicationPage(doc: Document): ApplicationPage {
   const displayedCompany = textOf(
     '[itemprop=hiringOrganization] [itemprop=name], [data-automation-id=companyName], .company-name, .jobs-unified-top-card__company-name, .job-details-jobs-unified-top-card__company-name'
   );
+  const ogSiteName = cleanText(doc.querySelector('meta[property="og:site_name"]')?.getAttribute('content'));
+  const siteCompany = /^(?:greenhouse|lever|ashby|workday|icims|smartrecruiters|jobvite|linkedin)$/i.test(ogSiteName)
+    ? ''
+    : ogSiteName;
   const jobTitle = cleanText(metadata?.title) || cleanText(heading?.[1]) || displayedTitle || title;
   const companyName =
     cleanText(metadata?.company) ||
     displayedCompany ||
     cleanText(heading?.[2]) ||
-    cleanText(atsBoard);
+    cleanText(atsBoard) ||
+    siteCompany;
   const evidence = applicationReceiptEvidence(doc);
   return {
     url: applicationPageUrl(url) ?? '',

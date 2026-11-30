@@ -1,5 +1,5 @@
 import { answerBankTopic, foldQuestionForTopic, isWorkAuthorizationYesNoQuestion } from '../candidate/answer-bank-topics';
-import { isPrivateAutofillField } from './autofill-field-safety';
+import { isBlockedAutofillField } from './autofill-field-safety';
 
 export interface ReusableAnswer {
   topic?: string;
@@ -40,7 +40,7 @@ function reuseScope(topic: string, label: string): string | undefined {
 }
 
 function reuseBlocked(label: string): boolean {
-  return isPrivateAutofillField({ label }) || isWorkAuthorizationYesNoQuestion(label) ||
+  return isBlockedAutofillField({ label }) || isWorkAuthorizationYesNoQuestion(label) ||
     /\b(?:visa|sponsor\w*|citizen\w*|work permit)\b/i.test(foldQuestionForTopic(label));
 }
 
