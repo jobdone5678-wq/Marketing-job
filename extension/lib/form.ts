@@ -98,7 +98,7 @@ function hasFillableInnerControl(trigger: Element): boolean {
  * the whole application, so only its controls count: LinkedIn's search box and
  * message composer sit on the same page.
  */
-function collectFillable(doc: Document): Fillable[] {
+export function collectFillable(doc: Document): Fillable[] {
   const easyApply = easyApplyDialog(doc);
   const all = queryFormDom<Fillable>(easyApply ?? doc, `input, select, textarea, button, ${EDITOR}, ${COMBO_TRIGGER}, ${CHOICES}`);
   return all.filter((el) => {
