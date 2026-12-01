@@ -33,6 +33,7 @@ import {
 import { chooseComboboxOption } from './chooser';
 import { isBlockedAutofillField } from './autofill-field-safety';
 import { isUnreviewedResume } from '../candidate/confirmed-facts';
+import { enforceClearedFactsBoundary, resolveCanonicalCandidateRecord } from '../candidate/context-resolver';
 import { listScreeningAnswerBank } from '../candidate/answerbank';
 import { listExperienceBank } from '../candidate/experience';
 import { getDemographicPreferences } from '../candidate/demographic-preferences-store';
@@ -225,23 +226,35 @@ async function loadVerifiedFacts(
     loadDemographicPreferencesSafe(actorId, db),
     loadProfileFallback(actorId, db),
   ]);
-  const profileContacts =
-    profileFallback?.candidate_contacts && typeof profileFallback.candidate_contacts === 'object'
-      ? (profileFallback.candidate_contacts as Record<string, unknown>)
-      : undefined;
-  const fallbackName =
-    (typeof profileContacts?.full_name === 'string' && profileContacts.full_name.trim()) ||
-    (typeof profileFallback?.full_name === 'string' && profileFallback.full_name.trim()) ||
-    undefined;
-  const currentName = typeof candidate.full_name === 'string' ? candidate.full_name.trim() : '';
-  const hydratedCandidate: Parameters<typeof buildVerifiedFacts>[0] = {
-    ...candidate,
-    ...((!currentName || currentName.toLowerCase() === 'applicant') && fallbackName ? { full_name: fallbackName } : {}),
-    ...(!candidate.email && (profileContacts?.email || profileFallback?.email)
-      ? { email: String(profileContacts?.email || profileFallback?.email) }
-      : {}),
-    ...(!candidate.phone && profileContacts?.phone ? { phone: String(profileContacts.phone) } : {}),
-  };
+  const canonicalCandidate = resolveCanonicalCandidateRecord(
+    candidate as Record<string, any>,
+    profileFallback as Record<string, any> | null,
+  ) as Parameters<typeof buildVerifiedFacts>[0] & { confirmed_facts?: Record<string, any> };
+  const clearedSet = new Set<string>(
+    Array.isArray(canonicalCandidate.confirmed_facts?.explicitlyClearedFields)
+      ? canonicalCandidate.confirmed_facts.explicitlyClearedFields.map((k: unknown) => String(k))
+      : [],
+  );
+  const existingEmp = Array.isArray((canonicalCandidate as Record<string, any>).employment_history)
+    ? ((canonicalCandidate as Record<string, any>).employment_history as unknown[])
+    : [];
+  const formatPeriod = (p?: { year: number; month?: number | null } | null) =>
+    p?.year ? `${p.year}-${String(p.month ?? 1).padStart(2, '0')}` : '';
+  const hydratedCandidate: Parameters<typeof buildVerifiedFacts>[0] =
+    !clearedSet.has('workHistory') && existingEmp.length === 0 && experience?.employments?.length
+      ? ({
+          ...canonicalCandidate,
+          employment_history: experience.employments
+            .filter((e) => e.kind === 'job')
+            .map((e) => ({
+              employer: e.company ?? '',
+              title: e.role ?? '',
+              location: e.location ?? '',
+              start: formatPeriod(e.start),
+              end: e.current ? 'Present' : formatPeriod(e.end),
+            })),
+        } as Parameters<typeof buildVerifiedFacts>[0])
+      : canonicalCandidate;
   // Candidate-approved answers saved by /generate-answer are confirmed truth too.
   // Without this they influence prose generation but never /autofill/plan or /choose.
   const approvedSaved = approvedAnswerEntries(candidate.confirmed_facts?.saved_answers);
@@ -259,7 +272,10 @@ async function loadVerifiedFacts(
     return hit ? [{ question: label, answer: hit.answer }] : [];
   });
   const screening = resolveAutofillScreening(typedScreening, candidate.confirmed_facts?.screeningAnswers);
-  const facts = buildVerifiedFacts(hydratedCandidate, answers, screening, demographics);
+  const facts = enforceClearedFactsBoundary(
+    buildVerifiedFacts(hydratedCandidate, answers, screening, demographics),
+    candidate.confirmed_facts,
+  );
   // cv_import is a tailorable, reviewed provenance (TAILORABLE_PROVENANCES) —
   // resume-imported skills are confirmed candidate truth and must reach the
   // planner just like manually confirmed ones. Unreviewed agent_inferred atoms
@@ -465,6 +481,17 @@ export async function executePlan(
   if (candidate.provenance_status !== 'confirmed' || isUnreviewedResume(candidate.confirmed_facts ?? {})) {
     throw new OrchestratorError('Save a confirmed candidate profile before using AI autofill.', 422);
   }
+  if (
+    typeof req.candidateVersion === 'number' &&
+    typeof candidate.version === 'number' &&
+    req.candidateVersion !== candidate.version
+  ) {
+    throw new OrchestratorError(
+      'Candidate profile changed since autofill began. Refresh the panel and re-run autofill.',
+      409,
+      'PROFILE_REVISION_STALE',
+    );
+  }
 
   const deadlineAt =
     options?.globalDeadlineMs !== undefined
@@ -514,6 +541,7 @@ export async function executePlan(
     };
     return {
       ok: true,
+      profileRevision: typeof candidate.version === 'number' ? candidate.version : null,
       plan: planResult,
       decisions: (req.fields ?? []).map((field) => {
         const address = { fieldId: field.id, snapshotId: field.snapshotId, label: field.label };
@@ -622,6 +650,17 @@ export async function executeChoose(
   }
   if (candidate.provenance_status !== 'confirmed' || isUnreviewedResume(candidate.confirmed_facts ?? {})) {
     throw new OrchestratorError('Save a confirmed candidate profile before using AI autofill.', 422);
+  }
+  if (
+    typeof req.candidateVersion === 'number' &&
+    typeof candidate.version === 'number' &&
+    req.candidateVersion !== candidate.version
+  ) {
+    throw new OrchestratorError(
+      'Candidate profile changed since autofill began. Refresh the panel and re-run autofill.',
+      409,
+      'PROFILE_REVISION_STALE',
+    );
   }
 
   const deadlineAt =

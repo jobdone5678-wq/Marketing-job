@@ -40,6 +40,31 @@ export interface ScreeningAnswers {
   country_specific_answers: Record<string, string>;
 }
 
+export interface FieldProvenanceEntry {
+  source:
+    | 'manual'
+    | 'screening_pref'
+    | 'resume_confirmed'
+    | 'resume_draft'
+    | 'answer_bank'
+    | 'inferred_suggestion';
+  documentId?: string;
+  evidence?: string;
+  confidence?: number;
+  confirmationStatus: 'confirmed' | 'draft' | 'conflicting' | 'cleared';
+  updatedAt: string;
+  revision?: number;
+}
+
+export interface ResumeConflict {
+  field: string;
+  label: string;
+  currentValue: unknown;
+  incomingValue: unknown;
+  documentId?: string;
+  evidence?: string;
+}
+
 export interface CandidateContacts {
   fullName: string;
   email: string;
@@ -53,19 +78,24 @@ export interface CandidateLocation {
   whereBased: string;
   regions: string[];
   countries: string[];
-  openToRelocation: boolean;
+  openToRelocation: boolean | null;
   timezone: string;
 }
 
 export interface CandidateProfileState {
+  version?: number;
   photoUrl: string | null;
   cv: {
+    documentId?: string | null;
+    contentHash?: string | null;
     filename: string;
     uploadedAt: string | null;
     rawText: string;
     sizeFormatted: string;
     atsReadable: boolean;
-    yearsExperience: number;
+    needsOcr?: boolean;
+    ocrUsed?: boolean;
+    yearsExperience: number | null;
   } | null;
   headline: string;
   summary: string;
@@ -84,4 +114,7 @@ export interface CandidateProfileState {
   languages: string[];
   certifications: string[];
   screeningAnswers: ScreeningAnswers;
+  fieldProvenance?: Record<string, FieldProvenanceEntry>;
+  explicitlyClearedFields?: string[];
+  pendingConflicts?: ResumeConflict[];
 }

@@ -239,6 +239,8 @@ test('autofill profile reads only the bearer owner’s reviewed facts and typed 
   assert.deepEqual(await result.json(), {
     meta: {
       candidateId,
+      profileRevision: null,
+      updatedAt: null,
       screening: {
         age_18_or_older: null,
         notice_period_days: 0,

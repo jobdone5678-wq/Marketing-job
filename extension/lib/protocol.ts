@@ -315,6 +315,7 @@ export type RuntimeMessage =
   // themselves. Carries nothing: the panel re-reads the form, which is the only
   // account that cannot drift.
   | { kind: 'FORM_CHANGED' }
+  | { kind: 'PROFILE_UPDATED'; candidateId?: string | null; version?: number | null }
   | { kind: 'APPLICATION_SUBMITTING'; answers: ApplicationAnswer[]; form: number; page: ApplicationPage }
   // Driving a custom-widget combobox: one step, offered to every frame, since
   // only the frame holding the widget can answer for it.

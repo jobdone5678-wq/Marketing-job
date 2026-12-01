@@ -111,10 +111,14 @@ export async function PUT(request: Request) {
 
     const facts = candidate.confirmed_facts || {};
     const saved = (facts.saved_answers as Record<string, unknown>) || {};
-    // The database refreshes updated_at on every candidate write.
+    const nextVersion = typeof (candidate as { version?: number }).version === 'number'
+      ? (candidate as { version: number }).version + 1
+      : undefined;
+    // The database refreshes updated_at on every candidate write; bump version monotonically.
     const { data, error } = await database()
       .from('candidates')
       .update({
+        ...(nextVersion !== undefined ? { version: nextVersion } : {}),
         confirmed_facts: {
           ...facts,
           saved_answers: {

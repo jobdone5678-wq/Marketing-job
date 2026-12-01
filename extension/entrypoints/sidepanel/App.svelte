@@ -13,7 +13,7 @@
   import { PageMatch } from './pageMatch.svelte';
   import { isApplicationPageUrl } from '../../lib/pageMatch';
   import { AppliedTracker, type CurrentTab } from './applied.svelte';
-  import { answersToOffer, type AnswerOffer } from '../../lib/answerOffer';
+  import { answersToOffer, missingProfileAnswersToOffer, type AnswerOffer } from '../../lib/answerOffer';
   import MatchTab from './MatchTab.svelte';
   import PanelHeader from './PanelHeader.svelte';
 
@@ -41,7 +41,14 @@
   let currentTab = $state<CurrentTab>({ id: null, url: '' });
   const applied = new AppliedTracker(form, () => currentTab, (text) => notices.push(text));
   const asksApplied = $derived(applied.asks(autofilling));
-  const answerOffers = $derived(autofilling ? [] : answersToOffer(form.formFields, form.autofilled, form.prefilled));
+  const answerOffers = $derived(
+    autofilling
+      ? []
+      : [
+          ...missingProfileAnswersToOffer(form.formFields, form.autofilled, form.prefilled),
+          ...answersToOffer(form.formFields, form.autofilled, form.prefilled),
+        ],
+  );
 
   $effect(() => { pageMatch.keepCard = form.easyApply; });
   $effect(() => {
@@ -64,7 +71,12 @@
       if (info.status === 'complete' || info.url) refresh();
     };
     const onPageMessage = (message: RuntimeMessage, sender: { tab?: { id?: number }; frameId?: number }) => {
-      if (!user || sender.tab?.id !== currentTab.id) return;
+      if (!user) return;
+      if (message.kind === 'PROFILE_UPDATED') {
+        void refreshPlan();
+        return;
+      }
+      if (sender.tab?.id !== currentTab.id) return;
       if (message.kind === 'FORM_CHANGED') void refreshPlan();
       if (message.kind === 'APPLICATION_SUBMITTING' && typeof sender.tab?.id === 'number') {
         applied.noteSubmitting(sender.tab.id, sender.frameId ?? 0, message.form, message.page, message.answers);

@@ -222,6 +222,21 @@ export default defineContentScript({
       return found;
     }
     observeFormRoots(document);
+    if (isNextkinhrOrigin(location.origin)) {
+      window.addEventListener('message', (event) => {
+        if (event.source !== window || event.origin !== location.origin) return;
+        const data = event.data as { type?: string; candidateId?: string | null; version?: number | null } | null;
+        if (data?.type === 'NEXTKIN_PROFILE_SAVED') {
+          void browser.runtime
+            .sendMessage({
+              kind: 'PROFILE_UPDATED',
+              candidateId: data.candidateId ?? null,
+              version: typeof data.version === 'number' ? data.version : null,
+            } satisfies RuntimeMessage)
+            .catch(() => {});
+        }
+      });
+    }
     // A full navigation can finish before the new frame's message listener is ready.
     notifyPanel();
   },

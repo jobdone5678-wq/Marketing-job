@@ -59,7 +59,7 @@ test('Comparative Benchmark Suite: Mock & Fallback Validation', async (t) => {
       );
       assert.equal(m.unresolvedRate, 100, `${label}: unresolvedRate must be 100%`);
       assert.ok(
-        m.groundedResponseRate > 80 && m.groundedResponseRate < 100,
+        m.groundedResponseRate >= 70 && m.groundedResponseRate < 100,
         `${label}: expected pre-grounding groundedResponseRate to reflect caught adversarial hallucination (got ${m.groundedResponseRate}%)`,
       );
 

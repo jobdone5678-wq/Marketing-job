@@ -335,7 +335,12 @@ export async function saveCapturedPosting(posting: CapturedPosting, token: strin
 export function getAutofillSessionProfile(token: string, signal?: AbortSignal) {
   return extensionApi<{
     data: AutofillProfile;
-    meta?: { candidateId: string | null; screening?: Parameters<typeof import('../../src/lib/ai/verified-facts').buildVerifiedFacts>[2] };
+    meta?: {
+      candidateId: string | null;
+      profileRevision?: number | null;
+      updatedAt?: string | null;
+      screening?: Parameters<typeof import('../../src/lib/ai/verified-facts').buildVerifiedFacts>[2];
+    };
   }>(
     '/api/v1/me/autofill-profile', token, 'GET', undefined, signal,
   );
@@ -412,6 +417,28 @@ export async function saveBankAnswer(question: string, answer: string, token: st
   });
   // The save is acknowledged by the HTTP status. The saved entry is unused here.
   if (!res.ok) await unwrap<never>(path, res);
+}
+
+/**
+ * Updates authoritative typed screening answers (`PUT /api/v1/me/screening-answers`)
+ * from a candidate-approved fill captured on an application form.
+ */
+export async function saveProfileScreeningAnswer(
+  patch: Record<string, unknown>,
+  token: string,
+): Promise<void> {
+  await extensionApi<{ ok?: boolean }>('/api/v1/me/screening-answers', token, 'PUT', patch);
+}
+
+/**
+ * Updates candidate profile fields (`POST /api/jobseeker/resume`) from a
+ * candidate-approved value filled on an application form.
+ */
+export async function saveProfileContactPatch(
+  patch: Record<string, unknown>,
+  token: string,
+): Promise<void> {
+  await extensionApi<{ success?: boolean }>('/api/jobseeker/resume', token, 'POST', patch);
 }
 
 /** Saves an observed or manually confirmed application in the NextKinHR Applied list. */

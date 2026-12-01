@@ -343,6 +343,7 @@ export class AppliedTracker {
         const confirmation = attempt.confirmation?.url ?? attempt.job.jobUrl;
         attempt.payload = {
           candidateId: meta.candidateId,
+          ...(typeof meta.profileRevision === 'number' ? { profileVersion: meta.profileRevision } : {}),
           eventKey: attempt.job.eventKey,
           jobTitle: title.trim().slice(0, 200),
           companyName: company.trim().slice(0, 200),
@@ -377,6 +378,9 @@ export class AppliedTracker {
       const message = error instanceof Error ? error.message : 'Could not save this application.';
       if (attempt.payload && !attempt.payload.manualAttestation && message.endsWith('(HTTP 422)')) {
         // The server rejected the observation before writing. The same event can be attested manually.
+        attempt.payload = undefined;
+      } else if (attempt.payload && message.includes('409')) {
+        // Profile revision changed before saving receipt; refresh payload on next retry.
         attempt.payload = undefined;
       }
       this.#pending.set(id, attempt);

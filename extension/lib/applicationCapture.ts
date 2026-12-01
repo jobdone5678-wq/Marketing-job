@@ -49,6 +49,7 @@ export function capturePosting(doc: Document): CapturedPosting | undefined {
 
 export interface ApplicationReceipt {
   candidateId: string;
+  profileVersion?: number | null;
   eventKey: string;
   companyName: string;
   jobTitle: string;

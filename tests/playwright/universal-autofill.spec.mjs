@@ -15,6 +15,7 @@ test.beforeAll(async () => {
         export * as combobox from './extension/lib/combobox';
         export * as recovery from './extension/lib/recovery';
         export * as fieldKeys from './extension/lib/fieldKeys';
+        export * as answerOffer from './extension/lib/answerOffer';
       `,
       resolveDir: REPO_ROOT,
       loader: 'ts',
@@ -370,5 +371,99 @@ test.describe('Universal ATS DOM discovery & autofill in real Chromium', () => {
       postal: '78701',
       spon: 'No',
     });
+  });
+
+  test('runs end-to-end Phase 0->4 browser flow: provenance-merged resume context -> Chromium autofill -> manual missing-answer saveback offers', async ({ page }) => {
+    // Dynamically import server/pure Phase 0 pipeline in Node before executing DOM fill in real Chromium
+    const { parseResumeFile } = await import('../../src/lib/profile/resume-parser.ts');
+    const { mergeResumeExtractionWithProvenance, trackManualProfileEdits } = await import('../../src/lib/profile/provenance.ts');
+    const { DEFAULT_PROFILE } = await import('../../src/lib/profile/profile-store.ts');
+
+    const manualProfile = trackManualProfileEdits(DEFAULT_PROFILE, {
+      ...DEFAULT_PROFILE,
+      contacts: {
+        fullName: 'Ada Lovelace',
+        email: 'ada@example.com',
+        phone: '+1 201 555 0101',
+        location: 'Austin, TX',
+        links: ['https://linkedin.com/in/ada-manual'],
+      },
+    });
+    const cvText = 'Ada Lovelace\nada@example.com | +1 201 555 0120\nSoftware Engineer at Analytical Engines (2021 - 2024)\nSkills: TypeScript, PostgreSQL';
+    const parsed = await parseResumeFile(Buffer.from(cvText), 'ada.txt', cvText.length);
+    const merged = mergeResumeExtractionWithProvenance(manualProfile, parsed.profile, { documentId: 'doc-e2e-1' });
+
+    // Confirm replacement phone conflicted cleanly while preserving manual '+1 201 555 0101'
+    expect(merged.contacts.phone).toBe('+1 201 555 0101');
+    expect(merged.pendingConflicts?.some((c) => c.field === 'contacts.phone')).toBe(true);
+    expect(merged.workHistory.length).toBeGreaterThanOrEqual(1);
+
+    await page.setContent(`
+      <!doctype html>
+      <html>
+        <head><title>Universal Portal E2E</title></head>
+        <body>
+          <form id="e2e-form">
+            <label for="f_name">Full Name</label><input id="f_name" type="text" required />
+            <label for="f_email">Email Address</label><input id="f_email" type="email" required />
+            <label for="f_phone">Phone Number</label><input id="f_phone" type="tel" required />
+            <label for="f_notice">Notice Period</label><input id="f_notice" type="text" />
+            <label for="f_why">Why would you like to join our team?</label><textarea id="f_why"></textarea>
+            <label for="f_cv">Resume</label><input id="f_cv" type="file" />
+            <button type="submit">Apply</button>
+          </form>
+        </body>
+      </html>
+    `);
+    await injectRuntime(page);
+
+    // 1. Autofill known fields from the provenance-merged confirmed profile in real Chromium
+    const autofillResult = await page.evaluate((profileData) => {
+      const rt = window.__AUTOFILL_RUNTIME__;
+      const fields = rt.form.extractForm(document);
+      const fills = [];
+      for (const f of fields) {
+        if (/full name/i.test(f.label)) fills.push({ fieldId: f.fieldId, label: f.label, value: profileData.fullName });
+        else if (/email/i.test(f.label)) fills.push({ fieldId: f.fieldId, label: f.label, value: profileData.email });
+        else if (/phone/i.test(f.label)) fills.push({ fieldId: f.fieldId, label: f.label, value: profileData.phone });
+      }
+      const outcomes = rt.form.fillByLabel(document, fills);
+      return { fields, outcomes };
+    }, merged.contacts);
+
+    expect(autofillResult.outcomes.every((o) => o.status === 'filled')).toBe(true);
+    await expect(page.locator('#f_phone')).toHaveValue('+1 201 555 0101');
+
+    // 2. Candidate manually enters missing fields directly in Chromium UI
+    await page.fill('#f_notice', '14 days');
+    await page.fill('#f_why', 'Designing reliable distributed systems.');
+
+    // 3. Extension detects both saveback targets cleanly ('screening' for Notice Period, 'answer_bank' for custom Q)
+    const offers = await page.evaluate(() => {
+      const rt = window.__AUTOFILL_RUNTIME__;
+      const live = rt.form.extractForm(document).map((f) => ({ ...f, frame: 0 }));
+      const autofilled = new Set(['full name', 'email address', 'phone number']);
+      return {
+        missingProfileOffers: rt.answerOffer.missingProfileAnswersToOffer(live, autofilled),
+        bankOffers: rt.answerOffer.answersToOffer(live, autofilled),
+      };
+    });
+
+    expect(offers.missingProfileOffers).toEqual([
+      {
+        key: '0:3:noticePeriod',
+        question: 'Notice Period',
+        answer: '14 days',
+        target: 'screening',
+        profileKey: 'noticePeriod',
+      },
+    ]);
+    expect(offers.bankOffers).toEqual([
+      {
+        key: '0:4',
+        question: 'Why would you like to join our team?',
+        answer: 'Designing reliable distributed systems.',
+      },
+    ]);
   });
 });

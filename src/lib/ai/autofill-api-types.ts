@@ -66,12 +66,14 @@ export interface AutofillRunMetrics {
 
 export interface PlanApiRequest {
   candidateId: string;
+  candidateVersion?: number | null;
   fields: Field[];
   context?: FormContext;
 }
 
 export interface ChooseApiRequest {
   candidateId: string;
+  candidateVersion?: number | null;
   question: Field;
   options: string[];
   context?: FormContext;
@@ -79,6 +81,7 @@ export interface ChooseApiRequest {
 
 export interface PlanApiResponse {
   ok: boolean;
+  profileRevision?: number | null;
   plan?: PlanResult;
   decisions?: Array<{
     fieldId?: string;

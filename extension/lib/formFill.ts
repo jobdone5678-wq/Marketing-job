@@ -12,6 +12,8 @@ import {
   requestAutofillChoice,
   requestAutofillPlan,
   saveBankAnswer,
+  saveProfileContactPatch,
+  saveProfileScreeningAnswer,
   type PlanApiResponse,
 } from './nextkinhr';
 import { isAutofillProse, isBlockedAutofillField, isPrivateAutofillField } from './autofillSafety';
@@ -702,6 +704,7 @@ async function fillApplication(
     if (stopped()) return;
     const { data: profile, meta } = await getAutofillSessionProfile(token, signal);
     if (stopped()) return;
+    let profileRevision = typeof meta?.profileRevision === 'number' ? meta.profileRevision : undefined;
     const candidateId = meta?.candidateId;
     const resumeUploads = observed.uploads.filter((upload) => upload.resume && scopes.has(`${upload.frame}:${upload.form}`));
     const [upload] = resumeUploads;
@@ -1099,6 +1102,7 @@ async function fillApplication(
               requestAutofillPlan(
                 {
                   candidateId,
+                  ...(typeof profileRevision === 'number' ? { candidateVersion: profileRevision } : {}),
                   fields: plannedBatch,
                   context: { ...context, previouslyResolved: { ...previouslyResolved } },
                 },
@@ -1107,6 +1111,9 @@ async function fillApplication(
               ),
             signal,
           );
+          if (typeof plan.profileRevision === 'number') {
+            profileRevision = plan.profileRevision;
+          }
           if (!plan.ok) throw new Error(plan.error || 'The server could not plan autofill.');
           totalLlmRequests += plan.llmRequests ?? (plan.plan?.batchCount ?? (plan.telemetry?.usage || plan.telemetry?.durationMs !== undefined ? 1 : 0));
           totalInputTokens += plan.telemetry?.usage?.inputTokens ?? plan.telemetry?.usage?.promptTokens ?? 0;
@@ -1502,6 +1509,46 @@ async function fillApplication(
  * notice names what did not go through.
  *  `panel.saved` is told each question that reached the bank.
  */
+function toScreeningPatch(profileKey: string, answer: string): Record<string, unknown> | null {
+  const clean = answer.trim();
+  if (!clean) return null;
+  if (profileKey === 'noticePeriod') {
+    const match = clean.match(/(\d+)/);
+    if (!match) return null;
+    const num = Number(match[1]);
+    const days = /month/i.test(clean) ? num * 30 : /week/i.test(clean) ? num * 7 : num;
+    return { notice_period_days: Math.max(0, Math.round(days)) };
+  }
+  if (profileKey === 'desiredSalary') {
+    const digits = clean.replace(/[^0-9.]/g, '');
+    const amount = Number(digits);
+    if (!Number.isFinite(amount) || amount < 0) return null;
+    return { desired_salary_amount: Math.round(amount) };
+  }
+  if (profileKey === 'willingToRelocate' || profileKey === 'visaSponsorshipNeeded') {
+    const yes = /^(?:yes|true|y|1)$/i.test(clean);
+    const no = /^(?:no|false|n|0)$/i.test(clean);
+    if (!yes && !no) return null;
+    return profileKey === 'willingToRelocate'
+      ? { willing_to_relocate: yes }
+      : { visa_sponsorship_needed: yes };
+  }
+  return null;
+}
+
+function toProfilePatch(profileKey: string, answer: string): Record<string, unknown> | null {
+  const clean = answer.trim();
+  if (!clean) return null;
+  if (profileKey === 'phone') return { phone: clean };
+  if (profileKey === 'city') return { current_city: clean };
+  if (profileKey === 'state') return { current_state: clean };
+  if (profileKey === 'country') return { country: clean };
+  if (profileKey === 'linkedin') return { linkedin_url: clean };
+  if (profileKey === 'github') return { github_url: clean };
+  if (profileKey === 'portfolio') return { website: clean };
+  return null;
+}
+
 export async function saveChosenAnswers(
   chosen: AnswerOffer[],
   token: string,
@@ -1510,6 +1557,22 @@ export async function saveChosenAnswers(
   const failed: string[] = [];
   for (const offer of chosen) {
     try {
+      if (offer.target === 'screening' && offer.profileKey) {
+        const patch = toScreeningPatch(offer.profileKey, offer.answer);
+        if (patch) {
+          await saveProfileScreeningAnswer(patch, token);
+          panel.saved(offer.question);
+          continue;
+        }
+      }
+      if (offer.target === 'profile' && offer.profileKey) {
+        const patch = toProfilePatch(offer.profileKey, offer.answer);
+        if (patch) {
+          await saveProfileContactPatch(patch, token);
+          panel.saved(offer.question);
+          continue;
+        }
+      }
       await saveBankAnswer(offer.question, offer.answer, token);
       // Saved answers leave the offer: the next read must not ask for them again.
       panel.saved(offer.question);

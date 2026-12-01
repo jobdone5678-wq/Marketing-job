@@ -41,6 +41,17 @@ function fixture({ signedIn = true, allowed = true, readRealFile = false } = {})
         return { profile: { contacts: { fullName: 'Fixture Candidate' } }, rawText };
       },
     },
+    '@/lib/resumes/upload': {
+      async storeCandidateResumeBytes({ filename }) {
+        return {
+          documentId: 'doc-fixture-1',
+          taskId: null,
+          contentHash: `hash-${filename}`,
+          objectPath: `test-account/doc-fixture-1/${filename}`,
+          deduplicated: false,
+        };
+      },
+    },
     '@/lib/resumes/validation': { MAX_RESUME_BYTES, ResumeReadError },
   };
   const exports = {};
