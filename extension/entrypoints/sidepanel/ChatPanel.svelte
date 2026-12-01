@@ -137,9 +137,9 @@
   }
 
   .message {
-    padding: 8px 10px;
-    border-radius: 8px;
-    max-width: 85%;
+    padding: 9px 12px;
+    border-radius: 14px;
+    max-width: 88%;
     white-space: pre-wrap;
     word-break: break-word;
   }
@@ -148,17 +148,21 @@
     align-self: flex-end;
     background: var(--brand);
     color: var(--brand-foreground);
+    border-bottom-right-radius: 5px;
   }
 
   .message.assistant {
     align-self: flex-start;
     background: var(--muted);
     color: var(--foreground);
+    border-bottom-left-radius: 5px;
   }
 
   .message.system {
     align-self: center;
     background: var(--warning-muted);
+    border: 1px solid color-mix(in srgb, var(--warning-strong) 22%, transparent);
+    border-radius: var(--radius);
     font-size: 12px;
     color: var(--warning-strong);
   }
@@ -187,7 +191,8 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 10px;
+    padding: 12px;
     border-top: 1px solid var(--border);
+    background: var(--card);
   }
 </style>

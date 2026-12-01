@@ -175,6 +175,7 @@ function nearbyPrompt(el: Fillable, isChoice = false): string {
 
 export function choiceType(el: Fillable): 'radio' | 'checkbox' | undefined {
   const type = el instanceof HTMLInputElement ? el.type : el.getAttribute('role');
+  if (type === 'switch') return 'checkbox';
   return type === 'radio' || type === 'checkbox' ? type : undefined;
 }
 

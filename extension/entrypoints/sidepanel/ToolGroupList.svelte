@@ -75,7 +75,7 @@
     color: var(--muted-foreground);
     background: var(--muted);
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 12px;
   }
 
   /* The summary's hover fill runs to the card's edge; without this it squares off the
@@ -132,9 +132,9 @@
 
   code {
     background: var(--background);
-    border-radius: 4px;
-    padding: 1px 4px;
-    font-family: ui-monospace, monospace;
+    border-radius: 6px;
+    padding: 1px 5px;
+    font-family: var(--font-mono);
   }
 
   .err {

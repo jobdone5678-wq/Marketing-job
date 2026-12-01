@@ -1036,4 +1036,35 @@ describe('control naming', () => {
     expect(fields.find((f) => f.label === 'Gender Identity')?.options).toEqual(['Female', 'Male']);
     expect(fields.find((f) => f.label === 'Veteran Status')?.options).toEqual(['Yes', 'No']);
   });
+
+  it('extracts and toggles [role="switch"] controls as checkbox widgets', () => {
+    reset();
+    const form = document.createElement('form');
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.setAttribute('role', 'switch');
+    toggle.setAttribute('aria-checked', 'false');
+    toggle.setAttribute('aria-label', 'Willing to relocate');
+    toggle.addEventListener('click', () => {
+      const next = toggle.getAttribute('aria-checked') !== 'true';
+      toggle.setAttribute('aria-checked', String(next));
+    });
+    form.append(toggle);
+    document.body.append(form);
+
+    const fields = extractForm(document);
+    expect(fields).toHaveLength(1);
+    expect(fields[0]).toMatchObject({
+      label: 'Willing to relocate',
+      type: 'checkbox',
+      widgetType: 'checkbox',
+      value: '',
+    });
+
+    const [outcome] = fillByLabel(document, [
+      { fieldId: fields[0]?.fieldId, label: 'Willing to relocate', value: 'Yes' },
+    ]);
+    expect(outcome?.status).toBe('filled');
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+  });
 });

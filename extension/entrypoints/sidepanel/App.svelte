@@ -293,10 +293,24 @@
 </script>
 
 <div class="app">
-  <PanelHeader {user} {authReady} sending={autofilling} {authBusy} {authError} onSignIn={handleSignIn} onSignOut={handleSignOut} />
+  <PanelHeader
+    {user}
+    {authReady}
+    sending={autofilling}
+    {authBusy}
+    {authError}
+    {aiSettings}
+    {settingsBusy}
+    {settingsError}
+    {autofilling}
+    onSignOut={handleSignOut}
+    onModeChange={changeMode}
+  />
   <MatchTab
     {user}
     {authReady}
+    {authBusy}
+    onSignIn={handleSignIn}
     {pageMatch}
     {form}
     {notices}
@@ -311,16 +325,13 @@
     {savingAnswers}
     {autofillRefusal}
     {autofillDiagnostics}
-    {aiSettings}
     {settingsBusy}
-    {settingsError}
     hasOverrideFill={overrideFill !== null}
     onNotice={(text) => notices.push(text)}
     onReveal={revealItem}
     onSave={saveAnswers}
     onOverrideFill={runOverrideFill}
     onAutofill={autofill}
-    onModeChange={changeMode}
   />
 </div>
 
@@ -330,6 +341,6 @@
     flex-direction: column;
     height: 100vh;
     overflow: hidden;
-    font-size: 14px;
+    font-size: 13px;
   }
 </style>

@@ -2004,6 +2004,20 @@ export async function planFormBatch(
 
   for (const f of fields) {
     if (filledFields.has(f) || deferredFields.has(f)) continue;
+    if (f.combo && !unresolvedDiagnostics.has(f)) {
+      const desc = inferQuestionDescriptor(f);
+      if (hasVerifiedSupportForDeferredCombo(f, desc, facts)) {
+        deferredFields.add(f);
+        deferredSet.add(f.label);
+        const searchCandidate = buildDeterministicCandidates(f, desc, facts)[0];
+        deferredPlans.push({
+          ...(f.id !== undefined ? { fieldId: f.id } : {}),
+          label: f.label,
+          ...(searchCandidate ? { searchQuery: searchCandidate } : {}),
+        });
+        continue;
+      }
+    }
     unmapped.push(f.label);
     const diag = unresolvedDiagnostics.get(f);
     if (diag) {

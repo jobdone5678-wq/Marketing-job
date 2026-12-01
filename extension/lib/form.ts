@@ -37,7 +37,7 @@ export function isUserEdited(el: Element): boolean {
 }
 
 export type Fillable = HTMLElement;
-const CHOICES = 'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"]';
+const CHOICES = 'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], [role="switch"]';
 
 // Input types that are not free-fill targets.
 const SKIP_TYPES = new Set(['hidden', 'submit', 'button', 'reset', 'image', 'file']);
@@ -98,7 +98,7 @@ function hasFillableInnerControl(trigger: Element): boolean {
  * the whole application, so only its controls count: LinkedIn's search box and
  * message composer sit on the same page.
  */
-function collectFillable(doc: Document): Fillable[] {
+export function collectFillable(doc: Document): Fillable[] {
   const easyApply = easyApplyDialog(doc);
   const all = queryFormDom<Fillable>(easyApply ?? doc, `input, select, textarea, button, ${EDITOR}, ${COMBO_TRIGGER}, ${CHOICES}`);
   return all.filter((el) => {

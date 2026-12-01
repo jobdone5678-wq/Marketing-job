@@ -1471,4 +1471,113 @@ describe('deterministicAutofill job-alert guard', () => {
     expect(filled['Veteran Status']).toBe('No');
     expect(filled['Race / Ethnicity']).toBe('Asian');
   });
+
+  it('scans, plans, and autofills all 20 mixed fields (inputs, checkboxes, radios, selects, switches, and comboboxes)', async () => {
+    vi.mocked(getAutofillSessionProfile).mockResolvedValueOnce({
+      meta: { candidateId: 'cand-20' },
+      data: {
+        full_name: 'Ada Lovelace',
+        first_name: 'Ada',
+        last_name: 'Lovelace',
+        email: 'ada@example.test',
+        phone: '+1 555 0100',
+        location: 'Austin, TX',
+        country: 'United States',
+        linkedin: 'https://linkedin.com/in/ada',
+        github: 'https://github.com/ada',
+        portfolio: 'https://ada.dev',
+      } as unknown as Awaited<ReturnType<typeof getAutofillSessionProfile>>['data'],
+    });
+    vi.mocked(getAutofillSettings).mockResolvedValueOnce({ mode: 'server', configVersion: 1 });
+    vi.mocked(getDemographicPreferences).mockResolvedValueOnce({
+      enabled: true,
+      answers: { gender: ['Woman'], veteran: ['No'], disability: ['No'] },
+    });
+
+    vi.mocked(requestAutofillPlan).mockImplementation(async ({ fields }) => ({
+      ok: true,
+      deferredPlans: fields
+        .filter((f) => f.combo)
+        .map((f) => ({ fieldId: f.id!, label: f.label, searchQuery: 'United States' })),
+      executableFills: fields
+        .filter((f) => !f.combo)
+        .map((f) => ({
+          fieldId: f.id!,
+          label: f.label,
+          grounded: true,
+          value:
+            f.type === 'checkbox'
+              ? f.widgetType === 'checkbox_group' && f.options?.length
+                ? f.options[0]!
+                : 'true'
+              : f.options?.length
+                ? f.options[0]!
+                : 'Confirmed Value',
+        })),
+    }));
+    vi.mocked(requestAutofillChoice).mockImplementation(async ({ options }) => ({
+      ok: true,
+      choice: options[0] ?? null,
+    }));
+
+    const pageFields = [
+      field(0, 'First Name', { fieldId: 'f0:0' }),
+      field(1, 'Last Name', { fieldId: 'f0:1' }),
+      field(2, 'Email', { fieldId: 'f0:2', type: 'email' }),
+      field(3, 'Phone', { fieldId: 'f0:3', type: 'tel' }),
+      field(4, 'City', { fieldId: 'f0:4' }),
+      field(5, 'LinkedIn', { fieldId: 'f0:5', type: 'url' }),
+      field(6, 'GitHub', { fieldId: 'f0:6', type: 'url' }),
+      field(7, 'Portfolio', { fieldId: 'f0:7', type: 'url' }),
+      field(8, 'Gender', { fieldId: 'f0:8', tag: 'select', type: 'select', widgetType: 'native_select', options: ['Woman', 'Man'] }),
+      field(9, 'Veteran Status', { fieldId: 'f0:9', type: 'radio', widgetType: 'radio', options: ['Yes', 'No'] }),
+      field(10, 'Disability Status', { fieldId: 'f0:10', tag: 'select', type: 'select', widgetType: 'native_select', options: ['Yes', 'No'] }),
+      field(11, 'Work Authorization', { fieldId: 'f0:11', type: 'radio', widgetType: 'radio', options: ['Yes', 'No'] }),
+      field(12, 'Visa Sponsorship', { fieldId: 'f0:12', type: 'radio', widgetType: 'boolean_buttons', options: ['No', 'Yes'] }),
+      field(13, 'Willing to relocate', { fieldId: 'f0:13', tag: 'button', type: 'checkbox', widgetType: 'checkbox' }),
+      field(14, 'Preferred Work Mode', { fieldId: 'f0:14', type: 'checkbox', widgetType: 'checkbox_group', options: ['Remote', 'Hybrid'] }),
+      field(15, 'Notice Period', { fieldId: 'f0:15', tag: 'select', type: 'select', widgetType: 'native_select', options: ['2 weeks', '1 month'] }),
+      field(16, 'Country', { fieldId: 'f0:16', combo: true, widgetType: 'combobox' }),
+      field(17, 'University', { fieldId: 'f0:17', combo: true, widgetType: 'combobox' }),
+      field(18, 'Years of Experience', { fieldId: 'f0:18' }),
+      field(19, 'How did you hear about us?', { fieldId: 'f0:19', tag: 'select', type: 'select', widgetType: 'native_select', options: ['LinkedIn', 'Referral'] }),
+    ];
+
+    const filled: Record<string, string> = {};
+    sendMessage.mockImplementation(async (m: {
+      kind: string;
+      fills?: Array<{ label: string; value: string }>;
+      step?: { action: string; label: string; value: string };
+    }) => {
+      if (m.kind === 'GET_FRAMED_FORM') {
+        return {
+          kind: 'FRAMED_FORM',
+          fields: pageFields.map((f) => ({ ...f, value: filled[f.label] ?? '' })),
+          uploads: [{ frame: 0, form: 0, resume: false }],
+        };
+      }
+      if (m.kind === 'FILL_BY_LABEL') {
+        for (const f of m.fills ?? []) filled[f.label] = f.value;
+        return { kind: 'FILL_OUTCOMES', outcomes: (m.fills ?? []).map((f) => ({ label: f.label, status: 'filled' })) };
+      }
+      if (m.kind === 'COMBOBOX_STEP' && m.step) {
+        if (m.step.action === 'open') return { kind: 'COMBOBOX_REPLY', reply: { status: 'opened' } };
+        if (m.step.action === 'options') return { kind: 'COMBOBOX_REPLY', reply: { status: 'open', options: ['United States', 'MIT'] } };
+        if (m.step.action === 'select') {
+          filled[m.step.label] = m.step.value;
+          return { kind: 'COMBOBOX_REPLY', reply: { status: 'selected' } };
+        }
+        if (m.step.action === 'verify') return { kind: 'COMBOBOX_REPLY', reply: { status: 'verified', committed: filled[m.step.label] } };
+      }
+      return { kind: 'PAGE_SNAPSHOT', snapshot: { url: 'https://jobs.example.test/apply', title: 'Engineer', headline: 'Engineer', text: '' } };
+    });
+
+    const { panel } = makePanel();
+    await runWithTimers(panel);
+
+    for (const f of pageFields) {
+      expect(filled[f.label], `missing fill for ${f.label}`).toBeTruthy();
+    }
+    expect(Object.keys(filled)).toHaveLength(20);
+  });
 });

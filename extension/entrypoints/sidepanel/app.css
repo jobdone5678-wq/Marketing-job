@@ -4,8 +4,290 @@
  * carry the dependency itself — loaded once here, same as web's root layout. */
 @import "flag-icons/css/flag-icons.min.css";
 
+/* ──────────────────────────────────────────────────────────────────────────
+   "Evergreen Ledger" — extension-local reskin.
+
+   The design-system tokens are imported above as full-colour values consumed
+   via `var(--token)` (Tailwind's `bg-primary` etc. resolve to `var(--primary)`).
+   We re-declare that same contract here, unlayered and AFTER the theme import,
+   so every token-driven utility and every primitive repaints to the green
+   palette without any change to the shared package or the web app. Values are
+   written as full `hsl(...)` colours (not HSL triplets) to stay compatible with
+   the `var(--token)`-as-colour convention this codebase already uses.
+
+   Scope: this file and the sidepanel's own component CSS only. Nothing here
+   touches design-system/, dist/ (generated), or any logic.
+   ────────────────────────────────────────────────────────────────────────── */
+
+/* Dark mode is driven by the OS here (the panel never sets a `.dark` class), so
+   redefine the package's dark variant onto the media query. Primitives that use
+   `dark:` utilities (input, country-flag) then light up under the same signal
+   as our token block below. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root {
+  /* Surfaces & text — a faint green tint throughout; never a pure grey. */
+  --background: hsl(150 12% 97%);
+  --foreground: hsl(165 14% 11%);
+  --card: hsl(0 0% 100%);
+  --card-foreground: hsl(165 14% 11%);
+  --popover: hsl(0 0% 100%);
+  --popover-foreground: hsl(165 14% 11%);
+  --secondary: hsl(150 10% 95%);
+  --secondary-foreground: hsl(165 12% 20%);
+  --muted: hsl(150 10% 95%);
+  --muted-foreground: hsl(160 7% 42%);
+  --accent: hsl(150 10% 93%);
+  --accent-foreground: hsl(165 14% 11%);
+  --border: hsl(155 10% 88%);
+  --input: hsl(155 10% 85%);
+
+  /* Primary / brand — one deep pine-emerald, used sparingly. */
+  --primary: hsl(158 56% 25%);
+  --primary-foreground: hsl(150 30% 98%);
+  --ring: hsl(158 56% 25%);
+  --brand: hsl(158 56% 25%);
+  --brand-foreground: hsl(150 30% 98%);
+  --brand-strong: hsl(158 54% 22%);
+  --brand-muted: hsl(150 24% 92%);
+  --brand-ring: hsl(158 56% 25%);
+
+  /* Destructive — soft, not a saturated solid block. */
+  --destructive: hsl(4 62% 45%);
+  --destructive-foreground: hsl(150 30% 98%);
+  --destructive-strong: hsl(4 62% 42%);
+
+  /* Caution. */
+  --warning: hsl(38 92% 50%);
+  --warning-foreground: hsl(30 60% 15%);
+  --warning-strong: hsl(32 68% 32%);
+  --warning-muted: hsl(45 82% 94%);
+
+  /* Success leans into the brand green. */
+  --success: hsl(158 52% 30%);
+  --success-foreground: hsl(150 30% 98%);
+  --success-strong: hsl(158 52% 24%);
+  --success-muted: hsl(150 30% 92%);
+
+  /* Extra surface roles referenced by component CSS. */
+  --surface: hsl(0 0% 100%);
+  --surface-sunken: hsl(150 11% 95%);
+
+  /* Generous, pill-forward radii. Base 12px; the scale derives from it. The
+     design-system's primitives draw their radius from these tokens:
+     Button rounded-md, Input/Card rounded-lg, Badge rounded-md. */
+  --radius: 0.75rem;        /* 12px */
+  --radius-sm: 0.375rem;    /* 6px  — chips, small controls */
+  --radius-md: 0.625rem;    /* 10px — buttons, badges */
+  --radius-lg: 0.625rem;    /* 10px — inputs, alerts (cards set 16px locally) */
+  --radius-xl: 1.125rem;    /* 18px — dialogs, large containers */
+
+  /* Typography — Geist, loaded from Google Fonts in index.html. The 13px
+     workhorse size reaches the primitives through Tailwind's `text-sm`, which
+     Button/Input/Badge all use. */
+  --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Native controls (select popup, checkboxes, scrollbars) follow the OS theme. */
+  color-scheme: light;
+}
+
+/* The 13px workhorse body size. `text-sm` is Tailwind's own theme token, so it
+   must be set through `@theme` (a plain :root var would not retarget the
+   utility). Button/Input/Badge all render `text-sm`, so this carries the size
+   into every primitive at once. */
+@theme {
+  --text-sm: 0.8125rem; /* 13px */
+}
+
+@media all {
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --background: hsl(162 9% 6%);
+    --foreground: hsl(150 12% 96%);
+    --card: hsl(162 8% 9%);
+    --card-foreground: hsl(150 12% 96%);
+    --popover: hsl(162 8% 11%);
+    --popover-foreground: hsl(150 12% 96%);
+    --secondary: hsl(162 7% 14%);
+    --secondary-foreground: hsl(150 12% 96%);
+    --muted: hsl(162 7% 14%);
+    --muted-foreground: hsl(155 7% 62%);
+    --accent: hsl(162 7% 16%);
+    --accent-foreground: hsl(150 12% 96%);
+    --border: hsl(162 6% 19%);
+    --input: hsl(162 6% 24%);
+
+    --primary: hsl(156 40% 56%);
+    --primary-foreground: hsl(162 20% 8%);
+    --ring: hsl(156 40% 56%);
+    --brand: hsl(156 40% 56%);
+    --brand-foreground: hsl(162 20% 8%);
+    --brand-strong: hsl(156 45% 64%);
+    --brand-muted: hsl(162 15% 20%);
+    --brand-ring: hsl(156 40% 56%);
+
+    --destructive: hsl(4 55% 52%);
+    --destructive-foreground: hsl(150 12% 96%);
+    --destructive-strong: hsl(4 72% 70%);
+
+    --warning: hsl(38 85% 55%);
+    --warning-foreground: hsl(30 60% 12%);
+    --warning-strong: hsl(40 80% 64%);
+    --warning-muted: hsl(38 28% 18%);
+
+    --success: hsl(156 40% 50%);
+    --success-foreground: hsl(162 20% 8%);
+    --success-strong: hsl(156 45% 64%);
+    --success-muted: hsl(162 20% 18%);
+
+    --surface: hsl(162 8% 9%);
+    --surface-sunken: hsl(162 8% 7%);
+  }
+}
+
 @layer base {
   body {
     @apply bg-background text-foreground font-sans antialiased;
+    font-size: 13px;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
   }
+
+  /* Borders define surfaces, not shadows. */
+  ::selection {
+    background: color-mix(in srgb, var(--primary) 18%, transparent);
+  }
+}
+
+/* Lucide icons at the spec's lighter 1.5 stroke (they default to 2). Sizes are
+   left to each call site's `size-*` utility. */
+:where(svg.lucide) {
+  stroke-width: 1.5;
+}
+
+/* Micro press feedback on every control. Kept UNLAYERED so it beats the
+   primitives' `transition-colors` utility, which would otherwise drop the
+   transform from the transition. Reduced-motion users opt out via the global
+   rule further down. */
+button:not(:disabled),
+[role="button"]:not([aria-disabled="true"]) {
+  transition: transform 150ms, background-color 150ms, border-color 150ms, color 150ms, box-shadow 150ms;
+}
+button:not(:disabled):active,
+[role="button"]:not([aria-disabled="true"]):active {
+  transform: scale(0.98);
+}
+
+/* ── Micro-interactions ──────────────────────────────────────────────────────
+   Entrance motion for stable containers only (never list rows that rebuild on
+   FORM_CHANGED). Spring easing on entrances, scale-down on press. All of it is
+   disabled under prefers-reduced-motion. */
+
+@keyframes ev-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+@keyframes ev-scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+@utility ev-rise {
+  animation: ev-rise 500ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@utility ev-scale-in {
+  animation: ev-scale-in 250ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ── Panel shell vocabulary ──────────────────────────────────────────────────
+   The side panel is one column, 400px wide, read top to bottom: a brand bar, a
+   stack of cards, one pinned call to action. These are the four shapes that
+   stack repeats, written once here because they cross component boundaries
+   (a section label in the plan card has to match one in the match card, or the
+   column stops reading as a single document).
+
+   Everything is token-driven — no literal colours — so the dark block above
+   repaints all of it. */
+
+/* The column's one committed action: full width, pill, brand fill. Sized to be
+   the largest tap target on screen and the only thing at this weight, so the
+   eye lands on it before anything else. The inset hairline is ours, not a flat
+   slab: it keeps the pill from looking painted on at this size. */
+@utility nk-cta {
+  letter-spacing: -0.005em;
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, white 22%, transparent),
+    0 1px 2px color-mix(in srgb, var(--brand) 25%, transparent);
+}
+
+/* Same pill at the secondary weight — outlined, no fill. */
+@utility nk-cta-quiet {
+  letter-spacing: -0.005em;
+  box-shadow: none;
+}
+
+/* A section heading inside a card. The 3px brand tick before the word is the
+   panel's signature mark: it tells two stacked lists apart at a glance without
+   spending a whole divider rule on it. */
+@utility nk-section {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted-foreground);
+}
+
+/* The tick itself, as a ::before on anything carrying .nk-section. */
+.nk-section::before {
+  content: "";
+  flex: none;
+  width: 3px;
+  height: 11px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--brand) 55%, transparent);
+}
+
+/* Tabular figures for every count and percentage, so a ticking number does not
+   shuffle the layout beside it. */
+@utility nk-num {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+/* The moving sheen on an active progress bar — "this is still going" without a
+   second spinner. Reduced motion drops it via the global rule. */
+@keyframes nk-sheen {
+  to {
+    background-position: 200% 0;
+  }
+}
+
+@utility nk-sheen {
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, white 35%, transparent) 50%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  animation: nk-sheen 1.4s linear infinite;
 }

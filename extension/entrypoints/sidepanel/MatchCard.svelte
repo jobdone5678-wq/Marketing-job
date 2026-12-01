@@ -231,7 +231,7 @@
   }
 </script>
 
-<Card class="card">
+<Card class="card ev-rise">
   <a class="job" href={jobUrl} target="_blank" rel="noreferrer">
     {#key job.company}
       <div class="logo">
@@ -243,17 +243,19 @@
       </div>
     {/key}
     <div class="jobmeta">
-      {#if job.company}<div class="company">{job.company}</div>{/if}
       <div class="title">{job.title}</div>
+      {#if job.company}<div class="company">{job.company}</div>{/if}
     </div>
   </a>
 
   <div class="mrow">
-    <span class="label">Profile match</span>
-    <span class="count">{match.matched.length} of {match.total} skills</span>
+    <span class="nk-section">Profile match</span>
+    <span class="count nk-num">{match.matched.length} of {match.total} skills</span>
   </div>
-  <div class="pct {tone}">{pct}%</div>
-  <div class="bar"><div class="fill {tone}" style="width:{pct}%"></div></div>
+  <div class="meter">
+    <span class="pct nk-num {tone}">{pct}%</span>
+    <div class="bar"><div class="fill {tone}" style="width:{pct}%"></div></div>
+  </div>
 
   <div class="group">
     <div class="glabel"><span class="dot good"></span> You have</div>
@@ -274,7 +276,7 @@
 
   {#if isCatalogJob}
     <div class="analyze">
-      <div class="label">Analyze match</div>
+      <p class="nk-section">Analyze match</p>
       {#if closed}
         <p class="hint attach-err">
           <TriangleAlert class="icon-sm" /> LinkedIn is no longer accepting applications for this job.
@@ -392,7 +394,9 @@
    * Autofill button looking edge-to-edge by contrast, when neither actually had
    * zero padding. */
   :global(.card) {
-    padding: 14px;
+    padding: 16px;
+    border-radius: 16px;
+    box-shadow: none;
   }
   .job {
     display: flex;
@@ -406,7 +410,7 @@
     flex: none;
     width: 36px;
     height: 36px;
-    border-radius: 8px;
+    border-radius: 10px;
     overflow: hidden;
     border: 1px solid var(--border);
     display: flex;
@@ -427,14 +431,15 @@
   .jobmeta {
     min-width: 0;
   }
+  .title {
+    font-size: 15px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    line-height: 1.25;
+  }
   .company {
     font-size: 12px;
     color: var(--muted-foreground);
-  }
-  .title {
-    font-size: 15px;
-    font-weight: 700;
-    line-height: 1.25;
     margin-top: 2px;
   }
   .mrow {
@@ -442,22 +447,22 @@
     align-items: baseline;
     justify-content: space-between;
   }
-  .label {
-    font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--muted-foreground);
-    font-weight: 600;
-  }
   .count {
     font-size: 12px;
     color: var(--muted-foreground);
   }
+  .meter {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 8px;
+  }
   .pct {
-    font-size: 30px;
-    font-weight: 800;
-    line-height: 1.1;
-    margin: 2px 0 8px;
+    flex: none;
+    min-width: 46px;
+    font-size: 26px;
+    font-weight: 700;
+    line-height: 1;
   }
   .pct.good {
     color: var(--brand);
@@ -469,7 +474,8 @@
     color: var(--destructive);
   }
   .bar {
-    height: 8px;
+    flex: 1;
+    height: 6px;
     border-radius: 999px;
     background: var(--muted);
     overflow: hidden;
@@ -518,7 +524,8 @@
   }
   .chip {
     font-size: 12px;
-    padding: 3px 9px;
+    font-weight: 500;
+    padding: 3px 10px;
     border-radius: 999px;
     white-space: nowrap;
   }
@@ -540,6 +547,8 @@
     width: 100%;
     margin-top: 14px;
     gap: 6px;
+    border-radius: 999px;
+    font-weight: 600;
   }
   .analyze {
     margin-top: 16px;
@@ -574,8 +583,9 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
-    padding: 10px;
-    border-radius: 10px;
+    padding: 12px;
+    border-radius: 12px;
+    background: var(--surface-sunken);
     border: 1px solid var(--border);
     text-decoration: none;
     color: inherit;
@@ -592,7 +602,8 @@
   }
   .analysis-pct {
     font-size: 22px;
-    font-weight: 800;
+    font-weight: 700;
+    letter-spacing: -0.01em;
     line-height: 1;
   }
   .analysis-verdict {
@@ -633,6 +644,7 @@
   :global(.attach-btn) {
     width: 100%;
     gap: 6px;
+    border-radius: 999px;
   }
   .attach-ok,
   .attach-err {
@@ -650,6 +662,7 @@
     width: 100%;
     margin-top: 10px;
     gap: 6px;
+    border-radius: 999px;
   }
   :global(.icon-sm) {
     width: 14px;

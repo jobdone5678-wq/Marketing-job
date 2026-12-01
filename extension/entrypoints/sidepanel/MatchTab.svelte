@@ -1,7 +1,6 @@
 <script lang="ts">
   import { TOP_FRAME } from '../../lib/tools/attachCv';
   import type { HireUser } from '../../lib/auth';
-  import type { AutofillSettings } from '../../lib/nextkinhr';
   import type { AppliedJob } from './applied.svelte';
   import type { PlanItem } from '../../lib/applyPlan';
   import type { PlanRefused } from '../../lib/planRefused';
@@ -14,12 +13,16 @@
   import FormPlanView from './FormPlanView.svelte';
   import AppliedPrompt from './AppliedPrompt.svelte';
   import PlanRefusalAlert from './PlanRefusalAlert.svelte';
+  import SignedOutHero from './SignedOutHero.svelte';
+  import NoticeBanner from './NoticeBanner.svelte';
 
   // The side panel's "Match" tab: the page's job and match, the application-form plan,
   // the action notices, and the pinned Autofill button. App.svelte owns the state.
   let {
     user,
     authReady,
+    authBusy,
+    onSignIn,
     pageMatch,
     form,
     notices,
@@ -34,19 +37,18 @@
     savingAnswers,
     autofillRefusal,
     autofillDiagnostics,
-    aiSettings,
     settingsBusy,
-    settingsError,
     hasOverrideFill,
     onNotice: _onNotice,
     onReveal,
     onSave,
     onOverrideFill,
     onAutofill,
-    onModeChange,
   }: {
     user: HireUser | null;
     authReady: boolean;
+    authBusy: boolean;
+    onSignIn: () => void;
     pageMatch: PageMatch;
     form: FormPlan;
     notices: string[];
@@ -61,132 +63,127 @@
     savingAnswers: boolean;
     autofillRefusal: PlanRefused | null;
     autofillDiagnostics: AutofillDiagnostics | null;
-    aiSettings: AutofillSettings | null;
     settingsBusy: boolean;
-    settingsError: string;
     hasOverrideFill: boolean;
     onNotice: (text: string) => void;
     onReveal: (item: PlanItem) => void;
     onSave: (chosen: AnswerOffer[]) => void;
     onOverrideFill: () => void;
     onAutofill: () => void;
-    onModeChange: (mode: 'server' | 'portal_byok') => void;
   } = $props();
+
+  /**
+   * The column reorders itself around what the user is doing.
+   *
+   * Standing on a job page, the match is the story and the job card leads. The
+   * moment a fill starts — or the page turns out to be a form in progress — the
+   * story is the form, and a tall match card would push the progress bar below
+   * the fold of a 400px panel. So the job collapses to one line and the plan
+   * takes the top. This is the whole reason the panel reads as a flow rather
+   * than a pile of cards.
+   */
+  let focusForm = $derived(autofilling || form.plan !== null);
 </script>
 
 <div class="match-panel">
   <div class="match-scroll">
     {#if user}
+      <NoticeBanner {notices} />
+
       {#if asksApplied && appliedCandidate}
         {#key appliedCandidate.eventKey}
           <AppliedPrompt job={appliedCandidate} saving={savingApplication} onConfirm={onConfirmApplication} onDismiss={onDismissApplication} />
         {/key}
       {/if}
-      <MatchStatusView
-        status={pageMatch.status}
-        job={pageMatch.job}
-        match={pageMatch.match}
-        hasUploadField={form.resumeStep || form.uploads.some((u) => u.frame === TOP_FRAME)}
-        closed={form.closed}
-        closedUnknown={!form.read}
-        error={pageMatch.error}
-        onRetry={pageMatch.load}
-        canAddJob={pageMatch.canAddJob}
-        contributing={pageMatch.contributing}
-        onAdd={pageMatch.contribute}
-      />
 
-      <label class="ai-mode">
-        AI provider mode
-        <select
-          value={aiSettings?.mode ?? ''}
-          disabled={!aiSettings || settingsBusy || autofilling}
-          onchange={(event) => {
-            const mode = event.currentTarget.value;
-            event.currentTarget.value = aiSettings?.mode ?? '';
-            if (mode === 'server' || mode === 'portal_byok') onModeChange(mode);
-          }}
-        >
-          <option value="" disabled>Loading…</option>
-          <option value="server">Server</option>
-          <option value="portal_byok">Portal API key</option>
-          {#if aiSettings?.mode === 'extension_byok'}
-            <option value="extension_byok" disabled>Extension API key</option>
-          {:else if aiSettings?.mode === 'local'}
-            <option value="local" disabled>Local provider</option>
-          {/if}
-        </select>
-      </label>
-      {#if settingsError}<div class="message system" role="alert">{settingsError}</div>{/if}
-
-      <FormPlanView
-        plan={form.plan}
-        planError={form.planError}
-        questionsSeen={form.questionsSeen}
-        quiet={pageMatch.status === 'ready'}
-        fillingLabel={form.fillingLabel}
-        {autofilling}
-        {onReveal}
-        onCancel={() => (walkStop = true)}
-        {answerOffers}
-        {savingAnswers}
-        {onSave}
-        {autofillDiagnostics}
-      />
+      {#if focusForm}
+        <!-- One line of context, then the progress the user is actually
+             watching. The full match card would push that progress below the
+             fold of a 400px panel; this costs it nothing. -->
+        <MatchStatusView
+          compact
+          status={pageMatch.status}
+          job={pageMatch.job}
+          match={pageMatch.match}
+          hasUploadField={form.resumeStep || form.uploads.some((u) => u.frame === TOP_FRAME)}
+          closed={form.closed}
+          closedUnknown={!form.read}
+          error={pageMatch.error}
+          onRetry={pageMatch.load}
+          canAddJob={pageMatch.canAddJob}
+          contributing={pageMatch.contributing}
+          onAdd={pageMatch.contribute}
+        />
+        <FormPlanView
+          plan={form.plan}
+          planError={form.planError}
+          questionsSeen={form.questionsSeen}
+          quiet={pageMatch.status === 'ready'}
+          fillingLabel={form.fillingLabel}
+          {autofilling}
+          {onReveal}
+          onCancel={() => (walkStop = true)}
+          {answerOffers}
+          {savingAnswers}
+          {onSave}
+          {autofillDiagnostics}
+        />
+      {:else}
+        <MatchStatusView
+          status={pageMatch.status}
+          job={pageMatch.job}
+          match={pageMatch.match}
+          hasUploadField={form.resumeStep || form.uploads.some((u) => u.frame === TOP_FRAME)}
+          closed={form.closed}
+          closedUnknown={!form.read}
+          error={pageMatch.error}
+          onRetry={pageMatch.load}
+          canAddJob={pageMatch.canAddJob}
+          contributing={pageMatch.contributing}
+          onAdd={pageMatch.contribute}
+        />
+        <FormPlanView
+          plan={form.plan}
+          planError={form.planError}
+          questionsSeen={form.questionsSeen}
+          quiet={pageMatch.status === 'ready'}
+          fillingLabel={form.fillingLabel}
+          {autofilling}
+          {onReveal}
+          onCancel={() => (walkStop = true)}
+          {answerOffers}
+          {savingAnswers}
+          {onSave}
+          {autofillDiagnostics}
+        />
+      {/if}
 
       {#if autofillRefusal}
         <PlanRefusalAlert refusal={autofillRefusal} />
       {/if}
-      {#each notices as notice, i (i)}
-        <div class="message system">{notice}</div>
-      {/each}
+
       {#if hasOverrideFill}
-        <div class="message system">
-          <button class="link" onclick={onOverrideFill} disabled={autofilling || settingsBusy}>Fill it anyway</button>
-        </div>
+        <button class="override" onclick={onOverrideFill} disabled={autofilling || settingsBusy}>Fill it anyway</button>
       {/if}
     {:else if authReady}
-      <p class="empty">Sign in to autofill and track job applications.</p>
+      <SignedOutHero busy={authBusy} {onSignIn} />
     {/if}
   </div>
 
   {#if user && (autofilling || (!form.closed && !form.sent && (form.questionsSeen > 0 || form.uploads.some((upload) => upload.resume))))}
-    <AutofillFooter {autofilling} disabled={settingsBusy} bind:walkStop {onAutofill} />
+    <AutofillFooter
+      {autofilling}
+      disabled={settingsBusy}
+      bind:walkStop
+      questions={form.plan?.items.length ?? form.questionsSeen}
+      {onAutofill}
+    />
   {/if}
 </div>
 
 <style>
-  .ai-mode {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 8px 12px;
-    font-size: 12px;
-  }
-
-  .ai-mode select {
-    max-width: 55%;
-    background: var(--background);
-    color: var(--foreground);
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    padding: 3px 6px;
-  }
-
-  .link {
-    border: none;
-    background: none;
-    color: var(--brand-strong);
-    cursor: pointer;
-    font: inherit;
-    font-size: 12px;
-    padding: 0;
-  }
-
-  /* Plain flex wrapper, same shape as .chat-panel: .match-scroll is the part
-   * that scrolls, .match-footer (the Autofill button) stays pinned below it,
-   * same split as .messages/.composer on the Chat tab. */
+  /* Plain flex wrapper: .match-scroll is the part that scrolls, the Autofill
+   * button stays pinned below it. */
   .match-panel {
     flex: 1;
     min-height: 0;
@@ -203,38 +200,46 @@
     padding: 12px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
   }
 
   /* :global — a direct child can be a component's own root (MatchCard's card),
-   * which carries that component's own scope hash, not this one; see the
-   * .tab-strip note in App.svelte for the same reason. Without this, a flex column with
-   * `overflow-y: auto` still shrinks its children to fit before it scrolls —
-   * content taller than the visible area (a fully loaded MatchCard, well over a
-   * short skeleton) proportionally squashed every child's height. `flex-shrink:
-   * 0` makes .match-scroll actually scroll instead of squeezing its children. */
+   * which carries that component's own scope hash, not this one. Without this, a
+   * flex column with `overflow-y: auto` still shrinks its children to fit before
+   * it scrolls — content taller than the visible area (a fully loaded MatchCard,
+   * well over a short skeleton) proportionally squashed every child's height.
+   * `flex-shrink: 0` makes .match-scroll actually scroll instead of squeezing
+   * its children. */
   .match-scroll > :global(*) {
     flex-shrink: 0;
   }
 
-  .empty {
-    color: var(--muted-foreground);
-    text-align: center;
-    margin-top: 40px;
+  .match-scroll > :global(.hero) {
+    flex-grow: 1;
   }
 
-  .message {
-    padding: 8px 10px;
-    border-radius: 8px;
-    max-width: 85%;
-    white-space: pre-wrap;
-    word-break: break-word;
-  }
-
-  .message.system {
+  /* The escape hatch after a refusal. A quiet underlined line, not a button:
+   * overriding the agent's own judgement should take a deliberate read. */
+  .override {
     align-self: center;
-    background: var(--warning-muted);
+    border: 0;
+    background: none;
+    padding: 4px;
+    font: inherit;
     font-size: 12px;
-    color: var(--warning-strong);
+    font-weight: 500;
+    color: var(--brand-strong);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+
+  .override:hover:not(:disabled) {
+    opacity: 0.75;
+  }
+
+  .override:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
 </style>

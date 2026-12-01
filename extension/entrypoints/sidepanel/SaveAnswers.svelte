@@ -1,5 +1,6 @@
 <script lang="ts">
   import { SvelteSet } from 'svelte/reactivity';
+  import { BookmarkPlus } from '@lucide/svelte';
   import { Button, Card } from 'nextkinhr-design-system';
   import type { AnswerOffer } from '../../lib/answerOffer';
 
@@ -35,12 +36,13 @@
 </script>
 
 {#if !open}
-  <Button class="w-full" variant="outline" size="sm" onclick={() => (open = true)}>
+  <Button class="save-answers-open" variant="outline" size="sm" onclick={() => (open = true)}>
+    <BookmarkPlus class="size-4" />
     Save my answers ({offers.length})
   </Button>
 {:else}
   <Card class="save-answers">
-    <p class="title">Save to your profile</p>
+    <p class="nk-section">Save to your profile</p>
     <p class="hint">
       NextKinHR will fill these on the next form that asks. Untick anything only this employer should get.
     </p>
@@ -69,17 +71,19 @@
 <style>
   /* Same inset as ApplyPlan, which this card sits under. */
   :global(.save-answers) {
-    padding: 14px;
+    padding: 16px;
+    border-radius: 16px;
+    box-shadow: none;
   }
 
-  .title {
-    margin: 0;
-    font-size: 13px;
-    font-weight: 600;
+  :global(.save-answers-open) {
+    width: 100%;
+    gap: 6px;
+    border-radius: 999px;
   }
 
   .hint {
-    margin: 4px 0 8px;
+    margin: 8px 0 10px;
     font-size: 12px;
     color: var(--muted-foreground);
   }
@@ -122,9 +126,13 @@
   }
 
   .actions {
-    margin-top: 10px;
+    margin-top: 12px;
     display: flex;
     justify-content: flex-end;
     gap: 8px;
+  }
+
+  .actions :global(button) {
+    border-radius: 999px;
   }
 </style>

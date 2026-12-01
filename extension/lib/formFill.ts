@@ -1082,7 +1082,7 @@ async function fillApplication(
           }
 
           let choices: string[] | undefined;
-          if (field.widgetType === 'checkbox_group' || field.multiple) {
+          if (field.widgetType === 'checkbox_group' || field.multiple || (field.type === 'checkbox' && (field.options?.length ?? 0) > 1)) {
             choices = splitCheckboxChoices(fill.value, field.options);
             if (!choices?.length && field.options?.length) continue;
           }
