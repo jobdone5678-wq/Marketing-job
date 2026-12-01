@@ -1247,5 +1247,19 @@ test('grounded engine: question-specific typed validation & anti-hallucination g
     });
     assert.equal(conflictRes.valid, false);
     assert.equal(conflictRes.reasonCode, 'CONFLICTING_FACTS');
+
+    // GR-05 university campus suffix matching (e.g. Greenhouse School dropdown appending ", Hyderabad")
+    const uniFacts = buildVerifiedFacts({
+      full_name: 'Bhargav Reddy',
+      university_name: 'Jawaharlal Nehru Technological University',
+    });
+    assert.equal(
+      validateGroundedAnswer('Jawaharlal Nehru Technological University, Hyderabad', uniFacts, { label: 'School*' }).valid,
+      true,
+    );
+    assert.equal(
+      validateGroundedAnswer('Stanford University', uniFacts, { label: 'School*' }).valid,
+      false,
+    );
   });
 });

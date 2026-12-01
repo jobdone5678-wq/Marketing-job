@@ -677,4 +677,81 @@ describe('combobox does not offer options the user cannot see', () => {
 
     expect(await combobox.select(document, 'Country', value)).toEqual({ status: 'no_option' });
   });
+
+  it('opens modern React-Select controls via focus/ArrowDown and reads sibling menu listboxes without aria-controls', async () => {
+    reset();
+    document.body.innerHTML = `
+      <form>
+        <label for="country">Country*</label>
+        <div class="select__container">
+          <div class="select__control">
+            <input id="country" role="combobox" aria-expanded="false" />
+          </div>
+          <div class="select__menu" hidden>
+            <div role="listbox">
+              <div role="option">United States</div>
+              <div role="option">Canada</div>
+            </div>
+          </div>
+        </div>
+      </form>
+    `;
+    const input = document.getElementById('country') as HTMLInputElement;
+    const menu = document.querySelector<HTMLElement>('.select__menu');
+    const opts = Array.from(document.querySelectorAll('[role="option"]'));
+    let focused = false;
+    input.addEventListener('focus', () => { focused = true; });
+    input.addEventListener('keydown', (ev) => {
+      if (focused && ev.key === 'ArrowDown' && menu) {
+        input.setAttribute('aria-expanded', 'true');
+        menu.hidden = false;
+      }
+    });
+    for (const opt of opts) {
+      opt.addEventListener('mousedown', () => {
+        if (menu) menu.hidden = true;
+        input.setAttribute('aria-expanded', 'false');
+        const chip = document.createElement('div');
+        chip.className = 'select__single-value';
+        chip.textContent = opt.textContent;
+        input.parentElement?.prepend(chip);
+      });
+    }
+
+    expect(await combobox.open(document, 'Country*')).toEqual({ status: 'opened' });
+    expect(combobox.options(document, 'Country*').options).toEqual(['United States', 'Canada']);
+    expect(await combobox.select(document, 'Country*', 'United States')).toEqual({ status: 'selected' });
+    expect(combobox.verify(document, 'Country*', 'United States').status).toBe('verified');
+  });
+
+  it('reads expanded portal listboxes on document.body without stealing them for closed widgets, and allows retry queries on extension-owned inputs', async () => {
+    reset();
+    document.body.innerHTML = `
+      <form>
+        <label for="city">Location (City)*</label>
+        <input id="city" role="combobox" aria-expanded="false" />
+        <label for="other">Department</label>
+        <input id="other" role="combobox" aria-expanded="false" />
+      </form>
+      <div class="portal-menu" role="listbox">
+        <div role="option">Austin, TX, United States</div>
+      </div>
+    `;
+    const cityInput = document.getElementById('city') as HTMLInputElement;
+    expect(combobox.options(document, 'Department')).toEqual({ status: 'not_open', options: [] });
+
+    cityInput.addEventListener('input', () => {
+      cityInput.setAttribute('aria-expanded', 'true');
+      const listbox = document.querySelector<HTMLElement>('.portal-menu')!;
+      listbox.innerHTML = cityInput.value === 'Austin'
+        ? '<div role="option">Austin, TX, United States</div>'
+        : '';
+    });
+
+    expect(await combobox.runStep(document, { action: 'query', label: 'Location (City)*', value: 'Austin, TX' })).toEqual({ status: 'queried' });
+    expect(combobox.options(document, 'Location (City)*')).toEqual({ status: 'open', options: [] });
+    // Second query must replace the extension-owned query ("Austin, TX" -> "Austin") without failing as not_searchable.
+    expect(await combobox.runStep(document, { action: 'query', label: 'Location (City)*', value: 'Austin' })).toEqual({ status: 'queried' });
+    expect(combobox.options(document, 'Location (City)*')).toEqual({ status: 'open', options: ['Austin, TX, United States'] });
+  });
 });

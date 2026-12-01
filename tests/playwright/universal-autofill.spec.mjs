@@ -16,6 +16,8 @@ test.beforeAll(async () => {
         export * as recovery from './extension/lib/recovery';
         export * as fieldKeys from './extension/lib/fieldKeys';
         export * as answerOffer from './extension/lib/answerOffer';
+        export * as applicationCapture from './extension/lib/applicationCapture';
+        export * as autofillDebug from './extension/lib/autofillDebug';
       `,
       resolveDir: REPO_ROOT,
       loader: 'ts',
@@ -465,5 +467,196 @@ test.describe('Universal ATS DOM discovery & autofill in real Chromium', () => {
         answer: 'Designing reliable distributed systems.',
       },
     ]);
+  });
+
+  test('Greenhouse 29-field style form: modern React-Select portal, async city retry, campus school, dropzone resume, and post-submit receipt', async ({ page }) => {
+    await page.setContent(`
+      <!doctype html>
+      <html lang="en">
+      <body>
+        <main>
+          <h1>Senior Engineer at NextKin</h1>
+          <form id="gh-form">
+            <div><label for="fn">First Name*</label><input id="fn" required /></div>
+            <div><label for="ln">Last Name*</label><input id="ln" required /></div>
+            <div><label for="em">Email*</label><input id="em" type="email" required /></div>
+            <div><label for="ph">Phone*</label><input id="ph" type="tel" required /></div>
+
+            <div class="select__container">
+              <label for="country">Country*</label>
+              <div class="select__control" id="country-ctrl">
+                <input id="country" role="combobox" aria-expanded="false" aria-required="true" />
+              </div>
+            </div>
+
+            <div class="select__container">
+              <label for="city">Location (City)*</label>
+              <div class="select__control">
+                <input id="city" role="combobox" aria-expanded="false" aria-required="true" />
+              </div>
+            </div>
+
+            <fieldset>
+              <legend>Education</legend>
+              <div>
+                <label for="school">School*</label>
+                <div class="select__container">
+                  <div class="select__control"><input id="school" role="combobox" aria-expanded="false" aria-required="true" /></div>
+                </div>
+              </div>
+              <div>
+                <label for="degree">Degree*</label>
+                <div class="select__container">
+                  <div class="select__control"><input id="degree" role="combobox" aria-expanded="false" aria-required="true" /></div>
+                </div>
+              </div>
+            </fieldset>
+
+            <div class="field file-upload">
+              <span id="cv-lbl">Resume/CV*</span>
+              <button type="button">Attach</button>
+              <div class="hidden-wrap">
+                <input id="cv-file" type="file" hidden aria-labelledby="cv-lbl" accept=".pdf,.docx" />
+              </div>
+            </div>
+
+            <button type="submit">Submit application</button>
+          </form>
+          <section id="confirm-view" hidden>
+            <h2>Thank you for applying to NextKin!</h2>
+          </section>
+        </main>
+        <script>
+          const makePortalSelect = (inputId, getOptions) => {
+            const input = document.getElementById(inputId);
+            const ctrl = input.parentElement;
+            let focused = false;
+            let portal = null;
+            const closePortal = () => {
+              input.setAttribute('aria-expanded', 'false');
+              portal?.remove();
+              portal = null;
+            };
+            const openPortal = (query = '') => {
+              const opts = getOptions(query);
+              input.setAttribute('aria-expanded', 'true');
+              if (!portal) {
+                portal = document.createElement('div');
+                portal.setAttribute('role', 'listbox');
+                document.body.appendChild(portal);
+              }
+              portal.innerHTML = '';
+              for (const text of opts) {
+                const div = document.createElement('div');
+                div.setAttribute('role', 'option');
+                div.textContent = text;
+                div.addEventListener('mousedown', () => {
+                  let chip = ctrl.querySelector('.select__single-value');
+                  if (!chip) {
+                    chip = document.createElement('div');
+                    chip.className = 'select__single-value';
+                    ctrl.prepend(chip);
+                  }
+                  chip.textContent = text;
+                  input.value = '';
+                  closePortal();
+                });
+                portal.appendChild(div);
+              }
+            };
+            input.addEventListener('focus', () => { focused = true; });
+            input.addEventListener('keydown', (ev) => {
+              if (focused && ev.key === 'ArrowDown') openPortal(input.value);
+            });
+            input.addEventListener('input', () => openPortal(input.value));
+          };
+
+          makePortalSelect('country', () => ['Canada', 'India', 'United Kingdom', 'United States']);
+          makePortalSelect('city', (q) => q.trim() === 'Austin' ? ['Austin, TX, United States'] : []);
+          makePortalSelect('school', () => ['Jawaharlal Nehru Technological University, Hyderabad', 'MIT']);
+          makePortalSelect('degree', () => ["Associate's Degree", "Bachelor's Degree", "Master's Degree"]);
+
+          const cvInput = document.getElementById('cv-file');
+          const cvWrap = document.querySelector('.file-upload');
+          cvInput.addEventListener('change', () => {
+            cvInput.value = '';
+            const pill = document.createElement('span');
+            pill.textContent = 'Bhargav_Resume.docx';
+            const rem = document.createElement('button');
+            rem.type = 'button';
+            rem.textContent = 'Remove';
+            cvWrap.append(pill, rem);
+          });
+
+          document.getElementById('gh-form').addEventListener('submit', (e) => {
+            e.preventDefault();
+            document.getElementById('gh-form').hidden = true;
+            document.getElementById('confirm-view').hidden = false;
+          });
+        </script>
+      </body>
+      </html>
+    `);
+    await injectRuntime(page);
+
+    const res = await page.evaluate(async () => {
+      const rt = window.__AUTOFILL_RUNTIME__;
+      const stats = rt.form.collectFillableWithStats(document).stats;
+      const resumeDetail = rt.form.attachSavedResumeDetailed(document, 0, {
+        filename: 'Bhargav_Resume.docx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        base64: btoa('PK\u0003\u0004'),
+      });
+      const simpleOutcomes = rt.form.fillByLabel(document, [
+        { label: 'First Name*', value: 'Bhargav' },
+        { label: 'Last Name*', value: 'Reddy' },
+        { label: 'Email*', value: 'bhargav@example.com' },
+        { label: 'Phone*', value: '5551234567' },
+      ]);
+
+      await rt.combobox.open(document, 'Country*');
+      const countryOpts = rt.combobox.options(document, 'Country*').options;
+      await rt.combobox.select(document, 'Country*', 'United States');
+      const countryVerify = rt.combobox.verify(document, 'Country*', 'United States');
+
+      await rt.combobox.runStep(document, { action: 'query', label: 'Location (City)*', value: 'Austin, TX' });
+      await rt.combobox.runStep(document, { action: 'query', label: 'Location (City)*', value: 'Austin' });
+      const cityOpts = rt.combobox.options(document, 'Location (City)*').options;
+      await rt.combobox.select(document, 'Location (City)*', cityOpts[0]);
+      const cityVerify = rt.combobox.verify(document, 'Location (City)*', cityOpts[0]);
+
+      await rt.combobox.open(document, 'School*');
+      const schoolOpts = rt.combobox.options(document, 'School*').options;
+      const schoolMatch = rt.fieldKeys.offeredChoice('Jawaharlal Nehru Technological University', schoolOpts, 'School*');
+      await rt.combobox.select(document, 'School*', schoolMatch);
+
+      await rt.combobox.open(document, 'Degree*');
+      const degOpts = rt.combobox.options(document, 'Degree*').options;
+      const degMatch = rt.fieldKeys.offeredChoice('Bachelor of Technology in Computer Science and Engineering', degOpts, 'Degree*');
+      await rt.combobox.select(document, 'Degree*', degMatch);
+
+      return {
+        stats,
+        resumeDetail,
+        simpleOutcomes,
+        countryOpts,
+        countryVerify,
+        cityOpts,
+        cityVerify,
+        schoolMatch,
+        degMatch,
+      };
+    });
+
+    expect(res.resumeDetail.status).toBe('attached');
+    expect(res.simpleOutcomes.every((o) => o.status === 'filled')).toBe(true);
+    expect(res.countryVerify.status).toBe('verified');
+    expect(res.cityVerify.status).toBe('verified');
+    expect(res.schoolMatch).toBe('Jawaharlal Nehru Technological University, Hyderabad');
+    expect(res.degMatch).toBe("Bachelor's Degree");
+
+    await page.click('button[type="submit"]');
+    const evidence = await page.evaluate(() => window.__AUTOFILL_RUNTIME__.applicationCapture.applicationReceiptEvidence(document));
+    expect(evidence).toMatch(/thank you for applying/i);
   });
 });

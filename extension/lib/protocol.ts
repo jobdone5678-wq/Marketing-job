@@ -4,6 +4,7 @@
  * talks to hire's assistant over HTTP (see `lib/assistant/`), not through here.
  */
 import type { ApplicationAnswer, ApplicationPage, CapturedPosting } from './applicationCapture';
+import type { DomScanStats } from './autofillDebug';
 
 /** A read of whatever page the user is currently looking at. */
 export interface PageSnapshot {
@@ -120,6 +121,16 @@ export interface SavedResumeFile {
 
 export type ResumeAttachmentStatus = 'attached' | 'already_attached' | 'unavailable' | 'incompatible' | 'failed';
 
+export type ResumeAttachmentFailureCode =
+  | 'missing_document'
+  | 'storage_download_failed'
+  | 'invalid_document_data'
+  | 'missing_file_input'
+  | 'ambiguous_upload_target'
+  | 'incompatible_file_type'
+  | 'file_assignment_failed'
+  | 'portal_upload_rejected';
+
 /** A control plus the tab frame it lives in; 0 is the top document. */
 export interface FramedField extends FormField {
   frame: number;
@@ -224,6 +235,7 @@ export interface ComboboxStep {
   onlyEmpty?: boolean;
   expectedSelections?: string[];
   exact?: boolean;
+  waitMs?: number;
 }
 
 /**
@@ -284,6 +296,7 @@ export type RuntimeMessage =
       sent?: boolean;
       closed?: boolean;
       applicationPage?: ApplicationPage;
+      domStats?: DomScanStats;
     }
   // Reading a form and filling it both fan out across the tab's frames in the
   // background relay: an apply form is routinely served from an ATS iframe, and
@@ -300,6 +313,7 @@ export type RuntimeMessage =
       sent?: boolean;
       closed?: boolean;
       applicationPages?: (ApplicationPage & { frame: number })[];
+      domStats?: DomScanStats;
     }
   // `reveal` makes a fill visible: the page scrolls to the question and outlines
   // it as the value lands, which is how the panel's walk is watched. Absent for
@@ -329,7 +343,12 @@ export type RuntimeMessage =
       documentKey: string;
       resume: SavedResumeFile;
     }
-  | { kind: 'ATTACH_SAVED_RESUME_RESULT'; status: ResumeAttachmentStatus }
+  | {
+      kind: 'ATTACH_SAVED_RESUME_RESULT';
+      status: ResumeAttachmentStatus;
+      reasonCode?: ResumeAttachmentFailureCode;
+      reason?: string;
+    }
   // Attaches the caller's tailored CV for `jobSlug` to the page's upload field via
   // chrome.debugger — see lib/tools/attachCv.ts. Only background holds the debugger
   // and downloads permissions' actual calls, so the panel asks for this by message

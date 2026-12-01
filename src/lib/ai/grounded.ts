@@ -179,6 +179,7 @@ export interface QuestionDescriptor {
   };
   demographicKey?: DemographicKey;
   section?: string;
+  sectionIndex?: number;
   snapshotId?: string;
   dependsOnFieldId?: string;
   options?: Array<string | { label?: string; value?: string; text?: string }>;
@@ -1195,6 +1196,34 @@ function lookupAnswerBankFact(
   }
 
   return { evidenceIds: [], conflict: false };
+}
+
+/**
+ * Extracts a scalar string from a repeated history fact (`profile.education.history`
+ * or `profile.experience.employment_history`) addressed by zero-based `sectionIndex`.
+ */
+export function pickIndexedHistoryValue(
+  facts: Map<string, VerifiedFact>,
+  historyFactId: 'profile.education.history' | 'profile.experience.employment_history',
+  keys: readonly string[],
+  sectionIndex?: number,
+): { value: string; factId: string } | undefined {
+  if (sectionIndex === undefined || sectionIndex < 0) return undefined;
+  const histFact = facts.get(historyFactId);
+  if (!histFact || !Array.isArray(histFact.value)) return undefined;
+  const entry = histFact.value[sectionIndex];
+  if (!entry || typeof entry !== 'object') return undefined;
+  const record = entry as Record<string, unknown>;
+  for (const key of keys) {
+    const raw = record[key];
+    if (typeof raw === 'string' && raw.trim()) {
+      return { value: raw.trim(), factId: histFact.id };
+    }
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return { value: String(raw), factId: histFact.id };
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -2433,10 +2462,28 @@ export function validateGroundedAnswer(
   // =========================================================================
   // 4. Education, Degree Tiers, Major & Completion Status (GR-05)
   // =========================================================================
-  if (canonical === 'university' || canonical === 'school' || intent === 'education_university') {
+  const isUniversityQuestion =
+    canonical === 'university' ||
+    canonical === 'school' ||
+    intent === 'education_university' ||
+    (/\b(?:school|university|college|institution|alma\s+mater)\b/i.test(normQ) &&
+      !/\b(?:high\s+school|secondary\s+school|degree|major|graduation|gpa|year|transcript)\b/i.test(normQ));
+  const sectionIdx = typeof question === 'object' ? question.sectionIndex : undefined;
+  if (isUniversityQuestion) {
+    const indexedUni = pickIndexedHistoryValue(
+      facts,
+      'profile.education.history',
+      ['school', 'university', 'university_name', 'institution', 'name'],
+      sectionIdx,
+    );
     const uniRes = getConfirmedFact(facts, 'profile.education.university');
     const uniNameRes = getConfirmedFact(facts, 'profile.education.university_name');
-    const uniFact = uniRes.fact || uniNameRes.fact;
+    const uniFact =
+      indexedUni
+        ? ({ id: indexedUni.factId, value: indexedUni.value } as VerifiedFact)
+        : sectionIdx && sectionIdx > 0
+          ? undefined
+          : uniRes.fact || uniNameRes.fact;
     if (uniFact?.conflicts?.length) {
       return unresolvedResult('Conflicting university facts', [uniFact.id], 'CONFLICTING_FACTS', 'education');
     }
@@ -2444,7 +2491,12 @@ export function validateGroundedAnswer(
       return fromBank(bankLookup, 'education') ?? unresolvedResult('Missing profile.education.university fact', [], 'MISSING_FACT', 'education');
     }
     const uniNorm = normalize(uniFact.value);
-    if (uniNorm === normAns) {
+    const escapes = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (
+      uniNorm === normAns ||
+      (uniNorm.length >= 10 && new RegExp(`^${escapes(uniNorm)}(?:$|\\s|[,(-])`).test(normAns)) ||
+      (normAns.length >= 10 && new RegExp(`^${escapes(normAns)}(?:$|\\s|[,(-])`).test(uniNorm))
+    ) {
       return validResult([uniFact.id], 'verified', false, 'education');
     }
     return unresolvedResult(
@@ -2456,7 +2508,18 @@ export function validateGroundedAnswer(
   }
 
   if (canonical === 'graduation_year' || intent === 'education_graduation_year') {
-    const { fact: gradFact, conflict } = getConfirmedFact(facts, 'profile.education.graduation_year');
+    const indexedGrad = pickIndexedHistoryValue(
+      facts,
+      'profile.education.history',
+      ['graduation_year', 'graduationYear', 'end_year', 'endYear', 'end'],
+      sectionIdx,
+    );
+    const { fact: gradFactRaw, conflict } = getConfirmedFact(facts, 'profile.education.graduation_year');
+    const gradFact = indexedGrad
+      ? ({ id: indexedGrad.factId, value: indexedGrad.value } as VerifiedFact)
+      : sectionIdx && sectionIdx > 0
+        ? undefined
+        : gradFactRaw;
     if (conflict && gradFact) {
       return unresolvedResult('Conflicting graduation year facts', [gradFact.id], 'CONFLICTING_FACTS', 'education');
     }
@@ -2479,7 +2542,18 @@ export function validateGroundedAnswer(
     intent === 'education_major' ||
     /\b(?:major|field\s+of\s+study|area\s+of\s+study|concentration)\b/i.test(normQ)
   ) {
-    const { fact: majorFact, conflict } = getConfirmedFact(facts, 'profile.education.major');
+    const indexedMajor = pickIndexedHistoryValue(
+      facts,
+      'profile.education.history',
+      ['major', 'field_of_study', 'fieldOfStudy', 'discipline'],
+      sectionIdx,
+    );
+    const { fact: majorFactRaw, conflict } = getConfirmedFact(facts, 'profile.education.major');
+    const majorFact = indexedMajor
+      ? ({ id: indexedMajor.factId, value: indexedMajor.value } as VerifiedFact)
+      : sectionIdx && sectionIdx > 0
+        ? undefined
+        : majorFactRaw;
     if (conflict && majorFact) {
       return unresolvedResult('Conflicting education major facts', [majorFact.id], 'CONFLICTING_FACTS', 'education');
     }
@@ -2508,9 +2582,19 @@ export function validateGroundedAnswer(
     );
 
   if (isEducationQuestion) {
+    const indexedDeg = pickIndexedHistoryValue(
+      facts,
+      'profile.education.history',
+      ['degree', 'highest_qualification', 'qualification'],
+      sectionIdx,
+    );
     const degreeRes = getConfirmedFact(facts, 'profile.education.degree');
     const highestQualRes = getConfirmedFact(facts, 'profile.education.highest_qualification');
-    const degreeFact = degreeRes.fact || highestQualRes.fact;
+    const degreeFact = indexedDeg
+      ? ({ id: indexedDeg.factId, value: indexedDeg.value } as VerifiedFact)
+      : sectionIdx && sectionIdx > 0
+        ? undefined
+        : degreeRes.fact || highestQualRes.fact;
     if (degreeFact?.conflicts?.length) {
       return unresolvedResult('Conflicting degree facts', [degreeFact.id], 'CONFLICTING_FACTS', 'education');
     }
@@ -3333,14 +3417,36 @@ export function validateGroundedAnswer(
   const spec = fieldMapping[canonical] ?? fieldMapping[intent ?? ''] ?? fieldMapping[category];
   if (spec) {
     let fact: VerifiedFact | undefined;
-    for (const fid of spec.factIds) {
-      const res = getConfirmedFact(facts, fid);
-      if (res.conflict && res.fact) {
-        return unresolvedResult(`Conflicting facts for ${fid}`, [res.fact.id], 'CONFLICTING_FACTS', spec.stage);
-      }
-      if (res.fact) {
-        fact = res.fact;
-        break;
+    if ((canonical === 'current_employer' || intent === 'current_employer') && sectionIdx !== undefined) {
+      const indexedEmp = pickIndexedHistoryValue(
+        facts,
+        'profile.experience.employment_history',
+        ['employer', 'company', 'organization'],
+        sectionIdx,
+      );
+      if (indexedEmp) fact = { id: indexedEmp.factId, value: indexedEmp.value } as VerifiedFact;
+    } else if (
+      (canonical === 'current_job_title' || canonical === 'current_title' || intent === 'current_title') &&
+      sectionIdx !== undefined
+    ) {
+      const indexedTitle = pickIndexedHistoryValue(
+        facts,
+        'profile.experience.employment_history',
+        ['title', 'role', 'job_title', 'position'],
+        sectionIdx,
+      );
+      if (indexedTitle) fact = { id: indexedTitle.factId, value: indexedTitle.value } as VerifiedFact;
+    }
+    if (!fact && !(sectionIdx && sectionIdx > 0 && (canonical === 'current_employer' || canonical === 'current_job_title' || canonical === 'current_title' || intent === 'current_employer' || intent === 'current_title'))) {
+      for (const fid of spec.factIds) {
+        const res = getConfirmedFact(facts, fid);
+        if (res.conflict && res.fact) {
+          return unresolvedResult(`Conflicting facts for ${fid}`, [res.fact.id], 'CONFLICTING_FACTS', spec.stage);
+        }
+        if (res.fact) {
+          fact = res.fact;
+          break;
+        }
       }
     }
     if (!fact) {

@@ -5,6 +5,7 @@
   import type { PlanItem } from '../../lib/applyPlan';
   import type { PlanRefused } from '../../lib/planRefused';
   import type { AutofillDiagnostics } from '../../lib/formFill';
+  import type { AutofillDebugReport } from '../../lib/autofillDebug';
   import type { AnswerOffer } from '../../lib/answerOffer';
   import type { FormPlan } from './formPlan.svelte';
   import type { PageMatch } from './pageMatch.svelte';
@@ -37,6 +38,7 @@
     savingAnswers,
     autofillRefusal,
     autofillDiagnostics,
+    autofillDebugReport = null,
     settingsBusy,
     hasOverrideFill,
     onNotice: _onNotice,
@@ -63,6 +65,7 @@
     savingAnswers: boolean;
     autofillRefusal: PlanRefused | null;
     autofillDiagnostics: AutofillDiagnostics | null;
+    autofillDebugReport?: AutofillDebugReport | null;
     settingsBusy: boolean;
     hasOverrideFill: boolean;
     onNotice: (text: string) => void;
@@ -127,6 +130,7 @@
           {savingAnswers}
           {onSave}
           {autofillDiagnostics}
+          {autofillDebugReport}
         />
       {:else}
         <MatchStatusView
@@ -155,6 +159,7 @@
           {savingAnswers}
           {onSave}
           {autofillDiagnostics}
+          {autofillDebugReport}
         />
       {/if}
 

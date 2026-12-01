@@ -30,6 +30,7 @@ export type VerifyStatus = 'verified' | 'mismatch' | 'empty' | 'not_found' | 'am
 
 /** How long a widget gets to re-render before it counts as unresponsive. */
 const SETTLE_MS = 1000;
+const OPEN_PROBE_MS = 150;
 const QUERY_WAIT_MS = 2000;
 const POLL_MS = 25;
 
@@ -46,8 +47,22 @@ export async function open(doc: Document, label: string, form?: number, fieldId?
   const widget = found.widget;
   if (isOpen(widget)) return { status: 'opened' };
 
+  if (widget instanceof HTMLElement && typeof widget.focus === 'function') {
+    widget.focus({ preventScroll: true });
+  }
   press(widget);
-  return { status: (await settle(() => isOpen(widget))) ? 'opened' : 'did_not_open' };
+  if (await settle(() => isOpen(widget), OPEN_PROBE_MS)) return { status: 'opened' };
+
+  const wrapper = widget.closest('[class*="control" i], [role="combobox"]:not(input)') ?? widget.parentElement;
+  if (wrapper && wrapper !== widget) {
+    press(wrapper);
+    if (await settle(() => isOpen(widget), OPEN_PROBE_MS)) return { status: 'opened' };
+  }
+  if (typeof KeyboardEvent === 'function') {
+    widget.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', bubbles: true, cancelable: true, composed: true }));
+    if (await settle(() => isOpen(widget), SETTLE_MS)) return { status: 'opened' };
+  }
+  return { status: 'did_not_open' };
 }
 
 /**
@@ -91,6 +106,9 @@ export async function select(doc: Document, label: string, value: string, form?:
   const option = matches.length === 1 ? matches[0] : undefined;
   if (!option) return { status: 'no_option' };
 
+  if (typeof (option as HTMLElement).scrollIntoView === 'function') {
+    (option as HTMLElement).scrollIntoView({ block: 'nearest' });
+  }
   press(option);
   // Waiting for the widget to settle is what makes a following `verify` read the
   // committed value rather than the state before the commit landed.
@@ -156,7 +174,13 @@ export async function runStep(doc: Document, step: ComboboxStep): Promise<Combob
       return verify(doc, step.label, step.value, step.form, step.exact, step.fieldId);
     case 'query': {
       const { widget } = findWidget(doc, step.label, step.form, step.fieldId);
-      if (!(widget instanceof HTMLInputElement) || widget.readOnly || widget.value || displayedValues(widget).length) {
+      const ownedQuery = widget instanceof HTMLInputElement ? comboQueries.get(widget) : undefined;
+      if (
+        !(widget instanceof HTMLInputElement) ||
+        widget.readOnly ||
+        (widget.value && ownedQuery !== widget.value) ||
+        displayedValues(widget).length
+      ) {
         return { status: 'not_searchable' };
       }
       comboQueries.set(widget, step.value);
@@ -172,8 +196,14 @@ export async function runStep(doc: Document, step: ComboboxStep): Promise<Combob
             key: step.value.slice(-1) || 'Unidentified',
           }),
         );
+        if (!isOpen(widget) && comboOptionNodes(widget).length === 0) {
+          widget.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', bubbles: true, cancelable: true, composed: true }),
+          );
+        }
       }
-      await waitForCondition(doc, () => readyOptionNodes(widget).length > 0, QUERY_WAIT_MS);
+      const waitBudget = step.waitMs ? Math.min(4000, Math.max(QUERY_WAIT_MS, step.waitMs)) : QUERY_WAIT_MS;
+      await waitForCondition(doc, () => readyOptionNodes(widget).length > 0, waitBudget);
       return { status: 'queried' };
     }
     case 'clear': {
@@ -273,8 +303,8 @@ function readyOptionNodes(widget: Element): Element[] {
 }
 
 /** Waits for a condition the widget's framework may only satisfy on a later tick. */
-async function settle(holds: () => boolean): Promise<boolean> {
-  for (let waited = 0; waited < SETTLE_MS; waited += POLL_MS) {
+async function settle(holds: () => boolean, maxMs: number = SETTLE_MS): Promise<boolean> {
+  for (let waited = 0; waited < maxMs; waited += POLL_MS) {
     if (holds()) return true;
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
   }

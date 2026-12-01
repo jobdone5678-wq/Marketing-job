@@ -1170,4 +1170,84 @@ describe('control naming', () => {
     const sel = document.getElementById('langs') as HTMLSelectElement;
     expect(Array.from(sel.selectedOptions).map((o) => o.textContent)).toEqual(['English', 'German']);
   });
+
+  it('recognizes dropzone-wrapped hidden file inputs and React async S3 upload clearing on change', () => {
+    reset();
+    const form = document.createElement('form');
+    form.innerHTML = `
+      <div class="field file-upload">
+        <span id="cv_lbl">Resume/CV*</span>
+        <button type="button">Attach</button>
+        <div class="hidden-file-wrap">
+          <input id="resume" type="file" hidden aria-labelledby="cv_lbl" accept=".pdf,.docx" />
+        </div>
+      </div>
+    `;
+    document.body.append(form);
+    const input = document.getElementById('resume') as HTMLInputElement;
+    const wrapper = form.querySelector('.file-upload') as HTMLElement;
+    input.addEventListener('change', () => {
+      // Simulate React dropzone immediately consuming the File and rendering an uploaded pill
+      input.value = '';
+      const pill = document.createElement('span');
+      pill.textContent = 'Resume.docx';
+      wrapper.append(pill);
+    });
+
+    expect(extractUploads(document)).toEqual([{ form: 0, resume: true }]);
+    expect(
+      attachSavedResume(document, 0, {
+        filename: 'Resume.docx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        base64: btoa('PK\u0003\u0004'),
+      }),
+    ).toBe('attached');
+  });
+
+  it('reports granular resume failure reason codes and DOM exclusion stats', async () => {
+    const { attachSavedResumeDetailed, collectFillableWithStats } = await import('./form');
+    reset();
+    document.body.innerHTML = `
+      <form>
+        <label for="first">First Name</label>
+        <input id="first" type="text" />
+        <input id="secret" type="hidden" value="x" />
+        <button type="submit">Submit</button>
+        <label for="cv">Resume</label>
+        <input id="cv" type="file" accept=".pdf" />
+      </form>
+    `;
+    const statsResult = collectFillableWithStats(document);
+    expect(statsResult.stats.rawControls).toBe(4);
+    expect(statsResult.stats.excluded.non_fillable_type).toBe(2);
+    expect(statsResult.stats.excluded.submit_or_reset).toBe(1);
+
+    expect(
+      attachSavedResumeDetailed(document, 0, {
+        filename: 'Resume.docx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        base64: btoa('PK\u0003\u0004'),
+      }),
+    ).toMatchObject({ status: 'incompatible', reasonCode: 'incompatible_file_type' });
+
+    expect(
+      attachSavedResumeDetailed(document, 0, {
+        filename: 'Resume.pdf',
+        mimeType: 'application/pdf',
+        base64: '!!!invalid!!!',
+      }),
+    ).toMatchObject({ status: 'failed', reasonCode: 'invalid_document_data' });
+
+    const cvInput = document.getElementById('cv') as HTMLInputElement;
+    cvInput.addEventListener('change', () => {
+      cvInput.setAttribute('aria-invalid', 'true');
+    });
+    expect(
+      attachSavedResumeDetailed(document, 0, {
+        filename: 'Resume.pdf',
+        mimeType: 'application/pdf',
+        base64: btoa('%PDF-1.4'),
+      }),
+    ).toMatchObject({ status: 'failed', reasonCode: 'portal_upload_rejected' });
+  });
 });

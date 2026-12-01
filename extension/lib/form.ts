@@ -11,7 +11,8 @@ import { idRoot, pageForms, queryFormDom } from './formDom';
  */
 
 import { collapse, COMBO_TRIGGER, comboOptions, displayedValues, isComboWidget, isChoicePlaceholder, isOnScreen } from './comboWidget';
-import type { FieldTag, FormField, LabelFill, FillOutcome, FillStatus, OptionsState, ResumeAttachmentStatus, SavedResumeFile, Upload, WidgetType } from './protocol';
+import type { DomExclusionReason, DomScanStats } from './autofillDebug';
+import type { FieldTag, FormField, LabelFill, FillOutcome, FillStatus, OptionsState, ResumeAttachmentFailureCode, ResumeAttachmentStatus, SavedResumeFile, Upload, WidgetType } from './protocol';
 import type { AutofillProfile } from './nextkinhr';
 import { easyApplyDialog, easyApplyFieldError, isStoredResumeChoice } from './easyApply';
 import { choiceType, EDITOR, extractHelperText, extractLabel, extractPlaceholder, extractSection, precedingPrompt, textFromIds } from './formLabel';
@@ -96,30 +97,51 @@ function hasFillableInnerControl(trigger: Element): boolean {
   );
 }
 
+function fillableExclusionReason(el: Fillable, includeUnavailable: boolean, easyApply: Element | null): DomExclusionReason | null {
+  if (el.closest('[inert]')) return 'inert';
+  if (!includeUnavailable && (el.matches(':disabled') || el.closest('[aria-disabled="true"]') || isReadonlyNonCombo(el))) {
+    return 'disabled_or_readonly';
+  }
+  if (el.matches(EDITOR) && (el.parentElement?.closest(EDITOR) || el.querySelector('input, select, textarea, button, [contenteditable="false"]'))) {
+    return 'nested_editor';
+  }
+  if (el instanceof HTMLButtonElement && /^(submit|reset)$/i.test(el.getAttribute('type') ?? '')) return 'submit_or_reset';
+  if (el.matches(COMBO_TRIGGER) && hasFillableInnerControl(el)) return 'combo_trigger_with_inner';
+  if (!(el instanceof HTMLInputElement) && choiceType(el) && el.querySelector(CHOICES)) return 'nested_choice';
+  if (el instanceof HTMLButtonElement && choiceType(el) && !isSafeChoiceButton(el)) return 'unsafe_choice_button';
+  if (easyApply && isStoredResumeChoice(el)) return 'stored_resume_choice';
+  if (el instanceof HTMLInputElement && SKIP_TYPES.has(el.type)) return 'non_fillable_type';
+  if (isHidden(el)) return 'hidden';
+  if (el instanceof HTMLButtonElement && !el.matches(COMBO_TRIGGER) && !choiceType(el) && booleanButtonGroup(el) === null) {
+    return 'non_boolean_button';
+  }
+  return null;
+}
+
+/** Collects fillable controls together with raw/excluded control diagnostics. */
+export function collectFillableWithStats(doc: Document, includeUnavailable = false): { fillable: Fillable[]; stats: DomScanStats } {
+  const easyApply = easyApplyDialog(doc);
+  const all = queryFormDom<Fillable>(easyApply ?? doc, `input, select, textarea, button, ${EDITOR}, ${COMBO_TRIGGER}, ${CHOICES}`);
+  const excluded: Partial<Record<DomExclusionReason, number>> = {};
+  const fillable: Fillable[] = [];
+  for (const el of all) {
+    const reason = fillableExclusionReason(el, includeUnavailable, easyApply);
+    if (reason) {
+      excluded[reason] = (excluded[reason] ?? 0) + 1;
+    } else {
+      fillable.push(el);
+    }
+  }
+  return { fillable, stats: { rawControls: all.length, excluded } };
+}
+
 /**
  * The ordered list of fillable controls on the page. An open Easy Apply dialog is
  * the whole application, so only its controls count: LinkedIn's search box and
  * message composer sit on the same page.
  */
 export function collectFillable(doc: Document, includeUnavailable = false): Fillable[] {
-  const easyApply = easyApplyDialog(doc);
-  const all = queryFormDom<Fillable>(easyApply ?? doc, `input, select, textarea, button, ${EDITOR}, ${COMBO_TRIGGER}, ${CHOICES}`);
-  return all.filter((el) => {
-    if (el.closest('[inert]')) return false;
-    if (!includeUnavailable && (el.matches(':disabled') || el.closest('[aria-disabled="true"]') || isReadonlyNonCombo(el))) return false;
-    if (el.matches(EDITOR) && (el.parentElement?.closest(EDITOR) || el.querySelector('input, select, textarea, button, [contenteditable="false"]'))) return false;
-    if (el instanceof HTMLButtonElement && /^(submit|reset)$/i.test(el.getAttribute('type') ?? '')) return false;
-    if (el.matches(COMBO_TRIGGER) && hasFillableInnerControl(el)) return false;
-    if (!(el instanceof HTMLInputElement) && choiceType(el) && el.querySelector(CHOICES)) return false;
-    if (el instanceof HTMLButtonElement && choiceType(el) && !isSafeChoiceButton(el)) return false;
-    if (easyApply && isStoredResumeChoice(el)) return false;
-    if (el instanceof HTMLInputElement && SKIP_TYPES.has(el.type)) return false;
-    if (isHidden(el)) return false;
-    if (el instanceof HTMLButtonElement && !el.matches(COMBO_TRIGGER) && !choiceType(el)) {
-      return booleanButtonGroup(el) !== null;
-    }
-    return true;
-  });
+  return collectFillableWithStats(doc, includeUnavailable).fillable;
 }
 
 /**
@@ -570,17 +592,52 @@ function uploadInputs(doc: Document) {
       if (!resume || input.parentElement?.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
       if (Array.from(input.labels ?? []).some((label) => !isHidden(label) && label.textContent?.trim())) return true;
       const trigger = input.previousElementSibling;
-      return trigger instanceof HTMLButtonElement && trigger.type === 'button' && !trigger.disabled &&
-        !isHidden(trigger) && /upload|attach|choose file|datei hinzufügen/i.test(trigger.textContent ?? '');
+      if (
+        trigger instanceof HTMLButtonElement && trigger.type === 'button' && !trigger.disabled &&
+        !isHidden(trigger) && /upload|attach|choose file|select file|datei hinzufügen/i.test(trigger.textContent ?? '')
+      ) return true;
+      for (let box = input.parentElement, depth = 0; box && depth < 3; box = box.parentElement, depth++) {
+        if (box.matches('form, body')) break;
+        if (box.querySelectorAll('input[type="file"]').length > 1) break;
+        const buttons = Array.from(box.querySelectorAll<HTMLButtonElement>('button')).filter(
+          (b) => b.type === 'button' && !b.disabled && !isHidden(b),
+        );
+        if (buttons.some((b) => /\b(?:upload|attach|choose file|select file|browse|datei hinzufügen)\b/i.test(b.textContent ?? ''))) {
+          return true;
+        }
+      }
+      return false;
     });
 }
 
-/** Writes the caller's saved file to the one résumé input in the named form. */
-export function attachSavedResume(doc: Document, form: number, resume: SavedResumeFile): ResumeAttachmentStatus {
+export interface ResumeAttachmentOutcome {
+  status: ResumeAttachmentStatus;
+  reasonCode?: ResumeAttachmentFailureCode;
+  reason?: string;
+}
+
+/**
+ * Attaches the caller's saved file to the one résumé input in the named form
+ * with explicit verification and granular failure diagnostics.
+ */
+export function attachSavedResumeDetailed(
+  doc: Document,
+  form: number,
+  resume: SavedResumeFile,
+): ResumeAttachmentOutcome {
   const matches = uploadInputs(doc).filter((entry) => entry.form === form && entry.resume);
-  const input = matches.length === 1 ? matches[0]?.input : undefined;
-  if (!input?.isConnected) return 'unavailable';
-  if (input.files?.length) return 'already_attached';
+  if (matches.length === 0) {
+    return { status: 'unavailable', reasonCode: 'missing_file_input', reason: 'No matching resume file input found.' };
+  }
+  const visible = matches.filter((entry) => !isHidden(entry.input));
+  const input = matches.length === 1 ? matches[0]?.input : visible.length === 1 ? visible[0]?.input : undefined;
+  if (!input) {
+    return { status: 'unavailable', reasonCode: 'ambiguous_upload_target', reason: 'Multiple resume inputs found in form.' };
+  }
+  if (!input.isConnected) {
+    return { status: 'unavailable', reasonCode: 'missing_file_input', reason: 'Resume input detached before upload.' };
+  }
+  if (input.files?.length) return { status: 'already_attached' };
 
   const accepted = input.accept.toLowerCase().split(',').map((entry) => entry.trim()).filter(Boolean);
   const mime = resume.mimeType.toLowerCase();
@@ -588,22 +645,83 @@ export function attachSavedResume(doc: Document, form: number, resume: SavedResu
   if (accepted.length && !accepted.some((entry) =>
     entry.startsWith('.') ? name.endsWith(entry) :
       entry.endsWith('/*') ? mime.startsWith(entry.slice(0, -1)) : entry === mime,
-  )) return 'incompatible';
+  )) {
+    return {
+      status: 'incompatible',
+      reasonCode: 'incompatible_file_type',
+      reason: `Portal accepts ${input.accept || 'other file types'}, not ${resume.filename}.`,
+    };
+  }
+
+  const container =
+    input.closest('.field, [class*="upload" i], [class*="resume" i], [class*="file" i]') ?? input.parentElement;
+
+  let bytes: Uint8Array<ArrayBuffer>;
+  try {
+    bytes = Uint8Array.from(atob(resume.base64), (char) => char.charCodeAt(0));
+  } catch {
+    return { status: 'failed', reasonCode: 'invalid_document_data', reason: 'Saved resume payload is corrupt base64.' };
+  }
+  if (!bytes.length) {
+    return { status: 'failed', reasonCode: 'invalid_document_data', reason: 'Saved resume file is empty.' };
+  }
 
   try {
-    const bytes = Uint8Array.from(atob(resume.base64), (char) => char.charCodeAt(0));
-    if (!bytes.length) return 'failed';
     const file = new File([bytes], resume.filename, { type: mime });
     const transfer = new DataTransfer();
     transfer.items.add(file);
     input.files = transfer.files;
     input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
+
+    const uploadAlert = (() => {
+      if (input.getAttribute('aria-invalid') === 'true') return 'Portal marked resume input invalid.';
+      for (let box: Element | null = container; box && !box.matches('form, body'); box = box.parentElement) {
+        if (box.querySelectorAll('input[type="file"]').length > 1) break;
+        const alertEl = box.querySelector('[role="alert"], [class*="error" i]:not(input)');
+        const text = collapse(alertEl?.textContent);
+        if (alertEl && (!(alertEl instanceof HTMLElement) || !isHidden(alertEl)) && text && /\b(?:invalid|unsupported|failed|error|rejected|too large)\b/i.test(text)) {
+          return text;
+        }
+      }
+      return '';
+    })();
+    if (uploadAlert) {
+      return { status: 'failed', reasonCode: 'portal_upload_rejected', reason: uploadAlert };
+    }
+
     const observed = input.files?.[0];
-    return input.isConnected && observed?.name === file.name && observed.size === file.size ? 'attached' : 'failed';
+    if (input.isConnected && observed?.name === file.name && observed.size === file.size) {
+      return { status: 'attached' };
+    }
+    for (let box: Element | null = container; box && !box.matches('form, body'); box = box.parentElement) {
+      if (box.querySelectorAll('input[type="file"]').length > 1) break;
+      if (
+        (box.textContent ?? '').includes(file.name) ||
+        Array.from(box.querySelectorAll('button')).some(
+          (b) => !isHidden(b) && /\b(?:remove|delete|clear)\b/i.test(b.textContent ?? b.getAttribute('aria-label') ?? ''),
+        )
+      ) {
+        return { status: 'attached' };
+      }
+    }
+    return {
+      status: 'failed',
+      reasonCode: 'file_assignment_failed',
+      reason: 'Portal cleared or ignored programmatic file assignment.',
+    };
   } catch {
-    return 'failed';
+    return {
+      status: 'failed',
+      reasonCode: 'file_assignment_failed',
+      reason: 'Browser blocked programmatic DataTransfer assignment.',
+    };
   }
+}
+
+/** Writes the caller's saved file to the one résumé input in the named form. */
+export function attachSavedResume(doc: Document, form: number, resume: SavedResumeFile): ResumeAttachmentStatus {
+  return attachSavedResumeDetailed(doc, form, resume).status;
 }
 
 const shadowScopes = new WeakMap<ShadowRoot, number>();

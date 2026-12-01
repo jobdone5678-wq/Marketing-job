@@ -880,4 +880,39 @@ test('Planner: PL-01..PL-04, PC-06, CountryResolver, requiresReview, userEdited,
     assert.equal(extractCountryCodeFromLocation('Toronto, ON, Canada'), 'ca');
     assert.equal(extractCountryCodeFromLocation('Bengaluru, India'), 'in');
   });
+
+  await t.test('maps repeated sectionIndex entries in education_history and employment_history without reusing entry 0', async () => {
+    const facts = buildVerifiedFacts({
+      full_name: 'Bhargav Reddy',
+      university_name: 'Jawaharlal Nehru Technological University',
+      highest_qualification: 'Bachelor of Technology',
+      education_history: [
+        { school: 'Jawaharlal Nehru Technological University', degree: 'Bachelor of Technology', major: 'Computer Science', graduation_year: '2017' },
+        { school: 'Stanford University', degree: 'Master of Science', major: 'AI', graduation_year: '2020' },
+      ],
+      employment_history: [
+        { employer: 'Acme Cloud', title: 'Staff Engineer' },
+        { employer: 'Beta Systems', title: 'Senior Engineer' },
+      ],
+    });
+
+    const fields = [
+      { id: 'edu_0_school', label: 'School*', section: 'Education', sectionIndex: 0, type: 'text' },
+      { id: 'edu_1_school', label: 'School*', section: 'Education', sectionIndex: 1, type: 'text' },
+      { id: 'edu_2_school', label: 'School*', section: 'Education', sectionIndex: 2, type: 'text' },
+      { id: 'emp_1_co', label: 'Company Name', section: 'Work Experience', sectionIndex: 1, type: 'text' },
+    ];
+
+    const result = await planFormBatch(fields, facts, {
+      async generateChatCompletion() {
+        return { text: '{}', rawJson: { fills: [] } };
+      },
+    });
+
+    const byId = Object.fromEntries(result.executableFills.map((f) => [f.fieldId, f.value]));
+    assert.equal(byId.edu_0_school, 'Jawaharlal Nehru Technological University');
+    assert.equal(byId.edu_1_school, 'Stanford University');
+    assert.equal(byId.edu_2_school, undefined, 'Non-existent 3rd education card must NOT copy entry 0');
+    assert.equal(byId.emp_1_co, 'Beta Systems');
+  });
 });

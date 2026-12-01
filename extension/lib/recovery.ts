@@ -132,6 +132,33 @@ export async function recoverDomWrite(ctx: DomRetryContext): Promise<{
   };
 }
 
+export interface ComboboxRetryContext {
+  field: FramedField;
+  readLiveFields: () => Promise<FramedField[]>;
+  retryCombo: (target: FramedField, altSearch?: string) => Promise<string | undefined>;
+  search?: string;
+  waitMs?: number;
+}
+
+/**
+ * Recovers transient custom-dropdown failures by re-acquiring the live widget
+ * (or shortening comma-qualified queries like `"Austin, TX"` -> `"Austin"`).
+ */
+export async function recoverComboboxWrite(ctx: ComboboxRetryContext): Promise<{
+  recovered: boolean;
+  committed?: string;
+  reboundField?: FramedField;
+}> {
+  if (ctx.waitMs && ctx.waitMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, ctx.waitMs));
+  }
+  const live = await ctx.readLiveFields().catch(() => []);
+  const rebound = live.length ? reacquireLiveField(ctx.field, live) ?? ctx.field : ctx.field;
+  const shortened = ctx.search?.includes(',') ? ctx.search.split(',')[0]?.trim() : ctx.search;
+  const committed = await ctx.retryCombo(rebound, shortened);
+  return { recovered: Boolean(committed), committed, reboundField: rebound };
+}
+
 function valuesMatch(expected: string, observed: string, field: FramedField): boolean {
   if (field.widgetType === 'checkbox') {
     const want = binaryChoice(expected);

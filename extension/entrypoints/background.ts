@@ -14,6 +14,7 @@ import {
 import { mergeComboboxReplies, mergeFrameOutcomes } from '../lib/tools/executor';
 import { fillsForFrame } from '../lib/fillPlan';
 import { getToken } from '../lib/auth';
+import { mergeDomStats, type DomScanStats } from '../lib/autofillDebug';
 import { getTailoredCVForJob, getCVPdfBytes, getAutofillProfile } from '../lib/nextkinhr';
 import {
   uploadInputExpression,
@@ -127,6 +128,7 @@ async function readFramedForm(target?: AutofillTarget): Promise<RuntimeMessage> 
   const fields: FramedField[] = [];
   const uploads: FramedUpload[] = [];
   const applicationPages: NonNullable<Extract<RuntimeMessage, { kind: 'FRAMED_FORM' }>['applicationPages']> = [];
+  const statsParts: DomScanStats[] = [];
   let easyApply = false;
   let resumeStep = false;
   let sent = false;
@@ -134,6 +136,7 @@ async function readFramedForm(target?: AutofillTarget): Promise<RuntimeMessage> 
   await eachFrame({ kind: 'GET_FRAMED_FORM' }, (reply, frame) => {
     if (reply?.kind !== 'FORM') return;
     if (reply.applicationPage) applicationPages.push({ ...reply.applicationPage, frame });
+    if (reply.domStats) statsParts.push(reply.domStats);
     for (const field of reply.fields) fields.push({ ...field, frame });
     for (const upload of reply.uploads) uploads.push({ ...upload, frame });
     easyApply ||= reply.easyApply === true;
@@ -141,7 +144,18 @@ async function readFramedForm(target?: AutofillTarget): Promise<RuntimeMessage> 
     sent ||= reply.sent === true;
     closed ||= reply.closed === true;
   }, undefined, target);
-  return { kind: 'FRAMED_FORM', fields, uploads, easyApply, resumeStep, sent, closed, applicationPages };
+  const domStats = statsParts.length ? mergeDomStats(statsParts) : undefined;
+  return {
+    kind: 'FRAMED_FORM',
+    fields,
+    uploads,
+    easyApply,
+    resumeStep,
+    sent,
+    closed,
+    applicationPages,
+    ...(domStats ? { domStats } : {}),
+  };
 }
 
 /**
@@ -259,7 +273,12 @@ async function attachSavedResumeInFrame(message: Extract<RuntimeMessage, { kind:
       // The application frame may have navigated or closed.
     }
   }
-  return { kind: 'ATTACH_SAVED_RESUME_RESULT', status: 'unavailable' };
+  return {
+    kind: 'ATTACH_SAVED_RESUME_RESULT',
+    status: 'unavailable',
+    reasonCode: 'missing_file_input',
+    reason: 'Application frame did not respond to resume attachment.',
+  };
 }
 
 /** How long a download may sit unresolved before `resolveDownloadedPath` gives up — bounds

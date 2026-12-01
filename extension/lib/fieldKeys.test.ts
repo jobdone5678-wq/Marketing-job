@@ -173,4 +173,37 @@ describe('matchFieldKey with a preamble', () => {
     expect(matchFieldKey('Which country do you intend to work from?')).toBe('intendedWorkCountry');
     expect(matchFieldKey('Country of residence *')).toBe('country');
   });
+
+  it('matches Location (City)* typeahead options against City, State without colliding across states', () => {
+    expect(
+      offeredChoice('Austin, TX', ['Austin, TX, United States', 'Austin, MN, United States'], 'Location (City)*'),
+    ).toBe('Austin, TX, United States');
+    expect(
+      offeredChoice('Austin, TX', ['Austin, Texas, United States', 'Dallas, Texas, United States'], 'Location (City)*'),
+    ).toBe('Austin, Texas, United States');
+  });
+
+  it('matches Degree* tiers and School* campus suffixes without elevating degrees', () => {
+    expect(
+      offeredChoice(
+        'Bachelor of Technology in Computer Science and Engineering',
+        ["Associate's Degree", "Bachelor's Degree", "Master's Degree"],
+        'Degree*',
+      ),
+    ).toBe("Bachelor's Degree");
+    expect(
+      offeredChoice(
+        'Bachelor of Technology',
+        ["Associate's Degree", "Master's Degree"],
+        'Degree*',
+      ),
+    ).toBeUndefined();
+    expect(
+      offeredChoice(
+        'Jawaharlal Nehru Technological University',
+        ['Jawaharlal Nehru Technological University, Hyderabad', 'Stanford University'],
+        'School*',
+      ),
+    ).toBe('Jawaharlal Nehru Technological University, Hyderabad');
+  });
 });

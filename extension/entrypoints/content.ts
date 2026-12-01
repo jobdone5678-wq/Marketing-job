@@ -1,6 +1,6 @@
 import { startErrorTelemetry } from '../lib/telemetry';
 import { extractSnapshot, hasJobPostingMarkup } from '../lib/scraper';
-import { attachSavedResume, clearUserEdited, extractForm, extractUploads, fillByLabel, markUserEdited } from '../lib/form';
+import { attachSavedResumeDetailed, collectFillableWithStats, clearUserEdited, extractForm, extractUploads, fillByLabel, markUserEdited } from '../lib/form';
 import { revealField } from '../lib/revealField';
 import { EDITOR } from '../lib/formLabel';
 import { formRoots, pageForms } from '../lib/formDom';
@@ -75,6 +75,7 @@ export default defineContentScript({
           // side that knows this frame's id. The document key binds résumé
           // attachment to the same document that exposed the upload.
           observeFormRoots(document);
+          const { stats: domStats } = collectFillableWithStats(document);
           const fields = extractForm(document);
           return Promise.resolve<RuntimeMessage>({
             kind: 'FORM',
@@ -87,6 +88,7 @@ export default defineContentScript({
             resumeStep: easyApplyOnResumeStep(document),
             sent: easyApplySent(document),
             applicationPage: observeApplicationPage(document),
+            domStats,
             // Rides the form read: it already runs on every page change, and the panel
             // must know before it offers to tailor a CV for this job.
             closed: onLinkedIn && linkedInPostingClosed(document),
@@ -114,14 +116,27 @@ export default defineContentScript({
           // The only asynchronous handler here: a widget re-renders when its
           // framework decides to, so the step awaits the result.
           return runStep(document, message.step).then((reply): RuntimeMessage => ({ kind: 'COMBOBOX_REPLY', reply }));
-        case 'ATTACH_SAVED_RESUME':
+        case 'ATTACH_SAVED_RESUME': {
+          if (
+            message.documentKey !== documentKey ||
+            isNextkinhrOrigin(location.origin) ||
+            (window === window.top && location.href !== message.target.url)
+          ) {
+            return Promise.resolve<RuntimeMessage>({
+              kind: 'ATTACH_SAVED_RESUME_RESULT',
+              status: 'unavailable',
+              reasonCode: 'missing_file_input',
+              reason: 'Target document changed before resume attachment.',
+            });
+          }
+          const detail = attachSavedResumeDetailed(document, message.form, message.resume);
           return Promise.resolve<RuntimeMessage>({
             kind: 'ATTACH_SAVED_RESUME_RESULT',
-            status: message.documentKey === documentKey && !isNextkinhrOrigin(location.origin) &&
-              (window !== window.top || location.href === message.target.url)
-              ? attachSavedResume(document, message.form, message.resume)
-              : 'unavailable',
+            status: detail.status,
+            ...(detail.reasonCode ? { reasonCode: detail.reasonCode } : {}),
+            ...(detail.reason ? { reason: detail.reason } : {}),
           });
+        }
         default:
           return undefined;
       }
@@ -144,15 +159,42 @@ export default defineContentScript({
     };
     document.addEventListener('input', onUserControlEvent, true);
     document.addEventListener('change', onUserControlEvent, true);
-    const onFormSubmit = (event: Event) => {
-      if (!(event.target instanceof HTMLFormElement) || event.target.getRootNode() !== event.currentTarget || isNextkinhrOrigin(location.origin)) return;
-      const form = pageForms(document).indexOf(event.target);
-      if (form < 0) return;
-      const answers = collectApplicationAnswers(extractForm(document).filter((field) => field.form === form), true);
+    let lastSubmitCaptureAt = 0;
+    const emitSubmitting = (formEl: HTMLFormElement | null) => {
+      if (isNextkinhrOrigin(location.origin)) return;
+      const now = Date.now();
+      if (now - lastSubmitCaptureAt < 800) return;
+      const form = formEl ? pageForms(document).indexOf(formEl) : -1;
+      if (formEl && form < 0) return;
+      const extracted = extractForm(document);
+      const scoped = form >= 0 ? extracted.filter((field) => field.form === form) : extracted;
+      if (!scoped.length && form < 0) return;
+      lastSubmitCaptureAt = now;
+      const answers = collectApplicationAnswers(scoped, true);
       void browser.runtime.sendMessage({
         kind: 'APPLICATION_SUBMITTING', form, answers, page: observeApplicationPage(document),
       } satisfies RuntimeMessage).catch(() => {});
+      setTimeout(() => announceIfReceiptChanged(), 450);
+      setTimeout(() => announceIfReceiptChanged(), 1500);
     };
+    const onFormSubmit = (event: Event) => {
+      if (!(event.target instanceof HTMLFormElement) || event.target.getRootNode() !== event.currentTarget) return;
+      emitSubmitting(event.target);
+    };
+    const onSubmitButtonClick = (event: Event) => {
+      if (!event.isTrusted || isNextkinhrOrigin(location.origin)) return;
+      const el = event.composedPath()[0];
+      if (!(el instanceof Element)) return;
+      const btn = el.closest('button, input[type="submit"]');
+      if (!btn) return;
+      const text = (btn instanceof HTMLInputElement ? btn.value : btn.textContent ?? '').replace(/\s+/g, ' ').trim();
+      const isSubmitControl =
+        btn.matches('input[type="submit"], button[type="submit"]') ||
+        /^(?:submit(?:\s+application)?|apply(?:\s+now)?|send\s+application|finish(?:\s+&\s+submit)?)$/i.test(text);
+      if (!isSubmitControl) return;
+      emitSubmitting(btn.closest('form'));
+    };
+    document.addEventListener('click', onSubmitButtonClick, true);
 
     // A form the page renders later — the next step of an ATS application, an
     // "Apply" button expanding one in place — arrives with no page load and no

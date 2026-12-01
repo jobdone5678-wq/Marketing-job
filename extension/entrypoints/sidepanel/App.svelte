@@ -9,6 +9,7 @@
   import { normalizeLabel } from '../../lib/fieldKeys';
   import type { PlanItem } from '../../lib/applyPlan';
   import { runAutofill, saveChosenAnswers, type FillPanel, type AutofillDiagnostics } from '../../lib/formFill';
+  import type { AutofillDebugReport } from '../../lib/autofillDebug';
   import { FormPlan } from './formPlan.svelte';
   import { PageMatch } from './pageMatch.svelte';
   import { isApplicationPageUrl } from '../../lib/pageMatch';
@@ -34,6 +35,7 @@
   let overrideFill = $state<((signal: AbortSignal) => Promise<void>) | null>(null);
   let autofillRefusal = $state<PlanRefused | null>(null);
   let autofillDiagnostics = $state<AutofillDiagnostics | null>(null);
+  let autofillDebugReport = $state<AutofillDebugReport | null>(null);
   let savingAnswers = $state(false);
 
   const pageMatch = new PageMatch((notice) => notices.push(notice));
@@ -240,6 +242,7 @@
     refused: (error) => (autofillRefusal = error),
     diagnostics: (report) => (autofillDiagnostics = report),
     lifecycleReport: (report) => form.setLifecycleReport(report),
+    debugReport: (report) => (autofillDebugReport = report),
     walk: {
       filling: (label) => (form.fillingLabel = label),
       stopped: () => walkStop,
@@ -254,6 +257,7 @@
     walkStop = false;
     autofillRefusal = null;
     autofillDiagnostics = null;
+    autofillDebugReport = null;
     const controller = new AbortController();
     fillController = controller;
     try {
@@ -338,6 +342,7 @@
     {savingAnswers}
     {autofillRefusal}
     {autofillDiagnostics}
+    {autofillDebugReport}
     {settingsBusy}
     hasOverrideFill={overrideFill !== null}
     onNotice={(text) => notices.push(text)}

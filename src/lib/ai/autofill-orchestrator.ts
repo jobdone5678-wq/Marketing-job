@@ -215,7 +215,7 @@ async function loadVerifiedFacts(
   const needsExperienceBank =
     skillsAsked.size > 0 ||
     fields.some((field) =>
-      /\b(?:experience|work history|employment|career|background|summary|project|skill|tech|qualification)\b/i.test(
+      /\b(?:experience|work history|employment|career|background|summary|project|skill|tech|qualification|education|school|degree|university|college)\b/i.test(
         field.label,
       ),
     );

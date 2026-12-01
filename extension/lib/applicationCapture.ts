@@ -67,7 +67,7 @@ const postingParams = new Set(['gh_jid', 'jobid', 'job_id', 'jk', 'requisition',
 const receiptPath =
   /\/(?:application\/(?:confirmation|received|complete|thank[-_]?you)|confirmation|thank[-_]?you(?:[-_]for[-_]applying)?|thanks|applied|application[-_](?:submitted|success|received|complete)|submission[-_]success|success|submitted)\/?$/i;
 const receiptText =
-  /^(?:thank(?: you|s) for (?:applying|your application|submitting your application)|(?:we have|we've|we) (?:successfully )?received your application|(?:your )?(?:job )?application (?:has been |was |is )?(?:successfully )?(?:submitted|received|sent|confirmed)|(?:you have |you've |you )?successfully applied)(?=$|[.!,:]|\s+(?:to|for|at|with|and|by|on|in|we|successfully)\b)/i;
+  /^(?:thank(?: you|s) for (?:applying|your application|submitting your application|your interest(?: in (?:our company|[\w\s]+))?)|(?:we(?: have|'ve)?) (?:successfully )?received (?:your |the )?(?:job )?(?:applications?|submissions?)|(?:your )?(?:job )?(?:applications?|submissions?) (?:has been |have been |was |is |were )?(?:successfully )?(?:submitted|received|sent|confirmed)|(?:you(?: have|'ve)?) (?:successfully applied|applied successfully|successfully submitted(?: your (?:job )?application)?)|(?:job )?(?:application|submission)s? (?:submitted|received|confirmed|successful))(?=$|[.!,:]|\s+(?:to|for|at|with|and|by|on|in|we|successfully)\b)/i;
 const uncertainText =
   /\b(?:if|once|after|when|before|unless)\b.{0,45}\b(?:application|submit|receive)|\b(?:not (?:been )?(?:submitted|received|sent)|unable to submit|submission failed|not successful)\b/i;
 
@@ -184,18 +184,26 @@ export function receiptMatchesPosting(receipt: ApplicationPage, jobUrl: string):
   );
 }
 
-const proposedVisible = (element: Element) =>
-  !element.closest('[hidden], [aria-hidden=true], dialog:not([open]), form') &&
-  element.getClientRects().length > 0;
+const proposedVisible = (element: Element) => {
+  if (element.closest('[hidden], [aria-hidden=true], dialog:not([open])')) return false;
+  const enclosingForm = element.closest('form');
+  if (
+    enclosingForm &&
+    enclosingForm.querySelector('input:not([type="hidden"]), select, textarea, button[type="submit"], input[type="submit"]') !== null
+  ) {
+    return false;
+  }
+  return element.getClientRects().length > 0;
+};
 
 export function applicationReceiptEvidence(doc: Document): string | undefined {
   const host = doc.location?.hostname ?? '';
   if (linkedinHost(host) && easyApplySent(doc))
     return 'Your application was sent';
   const lever = leverHost(host) && /^\/[^/]+\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}(?:\/|$)/i.test(doc.location?.pathname ?? '');
-  const headings = 'main h1, main h2, h1, [role=heading], [role=alert], [role=status], [role=dialog] h2, dialog[open] h2';
-  const confirmations = ', .application-confirmation, .application-submitted, [data-qa="confirmation-page"]';
-  const signals = doc.querySelectorAll(headings + confirmations + (lever ? ', .confirmation-section, .lever-confirmation' : ''));
+  const headings = 'main h1, main h2, main h3, h1, h2, h3, [role=heading], [role=alert], [role=status], [aria-live], [role=dialog] h2, dialog[open] h2';
+  const confirmations = ', .application-confirmation, .application-submitted, .confirmation-message, [data-qa="confirmation-page"], .confirmation-section, .lever-confirmation';
+  const signals = doc.querySelectorAll(headings + confirmations);
   for (const element of signals) {
     const text = cleanText(element.textContent);
     if (!uncertainText.test(text)) {

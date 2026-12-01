@@ -20,6 +20,7 @@ import {
   extractAnswerBankConstraints,
 } from '../candidate/answer-bank-topics';
 import {
+  pickIndexedHistoryValue,
   uniqueConfirmedChoice,
   validateGroundedAnswer,
   type CapturedField,
@@ -456,11 +457,19 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
     intent = 'website';
     canonical = 'website';
     category = 'contact';
-  } else if (/\b(current\s+(?:company|employer|organization)|employer\s*name)\b/.test(norm)) {
+  } else if (
+    /\b(current\s+(?:company|employer|organization)|employer\s*name)\b/.test(norm) ||
+    (/\b(?:company(?:\s+name)?|employer(?:\s+name)?|organization)\b/.test(norm) &&
+      (field.sectionIndex !== undefined || /\b(?:work|employ|experience)\b/i.test(field.section ?? '')))
+  ) {
     intent = 'current_employer';
     canonical = 'current_employer';
     category = 'experience';
-  } else if (/\b(current\s+(?:job\s+)?title|current\s+(?:role|position))\b/.test(norm)) {
+  } else if (
+    /\b(current\s+(?:job\s+)?title|current\s+(?:role|position))\b/.test(norm) ||
+    (/\b(?:job\s+title|title|role|position)\b/.test(norm) &&
+      (field.sectionIndex !== undefined || /\b(?:work|employ|experience)\b/i.test(field.section ?? '')))
+  ) {
     intent = 'current_title';
     canonical = 'current_job_title';
     category = 'experience';
@@ -631,6 +640,7 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
     ...(salaryConstraints ? { salaryConstraints } : {}),
     ...(demoKey ? { demographicKey: demoKey } : {}),
     ...(field.section ? { section: field.section } : {}),
+    ...(field.sectionIndex !== undefined ? { sectionIndex: field.sectionIndex } : {}),
     ...(field.snapshotId ? { snapshotId: field.snapshotId } : {}),
   };
 }
@@ -1019,12 +1029,28 @@ function buildDeterministicCandidates(
     case 'citizenship_country':
       push(facts.get('profile.work_auth.citizenship_country')?.value);
       break;
-    case 'current_employer':
-      push(facts.get('profile.experience.current_employer')?.value);
+    case 'current_employer': {
+      const indexed = pickIndexedHistoryValue(
+        facts,
+        'profile.experience.employment_history',
+        ['employer', 'company', 'organization'],
+        descriptor.sectionIndex,
+      );
+      if (indexed) push(indexed.value);
+      else if (!descriptor.sectionIndex) push(facts.get('profile.experience.current_employer')?.value);
       break;
-    case 'current_title':
-      push(facts.get('profile.experience.current_title')?.value);
+    }
+    case 'current_title': {
+      const indexed = pickIndexedHistoryValue(
+        facts,
+        'profile.experience.employment_history',
+        ['title', 'role', 'job_title', 'position'],
+        descriptor.sectionIndex,
+      );
+      if (indexed) push(indexed.value);
+      else if (!descriptor.sectionIndex) push(facts.get('profile.experience.current_title')?.value);
       break;
+    }
     case 'employment_status':
       push(facts.get('profile.experience.employment_status')?.value);
       break;
@@ -1034,18 +1060,54 @@ function buildDeterministicCandidates(
     case 'relevant_experience_years':
       push(facts.get('profile.experience.relevant_years')?.value);
       break;
-    case 'education_degree':
-      push(facts.get('profile.education.degree')?.value ?? facts.get('profile.education.highest_qualification')?.value);
+    case 'education_degree': {
+      const indexed = pickIndexedHistoryValue(
+        facts,
+        'profile.education.history',
+        ['degree', 'highest_qualification', 'qualification'],
+        descriptor.sectionIndex,
+      );
+      if (indexed) push(indexed.value);
+      else if (!descriptor.sectionIndex) {
+        push(facts.get('profile.education.degree')?.value ?? facts.get('profile.education.highest_qualification')?.value);
+      }
       break;
-    case 'education_major':
-      push(facts.get('profile.education.major')?.value);
+    }
+    case 'education_major': {
+      const indexed = pickIndexedHistoryValue(
+        facts,
+        'profile.education.history',
+        ['major', 'field_of_study', 'fieldOfStudy', 'discipline'],
+        descriptor.sectionIndex,
+      );
+      if (indexed) push(indexed.value);
+      else if (!descriptor.sectionIndex) push(facts.get('profile.education.major')?.value);
       break;
-    case 'education_university':
-      push(facts.get('profile.education.university')?.value ?? facts.get('profile.education.university_name')?.value);
+    }
+    case 'education_university': {
+      const indexed = pickIndexedHistoryValue(
+        facts,
+        'profile.education.history',
+        ['school', 'university', 'university_name', 'institution', 'name'],
+        descriptor.sectionIndex,
+      );
+      if (indexed) push(indexed.value);
+      else if (!descriptor.sectionIndex) {
+        push(facts.get('profile.education.university')?.value ?? facts.get('profile.education.university_name')?.value);
+      }
       break;
-    case 'education_graduation_year':
-      push(facts.get('profile.education.graduation_year')?.value);
+    }
+    case 'education_graduation_year': {
+      const indexed = pickIndexedHistoryValue(
+        facts,
+        'profile.education.history',
+        ['graduation_year', 'graduationYear', 'end_year', 'endYear', 'end'],
+        descriptor.sectionIndex,
+      );
+      if (indexed) push(indexed.value);
+      else if (!descriptor.sectionIndex) push(facts.get('profile.education.graduation_year')?.value);
       break;
+    }
     case 'available_to_join':
       push(facts.get('profile.availability.available_to_join')?.value);
       break;
@@ -1936,7 +1998,7 @@ export async function planFormBatch(
 
       if (isDeferCombobox) {
         if (targetField.combo) {
-          const effectiveSearchQuery = rawSearchQuery || (hasDeferredComboOptions ? fillValue.trim() : '');
+          let effectiveSearchQuery = rawSearchQuery || (hasDeferredComboOptions ? fillValue.trim() : '');
           if (effectiveSearchQuery) {
             const queryCheck = validateSearchQuery(effectiveSearchQuery);
             if (!queryCheck.valid) {
@@ -1956,6 +2018,11 @@ export async function planFormBatch(
               retryable: false,
             });
             continue;
+          } else {
+            const detQuery = buildDeterministicCandidates(targetField, baseDescriptor, facts).find((cand) =>
+              validateSearchQuery(cand).valid,
+            );
+            if (detQuery) effectiveSearchQuery = detQuery;
           }
 
           deferredFields.add(targetField);

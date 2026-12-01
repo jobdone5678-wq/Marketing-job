@@ -26,7 +26,11 @@ export function comboOptions(el: Element): string[] {
 export function comboOptionNodes(el: Element): Element[] {
   const listbox = comboListbox(el);
   if (!listbox) return [];
-  return Array.from(listbox.querySelectorAll('[role="option"]')).filter(
+  const ariaOptions = Array.from(listbox.querySelectorAll('[role="option"]'));
+  const rawOptions = ariaOptions.length
+    ? ariaOptions
+    : Array.from(listbox.querySelectorAll('[class*="option" i]:not([role])'));
+  return rawOptions.filter(
     (option) => option.getAttribute('aria-disabled') !== 'true' &&
       !(option instanceof HTMLButtonElement && option.type === 'submit' && option.form) &&
       isOnScreen(option),
@@ -44,12 +48,38 @@ export function comboOptionNodes(el: Element): Element[] {
  */
 export function comboListbox(el: Element): Element | null {
   const owner = el.closest(COMBO_WIDGET);
+  const root = idRoot(el);
   const ids = [el, owner].flatMap((node) =>
     [node?.getAttribute('aria-controls'), node?.getAttribute('aria-owns')].flatMap((value) => value?.split(/\s+/) ?? []),
   ).filter(Boolean);
-  const named = ids.map((id) => idRoot(el).getElementById(id)).filter((node): node is HTMLElement => !!node);
+  const named = ids.map((id) => root.getElementById(id)).filter((node): node is HTMLElement => !!node);
   const listbox = named.find((n) => n.getAttribute('role') === 'listbox' || n.querySelector('[role="option"]'));
-  return listbox ?? owner?.querySelector('[role="listbox"]') ?? null;
+  if (listbox) return listbox;
+  const ownerBox = owner?.querySelector('[role="listbox"]');
+  if (ownerBox) return ownerBox;
+  if (el.id) {
+    const reactSelectBox = root.getElementById(`react-select-${el.id}-listbox`);
+    if (reactSelectBox) return reactSelectBox;
+  }
+  for (let box = el.parentElement, depth = 0; box && depth < 4; box = box.parentElement, depth++) {
+    if (box.matches('form, body, [role="dialog"]') || hasOtherWidget(box, el)) break;
+    const localBox = box.querySelector('[role="listbox"]');
+    if (localBox) return localBox;
+  }
+  const expanded = el.getAttribute('aria-expanded') === 'true' || owner?.getAttribute('aria-expanded') === 'true';
+  if (expanded) {
+    const scopeRoot = root instanceof Document ? root.body ?? root.documentElement : root;
+    const visiblePortals = Array.from(scopeRoot?.querySelectorAll('[role="listbox"]') ?? []).filter((candidate) => {
+      if (!isOnScreen(candidate)) return false;
+      const candidateOwner = candidate.closest(COMBO_WIDGET);
+      if (candidateOwner && candidateOwner !== el && candidateOwner !== owner && !candidateOwner.contains(el)) {
+        return false;
+      }
+      return true;
+    });
+    if (visiblePortals.length === 1) return visiblePortals[0] ?? null;
+  }
+  return null;
 }
 
 function collapseText(el: Element): string {
