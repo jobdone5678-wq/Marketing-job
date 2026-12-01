@@ -1611,7 +1611,7 @@ describe('deterministicAutofill job-alert guard', () => {
       if (m.kind === 'GET_FRAMED_FORM') {
         return {
           kind: 'FRAMED_FORM',
-          fields: pageFields.map((f) => ({ ...f, value: filled[f.label] ?? '' })),
+          fields: pageFields.map((f) => Object.assign({}, f, { value: filled[f.label] ?? '' })),
           uploads: [{ frame: 0, form: 0, resume: false }],
         };
       }
@@ -1897,7 +1897,7 @@ describe('deterministicAutofill job-alert guard', () => {
       if (m.kind === 'GET_FRAMED_FORM') {
         return {
           kind: 'FRAMED_FORM',
-          fields: pageFields.map((f) => ({ ...f, value: filled[f.label] ?? '' })),
+          fields: pageFields.map((f) => Object.assign({}, f, { value: filled[f.label] ?? '' })),
           uploads: [{ frame: 0, form: 0, resume: false }],
         };
       }
@@ -1929,5 +1929,92 @@ describe('deterministicAutofill job-alert guard', () => {
     expect(saveProfileContactPatch).toHaveBeenCalledWith({ phone: '+1 555-0199' }, 'tok-rev');
     expect(saveBankAnswer).toHaveBeenCalledWith('Why Acme?', 'Open-source tooling mission', 'tok-rev');
     expect(savedQuestions).toEqual(['Notice period', 'Phone', 'Why Acme?']);
+  });
+
+  it('splits a timed-out large /plan batch into smaller recovery sub-batches so missing-DB fields never stall remaining answerable fields', async () => {
+    vi.mocked(getAutofillSessionProfile).mockResolvedValueOnce({
+      meta: { candidateId: 'cand-split-504', profileRevision: 3 },
+      data: {
+        full_name: 'Ada Lovelace', first_name: 'Ada', last_name: 'Lovelace', email: 'ada@example.com',
+        phone: '+1 555 0100', location: '', country: '', linkedin: '', github: '', portfolio: '',
+        authorized_countries: 'US', visa_sponsorship_needed: 'No',
+        desired_salary: '', notice_period: '', willing_to_relocate: '', age_18_or_older: '',
+      },
+    });
+    vi.mocked(getAutofillSettings).mockReset();
+    vi.mocked(getAutofillSettings).mockResolvedValueOnce({ mode: 'server', configVersion: 1 });
+    vi.mocked(requestAutofillPlan).mockReset();
+    vi.mocked(requestAutofillChoice).mockReset();
+
+    const planSizes: number[] = [];
+    vi.mocked(requestAutofillPlan).mockImplementation(async (input) => {
+      planSizes.push(input.fields.length);
+      if (input.fields.length > 8) {
+        throw new ExtensionApiError('/api/extension/autofill/plan', 504, '{"error":"Gateway Timeout"}');
+      }
+      return {
+        ok: true,
+        executableFills: input.fields
+          .filter((f) => /Notice period|Years of SQL|Preferred work mode|US work auth/i.test(f.label))
+          .map((f) => ({
+            fieldId: f.id,
+            label: f.label,
+            value: /Notice/i.test(f.label) ? '2 weeks' : /SQL/i.test(f.label) ? '4' : /mode/i.test(f.label) ? 'Remote' : 'Yes',
+            grounded: true,
+          })),
+      };
+    });
+    vi.mocked(requestAutofillChoice).mockResolvedValue({ ok: true, choice: null });
+
+    const countryOptions249 = Array.from({ length: 249 }, (_, i) => `Country ${i + 1}`);
+    const pageFields = [
+      field(0, 'Country*', { combo: true, widgetType: 'combobox' }),
+      field(1, 'Location (City)*'),
+      field(2, 'Notice period'),
+      field(3, 'Years of SQL'),
+      field(4, 'Preferred work mode', { tag: 'select', options: ['Remote', 'Hybrid'] }),
+      field(5, 'US work auth', { tag: 'select', options: ['Yes', 'No'] }),
+      field(6, 'Security clearance details'),
+      field(7, 'Portfolio passcode'),
+      field(8, 'Favorite book'),
+      field(9, 'Emergency contact'),
+    ];
+    const filled: Record<string, string> = {};
+    sendMessage.mockImplementation(async (m: {
+      kind: string;
+      fills?: Array<{ label: string; value: string }>;
+      step?: { action: string; label: string };
+    }) => {
+      if (m.kind === 'GET_FRAMED_FORM') {
+        return {
+          kind: 'FRAMED_FORM',
+          fields: pageFields.map((f) => Object.assign({}, f, { value: filled[f.label] ?? '' })),
+          uploads: [{ frame: 0, form: 0, resume: false }],
+        };
+      }
+      if (m.kind === 'FILL_BY_LABEL') {
+        for (const f of m.fills ?? []) filled[f.label] = f.value;
+        return { kind: 'FILL_OUTCOMES', outcomes: (m.fills ?? []).map((f) => ({ label: f.label, status: 'filled' })) };
+      }
+      if (m.kind === 'COMBOBOX_STEP' && m.step) {
+        if (m.step.action === 'open') return { kind: 'COMBOBOX_REPLY', reply: { status: 'opened' } };
+        if (m.step.action === 'options') return { kind: 'COMBOBOX_REPLY', reply: { status: 'open', options: countryOptions249 } };
+        return { kind: 'COMBOBOX_REPLY', reply: { status: 'empty', committed: '' } };
+      }
+      return { kind: 'PAGE_SNAPSHOT', snapshot: { url: 'https://jobs.example.test/apply', title: 'Engineer', headline: 'Engineer', text: '' } };
+    });
+
+    const { panel, notices } = makePanel();
+    panel.walkDelayMs = 0;
+    await runWithTimers(panel);
+
+    expect(planSizes[0]).toBe(9);
+    expect(planSizes.length).toBeGreaterThan(1);
+    expect(planSizes.slice(1).every((sz) => sz <= 8)).toBe(true);
+    expect(filled['Notice period']).toBe('2 weeks');
+    expect(filled['Years of SQL']).toBe('4');
+    expect(filled['Preferred work mode']).toBe('Remote');
+    expect(filled['US work auth']).toBe('Yes');
+    expect(notices.some((n) => n.includes('Could not complete: Country*'))).toBe(false);
   });
 });

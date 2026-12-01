@@ -634,7 +634,7 @@ test('autofill orchestrator: server-enforced endpoints, feature flag, ownership 
       body: JSON.stringify({
         candidateId: CANDIDATE_OWNED,
         question: { label: 'Q' },
-        options: Array.from({ length: 201 }, (_, i) => `Option ${i}`),
+        options: Array.from({ length: 501 }, (_, i) => `Option ${i}`),
       }),
     }));
     assert.equal(oversizedChoose.status, 400);

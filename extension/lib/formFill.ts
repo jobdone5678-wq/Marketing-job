@@ -1004,6 +1004,24 @@ async function fillApplication(
                 item.fieldId === id && item.grounded && !item.requiresReview);
               return fill ? splitCheckboxChoices(fill.value, options) : undefined;
             }
+            const cappedOptions =
+              options.length > 500
+                ? (() => {
+                    const tokens = (search ?? '')
+                      .toLowerCase()
+                      .split(/[\s,/-]+/)
+                      .map((t) => t.trim())
+                      .filter((t) => t.length >= 2);
+                    if (!tokens.length) return options.slice(0, 500);
+                    const matched = options.filter((opt) =>
+                      tokens.some((tok) => opt.toLowerCase().includes(tok)),
+                    );
+                    const rest = options.filter(
+                      (opt) => !tokens.some((tok) => opt.toLowerCase().includes(tok)),
+                    );
+                    return [...matched, ...rest].slice(0, 500);
+                  })()
+                : options;
             httpRequests.choose += 1;
             httpRequests.total += 1;
             const result = await retryOnceOnRateLimit(
@@ -1012,7 +1030,7 @@ async function fillApplication(
                   {
                     candidateId,
                     question: plannerField(field),
-                    options,
+                    options: cappedOptions,
                     context: {
                       ...context,
                       ...(field.helperText ? { helperText: field.helperText } : {}),
@@ -1069,13 +1087,16 @@ async function fillApplication(
 
       let wroteInPass = false;
       recoveredInCurrentWalk = false;
-      for (let start = 0; start < candidates.length; start += batchSize) {
-        if (stopped() || abortAiPlanning) break;
-        const batch = candidates.slice(start, start + batchSize);
-        for (const field of batch) attemptedPhaseBKeys.add(fieldKey(field));
+
+      const executePlanChunk = async (
+        batch: FramedField[],
+        includeInventoryDispositions: boolean,
+        allowSplitRecovery: boolean,
+      ): Promise<boolean> => {
+        if (stopped() || abortAiPlanning || !batch.length) return false;
         let plannedBatch: Field[] = batch.map(plannerField);
         // Include local decisions once. Protected controls contribute identity only.
-        if (pass === 0 && start === 0 && inventory.size <= batchSize && batch.every((f) => f.fieldId && f.snapshotId)) {
+        if (includeInventoryDispositions && inventory.size <= batchSize && batch.every((f) => f.fieldId && f.snapshotId)) {
           const eligible = new Map(plannedBatch.map((f) => [f.id, f]));
           plannedBatch = Array.from(inventory, ([id, f]): Field => {
             const pending = eligible.get(id);
@@ -1132,10 +1153,54 @@ async function fillApplication(
             else if (d.status === 'requires_review' || d.status === 'needs_review') setLifecycle(f, 'requires_review', { reason: d.reason, reasonCode: d.reasonCode });
           }
         } catch (error) {
-          if (stopped()) return;
+          if (stopped()) return false;
+          const isAuthOrPlanError =
+            error instanceof PlanRefused ||
+            (error instanceof ExtensionApiError && [401, 403].includes(error.status));
+          if (allowSplitRecovery && batch.length > 6 && !isAuthOrPlanError) {
+            const subSize = Math.max(4, Math.min(8, Math.ceil(batch.length / 3)));
+            let consecutiveSubFailures = 0;
+            let splitHalted = false;
+            for (let subStart = 0; subStart < batch.length; subStart += subSize) {
+              if (stopped() || abortAiPlanning) break;
+              const subBatch = batch.slice(subStart, subStart + subSize);
+              if (splitHalted) {
+                for (const field of subBatch) {
+                  if (stopped() || abortAiPlanning) break;
+                  if (field.combo) {
+                    if (
+                      isLocationLinkedWorkAuth(field.label) &&
+                      !hasExplicitCountryInLabel(field.label) &&
+                      findFailedEarlierLocation(field) &&
+                      !unambiguousContextCountry(context)
+                    ) {
+                      markFailedField(field);
+                      continue;
+                    }
+                    const committed = await runPhaseBCombo(field, fallbackLocationSearch(field, profile, values));
+                    if (committed) wroteInPass = true;
+                  } else if (isUpstreamLocationField(field)) {
+                    markFailedField(field);
+                  }
+                }
+                continue;
+              }
+              const subSucceeded = await executePlanChunk(subBatch, false, false);
+              if (subSucceeded) {
+                consecutiveSubFailures = 0;
+              } else {
+                consecutiveSubFailures += 1;
+                if (consecutiveSubFailures >= 2) {
+                  reportBatchError(error);
+                  splitHalted = true;
+                }
+              }
+            }
+            return false;
+          }
           if (reportBatchError(error)) {
             abortAiPlanning = true;
-            break;
+            return false;
           }
           // Batch fault isolation: continue handling comboboxes from this failed batch before moving to the next batch.
           for (const field of batch) {
@@ -1143,6 +1208,7 @@ async function fillApplication(
             if (field.combo) {
               if (
                 isLocationLinkedWorkAuth(field.label) &&
+                !hasExplicitCountryInLabel(field.label) &&
                 findFailedEarlierLocation(field) &&
                 !unambiguousContextCountry(context)
               ) {
@@ -1155,9 +1221,9 @@ async function fillApplication(
               markFailedField(field);
             }
           }
-          continue;
+          return false;
         }
-        if (stopped()) return;
+        if (stopped()) return false;
 
         const fillById = new Map<string, NonNullable<PlanApiResponse['executableFills']>[number]>();
         for (const fill of plan.executableFills ?? []) {
@@ -1337,6 +1403,14 @@ async function fillApplication(
             markFailedField(field);
           }
         }
+        return true;
+      };
+
+      for (let start = 0; start < candidates.length; start += batchSize) {
+        if (stopped() || abortAiPlanning) break;
+        const batch = candidates.slice(start, start + batchSize);
+        for (const field of batch) attemptedPhaseBKeys.add(fieldKey(field));
+        await executePlanChunk(batch, pass === 0 && start === 0, true);
       }
 
       if (!wroteInPass && !recoveredInCurrentWalk) break;

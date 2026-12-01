@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { planFormBatch } from '../../src/lib/ai/planner.ts';
-import { ProviderClient } from '../../src/lib/ai/provider-client.ts';
+import { ProviderClient, ProviderError } from '../../src/lib/ai/provider-client.ts';
 import { buildVerifiedFacts } from '../../src/lib/ai/verified-facts.ts';
 
 function loadRouteModule(relPath, dependencies) {
@@ -161,4 +161,93 @@ test('universal AI scale: route accepts 200 fields and 249-option selects (no HT
   assert.equal(res.status, 200);
   assert.equal(seenRequests[0]?.fields.length, 200);
   assert.equal(seenRequests[0]?.fields[0]?.options.length, 249);
+});
+
+test('universal AI scale: choose route accepts 249-option country dropdown and rejects >500 options', async () => {
+  const seenChoose = [];
+  const chooseRoute = loadRouteModule('src/app/api/extension/autofill/choose/route', {
+    '@/lib/capture/server': { cors: (_req, res) => res },
+    '@/lib/extension-answers/candidate-context': {
+      extensionResumeActor: async () => ({ id: 'user-1', candidateId: 'cand-1' }),
+    },
+    '@/lib/rate-limit': {
+      checkRateLimit: () => ({ allowed: true }),
+    },
+    '@/lib/ai/provider-client': {
+      redactSensitiveText: (s) => s,
+    },
+    '@/lib/ai/autofill-orchestrator': {
+      OrchestratorError: class extends Error {},
+      executeChoose: async (body) => {
+        seenChoose.push(body);
+        return { ok: true, choice: null };
+      },
+    },
+  });
+
+  const options249 = Array.from({ length: 249 }, (_, i) => `Country ${i + 1}`);
+  const okRes = await chooseRoute.POST(
+    new Request('http://localhost/api/extension/autofill/choose', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        candidateId: 'aaaaaaaa-aaaa-4000-8000-aaaaaaaaaaaa',
+        question: { label: 'Country*' },
+        options: options249,
+      }),
+    }),
+  );
+  assert.equal(okRes.status, 200);
+  assert.equal(seenChoose[0]?.options.length, 249);
+
+  const tooManyRes = await chooseRoute.POST(
+    new Request('http://localhost/api/extension/autofill/choose', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        candidateId: 'aaaaaaaa-aaaa-4000-8000-aaaaaaaaaaaa',
+        question: { label: 'Country*' },
+        options: Array.from({ length: 501 }, (_, i) => `Opt ${i}`),
+      }),
+    }),
+  );
+  assert.equal(tooManyRes.status, 400);
+});
+
+test('universal AI scale: preserves deterministic fills when AI batch times out and skips empty-fact chooser LLM calls', async () => {
+  const { chooseComboboxOption } = await import('../../src/lib/ai/chooser.ts');
+  let chooserLlmCalls = 0;
+  const noLocationFacts = buildVerifiedFacts({ full_name: 'Ada Lovelace' });
+  const chooserClient = {
+    async generateChatCompletion() {
+      chooserLlmCalls += 1;
+      return { text: '{"choice":""}', rawJson: { choice: '' } };
+    },
+  };
+  const chooseOut = await chooseComboboxOption(
+    { label: 'Country*', combo: true, required: true },
+    Array.from({ length: 249 }, (_, i) => `Country ${i + 1}`),
+    noLocationFacts,
+    chooserClient,
+  );
+  assert.equal(chooseOut.choice, null);
+  assert.equal(chooserLlmCalls, 0);
+
+  const mixedFields = [
+    { id: 'f_spon', label: 'Will you now or in the future require sponsorship?', type: 'radio', options: ['Yes', 'No'] },
+    { id: 'f_custom', label: 'What is your favorite programming paradigm?', type: 'text' },
+  ];
+  const facts = buildVerifiedFacts({
+    full_name: 'Ada Lovelace',
+    need_sponsorship_now: false,
+    need_sponsorship_future: false,
+  });
+  const timeoutClient = {
+    async generateChatCompletion() {
+      throw new ProviderError('Request timed out', 504, 'TIMEOUT', undefined, 'TIMEOUT');
+    },
+  };
+  const res = await planFormBatch(mixedFields, facts, timeoutClient, { wholeForm: true });
+  assert.equal(res.executableFills.some((f) => f.fieldId === 'f_spon' && f.value === 'No'), true);
+  assert.equal(res.unresolved.some((u) => u.fieldId === 'f_custom' && u.reasonCode === 'BATCH_ERROR'), true);
 });

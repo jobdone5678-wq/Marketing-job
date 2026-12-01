@@ -1369,8 +1369,8 @@ function hasVerifiedSupportForDeferredCombo(
   return buildDeterministicCandidates(field, descriptor, facts).length > 0;
 }
 
-const MAX_FIELDS_PER_WHOLE_CALL = 32;
-const MAX_BATCH_PAYLOAD_CHARS = 16_000;
+const MAX_FIELDS_PER_WHOLE_CALL = 14;
+const MAX_BATCH_PAYLOAD_CHARS = 10_000;
 
 function estimateFieldWeight(f: Field): number {
   const optsWeight = f.options?.length ? f.options.slice(0, 80).join(',').length : 0;
@@ -1814,11 +1814,12 @@ export async function planFormBatch(
       };
       completion = context?.runWithRetry ? await context.runWithRetry(runBatch) : await runBatch();
     } catch (err) {
-      if (
-        succeededAiBatches > 0 &&
-        !(err instanceof ProviderError && (err.status === 401 || err.code === 'AUTH_FAILED')) &&
-        onFailureMarkRemaining
-      ) {
+      const hasResolvedWork =
+        succeededAiBatches > 0 || allFills.length > 0 || deferredSet.size > 0;
+      const isHardAuthOrBilling =
+        err instanceof ProviderError &&
+        (err.status === 401 || err.status === 403 || err.status === 402 || err.code === 'AUTH_FAILED');
+      if (hasResolvedWork && !isHardAuthOrBilling && onFailureMarkRemaining) {
         onFailureMarkRemaining(err);
         return false;
       }

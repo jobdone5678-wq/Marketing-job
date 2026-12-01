@@ -44,7 +44,7 @@ export async function POST(request: Request) {
       typeof body.question.label !== 'string' ||
       body.question.label.length > 500 ||
       !Array.isArray(body.options) ||
-      body.options.length > 200
+      body.options.length > 500
     ) {
       return cors(
         request,

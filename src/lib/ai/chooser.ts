@@ -157,6 +157,12 @@ export async function chooseComboboxOption(
   // non-demographic field must never serialise demographics.* (or any other
   // unrelated category) into the provider payload.
   const profile = factsToProfileObject(facts, [{ ...question, options }]);
+  if (options.length > 50 && Object.keys(profile).length === 0 && !upstreamLocation.resolvedCountryCode) {
+    return {
+      choice: null,
+      reason: 'Profile lacks verified facts for this question',
+    };
+  }
 
   const userPayload = {
     question: question.label,
