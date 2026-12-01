@@ -69,7 +69,9 @@
 
 <style>
   :global(.card) {
-    padding: 10px 12px;
+    padding: 12px;
+    border-radius: 16px;
+    box-shadow: none;
   }
 
   .head {
@@ -132,11 +134,13 @@
   .fit {
     background: var(--brand-muted);
     color: var(--brand-strong);
+    border: 1px solid color-mix(in srgb, var(--brand) 25%, transparent);
   }
 
   .concern {
     background: var(--warning-muted);
     color: var(--warning-strong);
+    border: 1px solid color-mix(in srgb, var(--warning-strong) 22%, transparent);
   }
 
   :global(.skeleton) {

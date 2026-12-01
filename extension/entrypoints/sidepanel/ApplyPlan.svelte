@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Check, Loader, Minus } from '@lucide/svelte';
+  import { Check, ChevronDown, Loader, TriangleAlert } from '@lucide/svelte';
   import { Card } from 'nextkinhr-design-system';
   import type { ApplyPlan, PlanItem } from '../../lib/applyPlan';
   import type { AutofillDiagnostics } from '../../lib/formFill';
@@ -12,6 +12,12 @@
    * It reaches the page through nobody — `onReveal` is the one thing it asks for,
    * and App.svelte decides what that means. The plan itself is computed in
    * `lib/applyPlan.ts`, so this file has no arithmetic to get wrong.
+   *
+   * Visually it is the panel's centrepiece while a walk runs: the percentage is
+   * the largest figure on screen, the bar spans the card, and each question is a
+   * row whose mark changes under the cursor. Once every required question is
+   * answered the card folds itself away — the work is done, and what comes after
+   * it in the column is what matters next.
    */
   let {
     plan,
@@ -58,13 +64,35 @@
 
   let required = $derived(plan.items.filter((i) => i.required));
   let optional = $derived(plan.items.filter((i) => !i.required));
+  let percent = $derived(plan.required?.percent ?? 0);
+  let reviewCount = $derived(plan.items.filter(reviewState).length);
+  // Complete means nothing is left to do here. A field the last fill could not
+  // finish is something left to do, however the required count reads — folding
+  // the list away would hide the very rows the note below asks the user to tap.
+  let complete = $derived(
+    !walking && reviewCount === 0 && !!plan.required && plan.required.answered >= plan.required.total,
+  );
+
+  /** Folded once there is nothing left to do here — and reopened by the user,
+   *  or forced back open the moment a walk starts or the form regains an
+   *  unanswered question, because `complete` flips and this tracks it. */
+  let collapsed = $derived(complete);
+
+  let heading = $derived(
+    walking
+      ? 'Autofilling…'
+      : plan.required
+        ? `${plan.required.answered}/${plan.required.total} required fields filled`
+        : 'Application form',
+  );
 </script>
 
 {#snippet group(heading: string, items: PlanItem[], count?: string)}
   {#if items.length > 0}
-    <p class="group">
-      {heading}{#if count}<span class="count" aria-label="{count} optional questions answered">{count}</span>{/if}
-    </p>
+    <div class="group">
+      <p class="nk-section">{heading}</p>
+      {#if count}<span class="count nk-num" aria-label="{count} optional questions answered">{count}</span>{/if}
+    </div>
     <ul>
       {#each items as item (item.key)}
         <li>
@@ -73,6 +101,7 @@
             class="item"
             class:answered={item.answered}
             class:needs-review={reviewState(item)}
+            class:active={filling === item.label}
             aria-label="{item.label}: {itemState(item)}"
             onclick={() => onReveal(item)}
           >
@@ -80,11 +109,9 @@
               {#if filling === item.label}
                 <Loader class="size-3 spin" />
               {:else if reviewState(item)}
-                <Minus class="size-3" />
+                <TriangleAlert class="size-3" />
               {:else if item.answered}
                 <Check class="size-3" />
-              {:else}
-                <Minus class="size-3" />
               {/if}
             </span>
             <span class="label">{item.label}</span>
@@ -98,72 +125,153 @@
 
 <Card class="apply-plan">
   <div class="head">
-    <span class="title">{walking ? 'Autofilling…' : 'Application form'}</span>
+    <div class="headline">
+      <span class="title">{heading}</span>
+      {#if walking}
+        <!-- Cancel belongs beside the progress it cancels, not pinned at the far
+             end of the panel: while a walk runs, this card is what the user is
+             watching. -->
+        <button type="button" class="cancel" onclick={onCancel}>Cancel</button>
+      {:else if complete}
+        <button
+          type="button"
+          class="fold"
+          class:open={!collapsed}
+          aria-expanded={!collapsed}
+          aria-label={collapsed ? 'Show the questions' : 'Hide the questions'}
+          onclick={() => (collapsed = !collapsed)}
+        >
+          <ChevronDown class="size-4" />
+        </button>
+      {/if}
+    </div>
+
     {#if plan.required}
-      <span class="count" aria-label="{plan.required.answered} of {plan.required.total} required questions answered">{plan.required.answered}/{plan.required.total} · {plan.required.percent}%</span>
+      <!-- The bar states the same figure as the percentage beside it, so it
+           carries no label of its own; the figure is what a screen reader reads. -->
+      <div class="meter">
+        <span
+          class="pct nk-num"
+          class:done={complete}
+          aria-label="{plan.required.answered} of {plan.required.total} required questions answered"
+        >
+          {percent}%
+        </span>
+        <div class="bar" role="presentation">
+          <div class="fill" class:done={complete} style="width: {percent}%">
+            {#if walking && percent > 0}<span class="nk-sheen sheen"></span>{/if}
+          </div>
+        </div>
+      </div>
     {/if}
-    {#if walking}
-      <!-- Cancel belongs beside the progress it cancels, not pinned at the far
-           end of the panel: while a walk runs, this card is what the user is
-           watching. -->
-      <button type="button" class="cancel" onclick={onCancel}>Cancel</button>
+
+    {#if reviewCount > 0 && !walking}
+      <p class="review-note">
+        <TriangleAlert class="size-3.5" />
+        {reviewCount} field{reviewCount === 1 ? '' : 's'} left for you — tap one to jump to it.
+      </p>
     {/if}
   </div>
 
-  {#if plan.required}
-    <!-- The bar states the same figure as the count beside it, so it carries no
-         label of its own; the count is what a screen reader reads out. -->
-    <div class="bar" role="presentation">
-      <div class="fill" style="width: {plan.required.percent}%"></div>
+  {#if !collapsed}
+    <div class="body">
+      {@render group('Required', required)}
+      {@render group('Optional', optional, plan.optional ? `${plan.optional.answered}/${plan.optional.total}` : undefined)}
     </div>
   {/if}
-
-  {@render group('Required', required)}
-  {@render group('Optional', optional, plan.optional ? `${plan.optional.answered}/${plan.optional.total}` : undefined)}
 </Card>
 
 <style>
   /* Same inset as MatchCard, for the same reason: the panel's own padding is the
    * card's outer margin, so a margin here would double it. */
   :global(.apply-plan) {
-    padding: 14px;
+    padding: 16px;
+    border-radius: 16px;
+    box-shadow: none;
   }
 
   .head {
     display: flex;
-    align-items: baseline;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .headline {
+    display: flex;
+    align-items: center;
     justify-content: space-between;
     gap: 8px;
   }
 
   .title {
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 650;
+    letter-spacing: -0.005em;
   }
 
   .cancel {
+    flex: none;
     border: 0;
     background: none;
     padding: 0;
     font: inherit;
     font-size: 12px;
+    font-weight: 500;
     color: var(--muted-foreground);
     text-decoration: underline;
+    text-underline-offset: 2px;
     cursor: pointer;
   }
 
   .cancel:hover {
-    color: var(--foreground);
+    color: var(--destructive);
   }
 
-  .count {
-    font-size: 12px;
+  .fold {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border: 0;
+    border-radius: 8px;
+    background: none;
     color: var(--muted-foreground);
-    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    transition: transform 180ms, background-color 150ms;
+  }
+
+  .fold:hover {
+    background: var(--accent);
+  }
+
+  .fold.open {
+    transform: rotate(180deg);
+  }
+
+  /* The percentage reads first and the bar confirms it, so they share a row with
+   * the figure given the weight — the same order the eye takes anyway. */
+  .meter {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .pct {
+    flex: none;
+    min-width: 46px;
+    font-size: 22px;
+    font-weight: 700;
+    line-height: 1;
+    color: var(--brand-strong);
+  }
+
+  .pct.done {
+    color: var(--success-strong);
   }
 
   .bar {
-    margin-top: 8px;
+    flex: 1;
     height: 6px;
     border-radius: 999px;
     background: var(--muted);
@@ -171,19 +279,47 @@
   }
 
   .fill {
+    position: relative;
     height: 100%;
+    border-radius: 999px;
     background: var(--brand);
-    transition: width 200ms ease-out;
+    overflow: hidden;
+    transition: width 250ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .fill.done {
+    background: var(--success);
+  }
+
+  .sheen {
+    position: absolute;
+    inset: 0;
+  }
+
+  .review-note {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    font-size: 12px;
+    color: var(--warning-strong);
+  }
+
+  .body {
+    margin-top: 4px;
   }
 
   .group {
     display: flex;
+    align-items: center;
     justify-content: space-between;
     gap: 8px;
-    margin: 12px 0 4px;
+    margin: 14px 0 6px;
+  }
+
+  .count {
     font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+    font-weight: 600;
     color: var(--muted-foreground);
   }
 
@@ -193,7 +329,7 @@
     padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 1px;
   }
 
   /* Every item is actionable, answered or not: going back to a question you have
@@ -202,14 +338,15 @@
     width: 100%;
     display: flex;
     align-items: flex-start;
-    gap: 8px;
-    padding: 4px 6px;
+    gap: 9px;
+    padding: 6px 8px;
     border: 0;
-    border-radius: 6px;
+    border-radius: 9px;
     background: none;
     text-align: left;
     font: inherit;
     font-size: 13px;
+    line-height: 1.35;
     color: var(--muted-foreground);
     cursor: pointer;
   }
@@ -223,37 +360,60 @@
   }
 
   .item.needs-review {
-    color: var(--warning, var(--foreground));
+    color: var(--warning-strong);
+  }
+
+  /* The row being filled right now, so the cursor is findable in a long list
+   * without hunting for the one spinner. */
+  .item.active {
+    background: var(--brand-muted);
+    color: var(--brand-strong);
+    font-weight: 500;
   }
 
   .review-tag {
     margin-left: auto;
     flex: none;
-    padding: 0 5px;
-    border: 1px solid var(--border);
+    padding: 1px 6px;
+    border: 1px solid color-mix(in srgb, var(--warning-strong) 35%, transparent);
     border-radius: 999px;
     font-size: 10px;
+    font-weight: 600;
     text-transform: uppercase;
-    letter-spacing: 0.03em;
+    letter-spacing: 0.04em;
   }
 
+  /* The state mark: an empty ring until the question is answered, then a filled
+   * brand disc. Nothing is drawn inside the empty one — the dash that used to
+   * sit there read as "skipped" where it only ever meant "not yet". */
   .mark {
     flex: none;
     margin-top: 1px;
-    display: flex;
-    width: 16px;
-    height: 16px;
-    align-items: center;
-    justify-content: center;
+    display: grid;
+    place-items: center;
+    width: 17px;
+    height: 17px;
     border-radius: 999px;
-    border: 1px solid var(--border);
+    border: 1.5px solid var(--border);
     color: var(--muted-foreground);
+    transition: background-color 150ms, border-color 150ms, color 150ms;
   }
 
   .item.answered .mark {
     background: var(--brand);
     border-color: var(--brand);
     color: var(--brand-foreground);
+  }
+
+  .item.needs-review .mark {
+    background: transparent;
+    border-color: color-mix(in srgb, var(--warning-strong) 45%, transparent);
+    color: var(--warning-strong);
+  }
+
+  .item.active .mark {
+    border-color: var(--brand);
+    color: var(--brand-strong);
   }
 
   .label {
