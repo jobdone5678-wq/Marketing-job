@@ -211,10 +211,17 @@ async function loadVerifiedFacts(
   options?: OrchestratorOptions,
 ) {
   const skillsAsked = new Set(fields.map((field) => experienceSkillQuestion(field.label)).filter(Boolean));
+  const needsExperienceBank =
+    skillsAsked.size > 0 ||
+    fields.some((field) =>
+      /\b(?:experience|work history|employment|career|background|summary|project|skill|tech|qualification)\b/i.test(
+        field.label,
+      ),
+    );
   const [typedScreening, entries, experience, demographics, profileFallback] = await Promise.all([
     getScreeningAnswers(actorId, db),
     listScreeningAnswerBank(actorId, { db, sendableOnly: true }),
-    skillsAsked.size ? listExperienceBank(actorId, { db, tailorableOnly: true }) : undefined,
+    needsExperienceBank ? listExperienceBank(actorId, { db, tailorableOnly: true }) : undefined,
     loadDemographicPreferencesSafe(actorId, db),
     loadProfileFallback(actorId, db),
   ]);
@@ -465,7 +472,9 @@ export async function executePlan(
       : Date.now() + DEFAULT_GLOBAL_DEADLINE_MS;
 
   try {
-    const fields = (req.fields || []).filter((field) => field && !isBlockedAutofillField(field));
+    const ids = (req.fields ?? []).flatMap((field) => field?.id ? [field.id] : []);
+    if (new Set(ids).size !== ids.length) throw new OrchestratorError('Duplicate field IDs', 400, 'BAD_REQUEST');
+    const fields = (req.fields || []).filter((field) => field && !field.localDisposition && !isBlockedAutofillField(field));
     const facts = await loadVerifiedFacts(actorId, candidate, fields, db, options);
     const planResult = await planFormBatch(
       fields,
@@ -473,6 +482,7 @@ export async function executePlan(
       () => resolveProviderClient(actorId, options),
       {
         ...req.context,
+        ...(req.context?.batchSize === undefined ? { wholeForm: true } : {}),
         signal: options?.signal ?? req.context?.signal,
         deadlineAt,
         runWithRetry: (fn) =>
@@ -484,9 +494,50 @@ export async function executePlan(
           ),
       },
     );
+    const unresolvedByFieldId = new Map(
+      planResult.unresolved.flatMap((item) => (item.fieldId ? [[item.fieldId, item] as const] : [])),
+    );
+    const mapUnresolvedDecisionStatus = (reasonCode?: string) => {
+      if (
+        reasonCode === 'MISSING_FACT' ||
+        reasonCode === 'MISSING_FACTS' ||
+        reasonCode === 'SKILL_DURATION_UNKNOWN' ||
+        reasonCode === 'DEMOGRAPHIC_DISABLED_OR_UNSET' ||
+        reasonCode === 'DEMOGRAPHIC_ETHNICITY_UNCONFIRMED'
+      ) {
+        return 'missing_information' as const;
+      }
+      if (reasonCode === 'UNSUPPORTED_OPTION' || reasonCode === 'FORMAT_MISMATCH') {
+        return 'unsupported' as const;
+      }
+      return 'requires_review' as const;
+    };
     return {
       ok: true,
       plan: planResult,
+      decisions: (req.fields ?? []).map((field) => {
+        const address = { fieldId: field.id, snapshotId: field.snapshotId, label: field.label };
+        if (field.localDisposition) return { ...address, status: field.localDisposition };
+        if (isBlockedAutofillField(field)) {
+          return { ...address, status: 'blocked', reason: 'Requires manual entry' };
+        }
+        if (field.userEdited || (field.currentValue ?? field.value)?.trim()) {
+          return { ...address, status: 'preserved' };
+        }
+        if (field.id && planResult.executableFills.some((fill) => fill.fieldId === field.id)) {
+          return { ...address, status: 'planned' };
+        }
+        if (field.id && planResult.deferredFieldIds?.includes(field.id)) {
+          return { ...address, status: 'deferred' };
+        }
+        const diag = field.id ? unresolvedByFieldId.get(field.id) : undefined;
+        return {
+          ...address,
+          status: mapUnresolvedDecisionStatus(diag?.reasonCode),
+          reason: diag?.reason || 'Review this question before filling',
+          ...(diag?.reasonCode ? { reasonCode: diag.reasonCode } : {}),
+        };
+      }),
       fills: planResult.fills,
       executableFills: planResult.executableFills,
       unmapped: planResult.unmapped,
@@ -494,6 +545,7 @@ export async function executePlan(
       deferred: planResult.deferred,
       deferredFieldIds: planResult.deferredFieldIds,
       deferredPlans: planResult.deferredPlans,
+      ...(planResult.llmRequests !== undefined ? { llmRequests: planResult.llmRequests } : {}),
       telemetry: planResult.telemetry,
     };
   } catch (err: any) {

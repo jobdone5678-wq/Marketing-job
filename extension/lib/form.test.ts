@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { attachSavedResume, extractForm, extractUploads, fillByLabel, markUserEdited } from './form';
 import { revealField } from './revealField';
 import { planLabelFills, fillsForFrame, looksLikeApplication, scopeToApplication } from './fillPlan';
@@ -6,6 +8,22 @@ import { labeledInput, must, reset, formWith } from './test-utils';
 
 describe('extractForm', () => {
   beforeEach(reset);
+
+  it.each(['ashby', 'greenhouse', 'lever', 'workday', 'icims', 'smartrecruiters', 'taleo'])(
+    'fills only the application email in the %s fixture', (portal) => {
+      const html = readFileSync(resolve('../tests/fixtures', `${portal}-universal.html`), 'utf8');
+      document.body.innerHTML = new DOMParser().parseFromString(html, 'text/html').body.innerHTML;
+      document.body.insertAdjacentHTML('afterbegin', '<form><label>Email address<input id="newsletter" type="email"></label></form>');
+      const fields = extractForm(document).map((f) => Object.assign(f, { frame: 0 }));
+      const uploads = extractUploads(document).map((u) => Object.assign(u, { frame: 0 }));
+      const email = scopeToApplication(fields, uploads).filter((f) => f.type === 'email');
+      expect(email).toHaveLength(1);
+      const fills = planLabelFills(email, { email: 'candidate@example.test' });
+      expect(fillByLabel(document, fills)[0]?.status).toBe('filled');
+      expect(document.querySelector<HTMLInputElement>('#newsletter')?.value).toBe('');
+      expect(extractForm(document).find((f) => f.fieldId === email[0]?.fieldId)?.value).toBe('candidate@example.test');
+    },
+  );
 
   it.each(['aria-label="Employment application"', 'id="job-application-form"', 'aria-labelledby="heading"', ''])(
     'isolates an upload-free application step from a signup (%s)', (attributes) => {
@@ -38,14 +56,15 @@ describe('extractForm', () => {
     ]);
   });
 
-  it('skips hidden, submit and disabled controls', () => {
+  it('excludes hidden and submit controls and accounts for disabled fields', () => {
     labeledInput('a', 'Keep', { type: 'text' });
     labeledInput('b', 'Hidden', { type: 'hidden' });
     labeledInput('c', 'Submit', { type: 'submit' });
     labeledInput('d', 'Disabled', { type: 'text', disabled: '' });
 
     const fields = extractForm(document);
-    expect(fields.map((f) => f.label)).toEqual(['Keep']);
+    expect(fields.map((f) => f.label)).toEqual(['Keep', 'Disabled']);
+    expect(fields[1]?.unavailable).toBe('disabled');
   });
 
   it('skips controls the user cannot see', () => {
@@ -149,6 +168,14 @@ describe('looksLikeApplication', () => {
 });
 
 describe('scopeToApplication', () => {
+  it('includes the marked screening form and excludes an unrelated newsletter', () => {
+    const fields = [
+      { frame: 0, form: 0, label: 'Email' },
+      { frame: 1, form: 0, label: 'Phone', applicationForm: true as const },
+      { frame: 1, form: 1, label: 'Newsletter email' },
+    ];
+    expect(scopeToApplication(fields, [{ frame: 0, form: 0, resume: true }])).toEqual(fields.slice(0, 2));
+  });
   const fields = [
     { frame: 0, form: 1, label: 'First Name' },
     { frame: 0, form: 1, label: 'Email' },
@@ -178,6 +205,10 @@ describe('scopeToApplication', () => {
 });
 
 describe('planLabelFills', () => {
+  it('preserves identical local ids belonging to different frames', () => {
+    const fields = [0, 1].map((frame) => ({ frame, fieldId: 'f0:email', label: 'Email' }));
+    expect(planLabelFills(fields, { email: 'a@example.com' }).map((f) => f.frame)).toEqual([0, 1]);
+  });
   const values = { firstName: 'Ilya', email: 'ilya@example.com', github: '' };
 
   it('addresses each recognised question by its own label', () => {
@@ -950,6 +981,16 @@ describe('control naming', () => {
     expect(second.value).toBe('');
   });
 
+  it('refuses a same-label replacement when the addressed control disappears', () => {
+    reset();
+    const original = labeledInput('original', 'Years', { type: 'text' });
+    const [field] = extractForm(document);
+    original.remove();
+    const sibling = labeledInput('other', 'Years', { type: 'text' });
+    expect(fillByLabel(document, [{ fieldId: field?.fieldId, label: 'Years', value: '3' }])[0]?.status).toBe('not_found');
+    expect(sibling.value).toBe('');
+  });
+
   it('reports DOM verification failure when a controlled input reverts its written value', () => {
     reset();
     const input = labeledInput('reverted', 'City', { type: 'text' });
@@ -1066,5 +1107,67 @@ describe('control naming', () => {
     ]);
     expect(outcome?.status).toBe('filled');
     expect(toggle.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('tracks repeated Work History cards via sectionIndex and distinguishes duplicate card labels by fieldId', () => {
+    reset();
+    const form = document.createElement('form');
+    const sec1 = document.createElement('section');
+    sec1.setAttribute('aria-label', 'Work Experience');
+    sec1.innerHTML = `
+      <fieldset data-automation-id="workExperience-1">
+        <legend>Work Experience 1</legend>
+        <label for="c1">Company</label><input id="c1" name="company_0" type="text" />
+        <label for="s1">Start Date</label><input id="s1" name="start_0" type="month" />
+      </fieldset>
+      <fieldset data-automation-id="workExperience-2">
+        <legend>Work Experience 2</legend>
+        <label for="c2">Company</label><input id="c2" name="company_1" type="text" />
+        <label for="s2">Start Date</label><input id="s2" name="start_1" type="month" />
+      </fieldset>
+    `;
+    form.append(sec1);
+    document.body.append(form);
+
+    const fields = extractForm(document);
+    const companies = fields.filter((f) => f.label === 'Company');
+    const starts = fields.filter((f) => f.label === 'Start Date');
+    expect(companies).toHaveLength(2);
+    expect(starts).toHaveLength(2);
+    expect(companies.map((c) => c.sectionIndex)).toEqual([0, 1]);
+    expect(starts[0]?.widgetType).toBe('date');
+
+    const outcomes = fillByLabel(document, [
+      { fieldId: companies[0]?.fieldId, label: 'Company', value: 'Acme Corp' },
+      { fieldId: companies[1]?.fieldId, label: 'Company', value: 'Globex Inc' },
+      { fieldId: starts[0]?.fieldId, label: 'Start Date', value: '2022-03-15' },
+    ]);
+    expect(outcomes.map((o) => o.status)).toEqual(['filled', 'filled', 'filled']);
+    expect((document.getElementById('c1') as HTMLInputElement).value).toBe('Acme Corp');
+    expect((document.getElementById('c2') as HTMLInputElement).value).toBe('Globex Inc');
+    expect((document.getElementById('s1') as HTMLInputElement).value).toBe('2022-03');
+  });
+
+  it('fills <select multiple> with choices and verifies all chosen options are selected', () => {
+    reset();
+    const form = document.createElement('form');
+    form.innerHTML = `
+      <label for="langs">Spoken Languages</label>
+      <select id="langs" name="languages" multiple>
+        <option value="en">English</option>
+        <option value="es">Spanish</option>
+        <option value="de">German</option>
+      </select>
+    `;
+    document.body.append(form);
+
+    const fields = extractForm(document);
+    expect(fields[0]?.widgetType).toBe('select');
+    const [outcome] = fillByLabel(document, [
+      { fieldId: fields[0]?.fieldId, label: 'Spoken Languages', value: 'English', choices: ['English', 'German'] },
+    ]);
+    expect(outcome?.status).toBe('filled');
+    const sel = document.getElementById('langs') as HTMLSelectElement;
+    expect(Array.from(sel.selectedOptions).map((o) => o.textContent)).toEqual(['English', 'German']);
   });
 });

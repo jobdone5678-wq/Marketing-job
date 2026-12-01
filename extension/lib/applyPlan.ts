@@ -100,7 +100,7 @@ export function showsApplicationForm(
   evidence: { filled?: boolean; easyApply?: boolean } = {},
 ): boolean {
   if (uploads.length > 0 || fields.some((field) => field.applicationForm) || evidence.filled || evidence.easyApply) return true;
-  return fields.filter((f) => f.label.trim() !== '').length >= QUESTIONNAIRE_SIZE;
+  return fields.filter((f) => f.fieldId || f.label.trim() !== '').length >= QUESTIONNAIRE_SIZE;
 }
 
 /**
@@ -119,14 +119,12 @@ export function leftAnApplication(plan: ApplyPlan | null): boolean {
 /** The plan for the questions the page reported, in the order it asks them. */
 export function buildPlan(fields: FramedField[]): ApplyPlan {
   const items: PlanItem[] = fields
-    // A question with no label cannot be addressed by label, which is how both the
-    // fill and the reveal reach one. Counting it would promise a row the panel
-    // cannot act on.
+    // Modern captures can reveal unnamed questions by ID.
     .filter((f) => f.label.trim() !== '')
     .map((f) => {
       const item: PlanItem = {
-        key: `${f.frame}:${f.index}`,
-        label: f.label,
+        key: `${f.frame}:${f.fieldId ?? f.index}`,
+        label: f.label.trim() || `Unlabeled question ${f.index + 1}`,
         required: f.required,
         // A value the page itself rejected is not an answer yet: it blocks the next step.
         answered: f.value.trim() !== '' && !f.invalid,

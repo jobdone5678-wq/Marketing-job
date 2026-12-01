@@ -875,7 +875,8 @@ async function evaluateClient(clientName, createClientFn, scenarios, options = {
   client.generateChatCompletion = async (messages, genOpts) => {
     const schema = genOpts?.schemaName === 'choose' ? ChooseContractSchema : PlanContractSchema;
     try {
-      const res = await originalGenerate(messages, genOpts);
+      const res = await originalGenerate(messages, options.simulateTier1Fallback
+        ? { ...genOpts, responseFormat: 'json_object' } : genOpts);
       const parsed = schema.safeParse(res?.rawJson);
       currentCallRecords.push({
         schemaName: genOpts?.schemaName || 'plan',
@@ -1320,7 +1321,7 @@ export async function runBenchmarkSuite(options = {}) {
         getHttpCount: vercelMock.getHttpRequestCount,
       }),
       scenarios,
-      { apiKey: 'mock-key' },
+      { apiKey: 'mock-key', simulateTier1Fallback },
     );
 
     return {

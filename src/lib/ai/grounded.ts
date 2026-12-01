@@ -689,6 +689,7 @@ export function uniqueConfirmedChoice(
       result.evidenceIds.some(
         (id) =>
           id.startsWith('screening.') ||
+          id === 'profile.preferences.preferred_locations' ||
           id.startsWith('country_specific_answers.') ||
           id.startsWith('answer_bank.') ||
           id.startsWith('experience_bank.'),

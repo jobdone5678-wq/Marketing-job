@@ -227,6 +227,7 @@
     known: (label) => form.autofilled.add(normalizeLabel(label)),
     refused: (error) => (autofillRefusal = error),
     diagnostics: (report) => (autofillDiagnostics = report),
+    lifecycleReport: (report) => form.setLifecycleReport(report),
     walk: {
       filling: (label) => (form.fillingLabel = label),
       stopped: () => walkStop,
@@ -263,7 +264,7 @@
   async function revealItem(item: PlanItem) {
     const reply = (await browser.runtime.sendMessage({
       kind: 'REVEAL_FIELD',
-      request: { label: item.label, frame: item.frame, form: item.form, focus: true },
+      request: { fieldId: item.fieldId, label: item.label, frame: item.frame, form: item.form, focus: true },
     } satisfies RuntimeMessage)) as RuntimeMessage | undefined;
     if (reply?.kind === 'REVEAL_RESULT' && !reply.found) {
       notices.push(`"${item.label}" is no longer on this page — the form may have moved on.`);

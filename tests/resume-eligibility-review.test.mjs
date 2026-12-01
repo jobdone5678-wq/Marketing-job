@@ -42,6 +42,8 @@ test('Dashboard resume uploads preserve reviewed eligibility and explicit clears
     async single() { return { data: candidate }; },
   };
   const dependencies = {
+    '@/lib/candidate/confirmed-facts': loadSource('lib/candidate/confirmed-facts'),
+    '@/lib/v1/legacy-sync': { syncLegacyResumeSaveToV1Tables: async () => {} },
     '@/lib/capture/server': {
       cors: (_request, response) => response,
       extensionProfile: async () => actor,

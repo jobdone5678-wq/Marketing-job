@@ -71,11 +71,11 @@ test('Comparative Benchmark Suite: Mock & Fallback Validation', async (t) => {
       assert.equal(m.httpRequestCount, clientReport.counts.totalAttemptedCalls);
     }
 
-    // Token telemetry: ServerVercelProviderClient reports actual tokens; legacy ProviderClient reports 0 (not invented)
+    // Both clients expose usage when the mock provider supplies it.
     const legacyTokens = report.results.legacy.metrics.tokens;
     const vercelTokens = report.results.vercelAiSdk.metrics.tokens;
-    assert.equal(legacyTokens.reportedUsageCalls, 0);
-    assert.equal(legacyTokens.totalTokens, 0);
+    assert.ok(legacyTokens.reportedUsageCalls > 0);
+    assert.equal(legacyTokens.totalTokens, legacyTokens.inputTokens + legacyTokens.outputTokens);
     assert.ok(vercelTokens.reportedUsageCalls > 0);
     assert.ok(vercelTokens.inputTokens > 0);
     assert.ok(vercelTokens.outputTokens > 0);

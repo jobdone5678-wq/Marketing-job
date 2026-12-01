@@ -68,6 +68,8 @@ export { extractCountryCodeFromLocation };
 
 export interface Field {
   id?: string;
+  /** A local decision included for accounting only. Never sent to a provider. */
+  localDisposition?: 'preserved' | 'blocked' | 'needs_review' | 'deferred';
   label: string;
   name?: string;
   helperText?: string;
@@ -85,6 +87,7 @@ export interface Field {
   frame?: number;
   form?: number;
   section?: string;
+  sectionIndex?: number;
   snapshotId?: string;
   parentFieldIds?: string[];
 }
@@ -118,6 +121,7 @@ export interface FormContext {
   jobDescription?: string;
   url?: string;
   batchSize?: number;
+  wholeForm?: boolean;
   helperText?: string;
   previouslyResolved?: Record<string, string>;
   signal?: AbortSignal;
@@ -142,6 +146,7 @@ export interface PlanResult {
   deferredFieldIds?: string[];
   deferredPlans?: DeferredPlan[];
   batchCount: number;
+  llmRequests?: number;
   telemetry?: {
     usage?: TokenUsageTelemetry;
     durationMs?: number;
@@ -1301,8 +1306,9 @@ function tryDeterministicResolution(
   }
 
   // Scalar text / email / tel / url / number / date / textarea inputs (no options)
-  if (!field.type || /^(?:text|textarea|email|tel|url|number|date)$/.test(field.type)) {
+  if (!field.type || /^(?:text|textarea|email|tel|url|number|date|checkbox)$/.test(field.type)) {
     for (const cand of buildDeterministicCandidates(field, descriptor, facts)) {
+      if (field.type === 'checkbox' && !/^(?:yes|no|true|false)$/i.test(cand)) continue;
       const g = validateGroundedAnswer(cand, facts, descriptor);
       if (g.valid && g.action === 'fill') {
         return {
@@ -1363,8 +1369,55 @@ function hasVerifiedSupportForDeferredCombo(
   return buildDeterministicCandidates(field, descriptor, facts).length > 0;
 }
 
+const MAX_FIELDS_PER_WHOLE_CALL = 32;
+const MAX_BATCH_PAYLOAD_CHARS = 16_000;
+
+function estimateFieldWeight(f: Field): number {
+  const optsWeight = f.options?.length ? f.options.slice(0, 80).join(',').length : 0;
+  return f.label.length + (f.helperText?.length ?? 0) + (f.placeholder?.length ?? 0) + optsWeight + 120;
+}
+
+function partitionAiFields(unresolved: Field[], context?: FormContext): Field[][] {
+  if (!unresolved.length) return [];
+  if (context?.batchSize !== undefined) {
+    const clamped = Math.max(4, Math.min(8, context.batchSize));
+    const batches: Field[][] = [];
+    for (let i = 0; i < unresolved.length; i += clamped) {
+      batches.push(unresolved.slice(i, i + clamped));
+    }
+    return batches;
+  }
+  if (context?.wholeForm) {
+    const batches: Field[][] = [];
+    let current: Field[] = [];
+    let currentChars = 0;
+    for (const f of unresolved) {
+      const weight = estimateFieldWeight(f);
+      if (
+        current.length > 0 &&
+        (current.length >= MAX_FIELDS_PER_WHOLE_CALL || currentChars + weight > MAX_BATCH_PAYLOAD_CHARS)
+      ) {
+        batches.push(current);
+        current = [];
+        currentChars = 0;
+      }
+      current.push(f);
+      currentChars += weight;
+    }
+    if (current.length) batches.push(current);
+    return batches;
+  }
+  const fallback = 5;
+  const batches: Field[][] = [];
+  for (let i = 0; i < unresolved.length; i += fallback) {
+    batches.push(unresolved.slice(i, i + fallback));
+  }
+  return batches;
+}
+
 /**
- * Plans form fill values in batches of 4-8 questions while preserving DOM order and neighbor context.
+ * Plans form fill values across deterministic resolution, whole-form/dynamic LLM
+ * planning, and omitted-field recovery while preserving DOM order and neighbor context.
  */
 export async function planFormBatch(
   fields: Field[],
@@ -1381,11 +1434,9 @@ export async function planFormBatch(
       deferred: [],
       deferredPlans: [],
       batchCount: 0,
+      llmRequests: 0,
     };
   }
-
-  // Batch size: 4-8 questions (default 5)
-  const batchSize = Math.max(4, Math.min(8, context?.batchSize ?? 5));
 
   const previouslyResolved: Record<string, string> = {
     ...(context?.previouslyResolved || {}),
@@ -1654,7 +1705,8 @@ export async function planFormBatch(
     return true;
   });
 
-  const batchCount = Math.ceil(unresolvedForAi.length / batchSize);
+  const aiBatches = partitionAiFields(unresolvedForAi, context);
+  const batchCount = aiBatches.length;
   const getProvider = typeof client === 'function' ? client : () => client;
   let provider: ProviderClient | undefined;
 
@@ -1669,64 +1721,44 @@ export async function planFormBatch(
   let hasUsage = false;
   let totalDurationMs: number | undefined = undefined;
   let succeededAiBatches = 0;
+  let llmRequests = 0;
+  const aiAttempted = new Set<Field>();
+  const explicitlySkipped = new Set<Field>();
 
-  for (let i = 0; i < batchCount; i++) {
-    const start = i * batchSize;
-    const end = Math.min(unresolvedForAi.length, start + batchSize);
-    const targetFields = unresolvedForAi.slice(start, end);
-
-    const markRemainingBatchError = (err: unknown, fromBatchIdx: number) => {
-      const message = err instanceof Error ? err.message : 'Batch planning failed';
-      const retryable =
-        err instanceof ProviderError &&
-        (err.statusCode === 'RATE_LIMITED' || err.statusCode === 'TIMEOUT' || err.statusCode === 'NETWORK_ERROR');
-      for (let j = fromBatchIdx; j < batchCount; j++) {
-        const s = j * batchSize;
-        const e = Math.min(unresolvedForAi.length, s + batchSize);
-        for (const f of unresolvedForAi.slice(s, e)) {
-          if (!filledFields.has(f) && !deferredFields.has(f)) {
-            recordUnresolved(f, {
-              reason: message,
-              reasonCode: 'BATCH_ERROR',
-              stage: 'provider',
-              retryable,
-            });
-          }
-        }
-      }
-    };
-
+  const executeAiBatch = async (
+    targetFields: Field[],
+    neighborList: Field[],
+    onFailureMarkRemaining?: (err: unknown) => void,
+  ): Promise<boolean> => {
     if (context?.signal?.aborted) {
       const abortErr = new ProviderError('Request was aborted', 499, 'ABORTED', undefined, 'ABORTED');
-      if (succeededAiBatches > 0) {
-        markRemainingBatchError(abortErr, i);
-        break;
+      if (succeededAiBatches > 0 && onFailureMarkRemaining) {
+        onFailureMarkRemaining(abortErr);
+        return false;
       }
       throw abortErr;
     }
 
     if (context?.deadlineAt !== undefined && Date.now() >= context.deadlineAt) {
       const timeoutErr = new ProviderError('Autofill global deadline exceeded', 504, 'TIMEOUT', undefined, 'TIMEOUT');
-      if (succeededAiBatches > 0) {
-        markRemainingBatchError(timeoutErr, i);
-        break;
+      if (succeededAiBatches > 0 && onFailureMarkRemaining) {
+        onFailureMarkRemaining(timeoutErr);
+        return false;
       }
       throw timeoutErr;
     }
 
-    // Neighbor fields: surrounding fields in the form outside this batch
-    const neighborFields = unresolvedForAi
-      .filter((_, idx) => idx < start || idx >= end)
-      .map((f) => ({
-        ...(f.id !== undefined ? { fieldId: f.id } : {}),
-        label: f.label,
-        type: f.type || 'text',
-        ...(f.widgetType ? { widgetType: f.widgetType } : {}),
-        ...(f.helperText ? { helperText: f.helperText } : {}),
-        ...(f.section ? { section: f.section } : {}),
-        required: !!f.required,
-        combo: !!f.combo,
-      }));
+    const neighborFields = neighborList.map((f) => ({
+      ...(f.id !== undefined ? { fieldId: f.id } : {}),
+      label: f.label,
+      type: f.type || 'text',
+      ...(f.widgetType ? { widgetType: f.widgetType } : {}),
+      ...(f.helperText ? { helperText: f.helperText } : {}),
+      ...(f.section ? { section: f.section } : {}),
+      ...(f.sectionIndex !== undefined ? { sectionIndex: f.sectionIndex } : {}),
+      required: !!f.required,
+      combo: !!f.combo,
+    }));
 
     const serializedTargetFields = targetFields.map((f) => ({
       ...(f.id !== undefined ? { fieldId: f.id } : {}),
@@ -1736,10 +1768,11 @@ export async function planFormBatch(
       ...(f.helperText ? { helperText: f.helperText } : {}),
       ...(f.placeholder ? { placeholder: f.placeholder } : {}),
       ...(f.section ? { section: f.section } : {}),
+      ...(f.sectionIndex !== undefined ? { sectionIndex: f.sectionIndex } : {}),
       required: !!f.required,
       combo: !!f.combo,
       ...(f.multiple ? { multiple: true } : {}),
-      options: f.options,
+      options: f.options && f.options.length > 250 ? f.options.slice(0, 250) : f.options,
     }));
 
     const hasProseTextarea = targetFields.some(
@@ -1771,6 +1804,7 @@ export async function planFormBatch(
         context?.deadlineAt !== undefined ? Math.max(1, context.deadlineAt - Date.now()) : undefined;
       const runBatch = async () => {
         provider ??= await getProvider();
+        llmRequests += 1;
         return provider.generateChatCompletion(messages, {
           responseFormat: 'json_prompt',
           schemaName: 'plan',
@@ -1782,14 +1816,16 @@ export async function planFormBatch(
     } catch (err) {
       if (
         succeededAiBatches > 0 &&
-        !(err instanceof ProviderError && (err.status === 401 || err.code === 'AUTH_FAILED'))
+        !(err instanceof ProviderError && (err.status === 401 || err.code === 'AUTH_FAILED')) &&
+        onFailureMarkRemaining
       ) {
-        markRemainingBatchError(err, i);
-        break;
+        onFailureMarkRemaining(err);
+        return false;
       }
       throw err;
     }
 
+    for (const tf of targetFields) aiAttempted.add(tf);
     succeededAiBatches += 1;
 
     if (completion.usage) {
@@ -1824,7 +1860,6 @@ export async function planFormBatch(
       return undefined;
     };
 
-    // Process fills in DOM order
     const orderedFills = fillsRaw
       .map((rawFill: any, orderIdx: number) => ({
         rawFill,
@@ -1844,6 +1879,7 @@ export async function planFormBatch(
       handledFields.add(targetField);
 
       if (rawFill.action === 'skip') {
+        explicitlySkipped.add(targetField);
         recordUnresolved(targetField, {
           reason: 'Planner skipped field due to insufficient profile support',
           reasonCode: 'UNMAPPED',
@@ -1996,6 +2032,66 @@ export async function planFormBatch(
         }
       }
     }
+    return true;
+  };
+
+  for (let i = 0; i < batchCount; i++) {
+    const targetFields = aiBatches[i] ?? [];
+    const targetSet = new Set(targetFields);
+    const neighborList = unresolvedForAi.filter((f) => !targetSet.has(f));
+    const markRemainingBatchError = (err: unknown) => {
+      const message = err instanceof Error ? err.message : 'Batch planning failed';
+      const retryable =
+        err instanceof ProviderError &&
+        (err.statusCode === 'RATE_LIMITED' || err.statusCode === 'TIMEOUT' || err.statusCode === 'NETWORK_ERROR');
+      for (let j = i; j < batchCount; j++) {
+        for (const f of aiBatches[j] ?? []) {
+          if (!filledFields.has(f) && !deferredFields.has(f)) {
+            recordUnresolved(f, {
+              reason: message,
+              reasonCode: 'BATCH_ERROR',
+              stage: 'provider',
+              retryable,
+            });
+          }
+        }
+      }
+    };
+    const cont = await executeAiBatch(targetFields, neighborList, markRemainingBatchError);
+    if (!cont) break;
+  }
+
+  // Targeted recovery pass when wholeForm planning ran and an answerable field was omitted by the model.
+  if (
+    context?.wholeForm &&
+    !context?.signal?.aborted &&
+    (context?.deadlineAt === undefined || Date.now() < context.deadlineAt)
+  ) {
+    const recoverableOmitted = unresolvedForAi.filter((f) => {
+      if (!aiAttempted.has(f)) return false;
+      if (filledFields.has(f) || deferredFields.has(f) || unresolvedDiagnostics.has(f) || explicitlySkipped.has(f)) {
+        return false;
+      }
+      // Deferred comboboxes without options are recovered deterministically below via deferredPlans.
+      if (f.combo && (!f.options?.length || f.optionsState === 'deferred')) return false;
+      const desc = inferQuestionDescriptor(f);
+      return buildDeterministicCandidates(f, desc, facts).length > 0;
+    });
+    if (recoverableOmitted.length > 0) {
+      const recoverySet = new Set(recoverableOmitted);
+      for (let r = 0; r < recoverableOmitted.length; r += 16) {
+        if (context?.signal?.aborted || (context?.deadlineAt !== undefined && Date.now() >= context.deadlineAt)) {
+          break;
+        }
+        const chunk = recoverableOmitted.slice(r, r + 16);
+        try {
+          await executeAiBatch(chunk, unresolvedForAi.filter((f) => !recoverySet.has(f)));
+        } catch {
+          // Leave best-effort recovery silent; unmapped diagnostics still report remaining items cleanly.
+          break;
+        }
+      }
+    }
   }
 
   const deferred = Array.from(deferredSet);
@@ -2056,6 +2152,7 @@ export async function planFormBatch(
     deferredFieldIds: [...deferredFields].flatMap((field) => (field.id ? [field.id] : [])),
     deferredPlans,
     batchCount,
+    llmRequests,
     ...(telemetry !== undefined ? { telemetry } : {}),
   };
 }

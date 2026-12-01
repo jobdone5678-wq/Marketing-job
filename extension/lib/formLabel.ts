@@ -3,6 +3,7 @@ import { idRoot } from './formDom';
 import { collapse, isChoicePlaceholder, isComboWidget, isLocationRejection, isOnScreen } from './comboWidget';
 import { normalizeLabel } from './fieldKeys';
 import { demographicKey, isCommunitySelfIdQuestion } from '../../src/lib/profile/demographic-preferences';
+import { adapterHelperText, adapterQuestionLabel, adapterSectionTitle } from './portalAdapters';
 import type { Fillable } from './form';
 
 export const EDITOR = '[contenteditable="true" i], [contenteditable="plaintext-only" i], [contenteditable=""]';
@@ -14,6 +15,22 @@ const autocompleteLabels = new Map(Object.entries({
 
 /** Best-effort human label for a control, in decreasing reliability. */
 export function extractLabel(el: Fillable): string {
+  if (el instanceof HTMLButtonElement && el.matches('[role="switch"]')) {
+    const switchAriaHeading = textFromIds(idRoot(el), el.getAttribute('aria-labelledby'));
+    const switchAriaLabel = collapse(el.getAttribute('aria-label'));
+    const switchFromLabels = Array.from(el.labels ?? [])
+      .map(labelText)
+      .filter(Boolean)
+      .join(' ');
+    return (
+      switchFromLabels ||
+      switchAriaHeading ||
+      switchAriaLabel ||
+      visibleTextBeside(el) ||
+      collapse(labelText(el)) ||
+      collapse(el.id)
+    );
+  }
   if (el instanceof HTMLButtonElement && !el.matches('[role="combobox"], [aria-haspopup="listbox"], [aria-autocomplete]')) {
     return collapse(labelText(el)) || collapse(el.getAttribute('aria-label')) || collapse(el.id);
   }
@@ -43,6 +60,7 @@ export function extractLabel(el: Fillable): string {
     placeholder ||
     ariaLabel ||
     (choiceType(el) ? collapse(labelText(el)) : '') ||
+    adapterQuestionLabel(el) ||
     collapse(el.getAttribute('name')) ||
     collapse(el.id)
   );
@@ -109,7 +127,8 @@ export function extractHelperText(el: Fillable, questionLabel: string): string {
     if (foundHeading) return candidates.join(' ');
     if (parent.matches('form, body, [role="dialog"]')) break;
   }
-  return '';
+  const adapted = adapterHelperText(el);
+  return adapted && normalizeLabel(adapted) !== normQuestion ? adapted : '';
 }
 
 function isExcludedHelperNode(node: Element, el: Fillable, fromAriaDescribedBy: boolean): boolean {
@@ -282,5 +301,5 @@ export function extractSection(el: Fillable, questionLabel: string): string {
     }
     if (node.matches('form, [role="dialog"]')) break;
   }
-  return '';
+  return accept(adapterSectionTitle(el)) ?? '';
 }

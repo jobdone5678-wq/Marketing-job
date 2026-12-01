@@ -41,24 +41,25 @@
   /** Field ids and normalised labels the last autofill could not complete. */
   let needsReview = $derived.by(() => {
     const report = autofillDiagnostics;
-    if (!report) return new Set<string>();
-    const ids = new Set<string>();
+    const ids = new Map<string, string>();
+    if (!report) return ids;
     for (const entry of [...report.requiresReview, ...report.unresolved]) {
-      if (entry.fieldId) ids.add(`id:${entry.fieldId}`);
-      if (entry.label) ids.add(`label:${normalizeLabel(entry.label)}`);
+      const key = entry.fieldId ? `id:${entry.fieldId}` : `label:${normalizeLabel(entry.label)}`;
+      ids.set(key, entry.reason || 'Review this question on the form.');
     }
     return ids;
   });
 
-  function reviewState(item: PlanItem): boolean {
-    return needsReview.has(`id:${item.fieldId}`) || needsReview.has(`label:${normalizeLabel(item.label)}`);
+  function reviewState(item: PlanItem) {
+    return !item.answered && (needsReview.get(`id:${item.frame}:${item.fieldId}`) || needsReview.get(`label:${normalizeLabel(item.label)}`));
   }
 
   /** What the icon says, for a reader that cannot see it — the icon itself is
    *  aria-hidden, so without this the state never reaches a screen reader. */
   function itemState(item: PlanItem): string {
     if (filling === item.label) return 'filling now';
-    if (reviewState(item)) return 'needs review — autofill could not complete this field';
+    const reason = reviewState(item);
+    if (reason) return reason;
     return item.answered ? 'answered' : 'not answered';
   }
 
@@ -115,7 +116,7 @@
               {/if}
             </span>
             <span class="label">{item.label}</span>
-            {#if reviewState(item)}<span class="review-tag">Review</span>{/if}
+            {#if reviewState(item)}<span class="review-tag" title={itemState(item)}>Review</span>{/if}
           </button>
         </li>
       {/each}

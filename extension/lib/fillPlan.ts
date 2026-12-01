@@ -18,8 +18,7 @@ export function looksLikeApplication(uploads: { form: number }[], easyApply = fa
 }
 
 /**
- * Narrows an observation to the one form the application is asking, identified
- * by the upload sitting in it. Without this a page carrying both an application
+ * Includes the upload form and any independently identified application sections. Without this a page carrying both an application
  * and a job-alert signup gets both written, since each has its own "Email".
  *
  * Both the frame and the form identify the group: an ATS iframe numbers its own
@@ -35,7 +34,7 @@ export function scopeToApplication<T extends { frame: number; form: number; appl
     const marked = fields.filter((field) => field.applicationForm);
     return marked.length ? marked : fields;
   }
-  return fields.filter((f) => f.frame === target.frame && f.form === target.form);
+  return fields.filter((f) => f.applicationForm || (f.frame === target.frame && f.form === target.form));
 }
 
 /**
@@ -69,7 +68,7 @@ export function planLabelFills(
   for (const field of fields) {
     const { fieldId, label, frame, form } = field;
     const value = confirmedFieldValue(label, values, authorizedCountries, field);
-    const dedupeKey = fieldId ?? normalizeLabel(label);
+    const dedupeKey = fieldId ? `${frame ?? 0}:${fieldId}` : normalizeLabel(label);
     if (!value || asked.has(dedupeKey)) continue;
     asked.add(dedupeKey);
     fills.push({ ...(fieldId ? { fieldId } : {}), label, value, frame, form });

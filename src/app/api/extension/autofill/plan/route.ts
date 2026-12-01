@@ -46,17 +46,18 @@ export async function POST(request: Request) {
         Response.json({ ok: false, error: 'fields array is required', code: 'BAD_REQUEST' }, { status: 400 })
       );
     }
-    // Bound the payload before it reaches the LLM: a page with thousands of
-    // controls must not turn one request into an unbounded prompt/cost.
+    // Bound the payload before it reaches the LLM: allow real country/dial-code
+    // selects (>100 options, up to 500) and paginate inventories above 200.
     if (
       body.fields.length > 200 ||
       body.fields.some(
         (field) =>
           !field ||
+          (field.localDisposition !== undefined && !['preserved', 'blocked', 'needs_review', 'deferred'].includes(field.localDisposition)) ||
           typeof field.label !== 'string' ||
           field.label.length > 500 ||
           (field.helperText?.length ?? 0) > 1000 ||
-          (field.options?.length ?? 0) > 100
+          (field.options?.length ?? 0) > 500
       )
     ) {
       return cors(

@@ -15,15 +15,18 @@ import type { FieldTag, FormField, LabelFill, FillOutcome, FillStatus, OptionsSt
 import type { AutofillProfile } from './nextkinhr';
 import { easyApplyDialog, easyApplyFieldError, isStoredResumeChoice } from './easyApply';
 import { choiceType, EDITOR, extractHelperText, extractLabel, extractPlaceholder, extractSection, precedingPrompt, textFromIds } from './formLabel';
+import { adapterSectionRepeatIndex } from './portalAdapters';
 import { demographicKey, isCommunitySelfIdQuestion } from '../../src/lib/profile/demographic-preferences';
 import { asksVisaSponsorship, binaryChoice, formatAuthorizedCountries, matchChoice, matchFieldKey, normalizeLabel, workAuthorizationCountry } from './fieldKeys';
 
 const userEditedControls = new WeakSet<Element>();
+const confirmedUnchecked = new WeakSet<Element>();
 let snapshotSeq = 0;
 
 /** Marks a DOM control as edited by the user so autofill will not overwrite it. */
 export function markUserEdited(el: Element): void {
   userEditedControls.add(el);
+  confirmedUnchecked.delete(el);
 }
 
 /** Clears the user-edited flag on a DOM control (e.g. when emptied by the user). */
@@ -98,12 +101,12 @@ function hasFillableInnerControl(trigger: Element): boolean {
  * the whole application, so only its controls count: LinkedIn's search box and
  * message composer sit on the same page.
  */
-export function collectFillable(doc: Document): Fillable[] {
+export function collectFillable(doc: Document, includeUnavailable = false): Fillable[] {
   const easyApply = easyApplyDialog(doc);
   const all = queryFormDom<Fillable>(easyApply ?? doc, `input, select, textarea, button, ${EDITOR}, ${COMBO_TRIGGER}, ${CHOICES}`);
   return all.filter((el) => {
-    if (el.matches(':disabled') || el.closest('[inert], [aria-disabled="true"]')) return false;
-    if (isReadonlyNonCombo(el)) return false;
+    if (el.closest('[inert]')) return false;
+    if (!includeUnavailable && (el.matches(':disabled') || el.closest('[aria-disabled="true"]') || isReadonlyNonCombo(el))) return false;
     if (el.matches(EDITOR) && (el.parentElement?.closest(EDITOR) || el.querySelector('input, select, textarea, button, [contenteditable="false"]'))) return false;
     if (el instanceof HTMLButtonElement && /^(submit|reset)$/i.test(el.getAttribute('type') ?? '')) return false;
     if (el.matches(COMBO_TRIGGER) && hasFillableInnerControl(el)) return false;
@@ -141,12 +144,12 @@ export interface Question {
 }
 
 /** The ordered list of questions — the index space for observe + act. */
-export function collectQuestions(doc: Document): Question[] {
+export function collectQuestions(doc: Document, includeUnavailable = false): Question[] {
   const questions: Question[] = [];
   const groups: Question[] = [];
   const byContainer = new Map<Element, Map<string, Question>>();
 
-  for (const el of collectFillable(doc)) {
+  for (const el of collectFillable(doc, includeUnavailable)) {
     const group = groupOf(el);
     if (!group) {
       questions.push({ label: extractLabel(el), controls: [el] });
@@ -192,6 +195,7 @@ function inferWidgetType(controls: Question['controls']): WidgetType {
   const choice = choiceType(el);
   if (choice === 'radio') return 'radio';
   if (choice === 'checkbox') return 'checkbox';
+  if (el instanceof HTMLInputElement && (el.type === 'date' || el.type === 'month')) return 'date';
   return 'text';
 }
 
@@ -430,8 +434,19 @@ export function extractForm(doc: Document): FormField[] {
   });
   const seenFieldIds = new Map<string, number>();
   const questions = collectQuestions(doc);
+  const active = new Set(questions.flatMap((q) => q.controls));
+  // Append unavailable questions so that capture and execution index live controls identically.
+  if (queryFormDom(doc, ':disabled, [readonly], [aria-disabled="true"], [aria-readonly="true"]').length) {
+    for (const question of collectQuestions(doc, true)) {
+      if (question.controls.every((control) => !active.has(control))) questions.push(question);
+    }
+  }
   const fields = questions.map((q, i) => {
     const field = describeQuestion(q, i, forms);
+    if (q.controls.every((c) => !active.has(c))) {
+      field.unavailable = q.controls.some((c) => c.matches(':disabled') || c.closest('[aria-disabled="true"]')) ? 'disabled' : 'read_only';
+    }
+    field.controlCount = q.controls.length;
     if (applicationForms[field.form]) field.applicationForm = true;
     field.snapshotId = snapshotId;
     field.fieldId = assignUniqueFieldId(q, field, seenFieldIds);
@@ -664,7 +679,11 @@ function describeQuestion({ label, controls, helperText, widgetType }: Question,
   const placeholder = extractPlaceholder(el);
   if (placeholder) field.placeholder = placeholder;
   const section = extractSection(el, label);
-  if (section) field.section = section;
+  if (section) {
+    field.section = section;
+    const sectionIndex = adapterSectionRepeatIndex(el, section);
+    if (sectionIndex !== undefined) field.sectionIndex = sectionIndex;
+  }
   const invalid = fieldError(el);
   if (invalid) field.invalid = invalid;
 
@@ -686,7 +705,7 @@ function describeQuestion({ label, controls, helperText, widgetType }: Question,
   } else if (choiceType(el)) {
     // A lone box's value attribute is "on" whether or not it is ticked; the answer is
     // its state, read back the way `fillField` writes it.
-    field.value = choiceChecked(el) ? 'Yes' : '';
+    field.value = choiceChecked(el) ? 'Yes' : confirmedUnchecked.has(el) ? 'No' : '';
   } else if (el instanceof HTMLSelectElement) {
     if (el.multiple) field.multiple = true;
     field.options = Array.from(el.options).filter(isSelectableOption).map((o) => collapse(o.textContent));
@@ -719,11 +738,13 @@ function verifyWrittenValue(
   choices?: string[],
 ): { ok: boolean; verifiedValue: string; error?: string } {
   const observed = after.value;
+  if (after.invalid) return { ok: false, verifiedValue: observed, error: after.invalid };
   if (choices?.length) {
-    const ok = observed.trim() !== '';
-    return ok
+    const normObs = normalizeLabel(observed);
+    const missing = choices.filter((choice) => !normObs.includes(normalizeLabel(choice)));
+    return missing.length === 0 && observed.trim() !== ''
       ? { ok: true, verifiedValue: observed }
-      : { ok: false, verifiedValue: observed, error: 'Selected choices were not retained in DOM' };
+      : { ok: false, verifiedValue: observed, error: `Selected choices not retained: ${missing.join(', ') || 'empty'}` };
   }
   if (after.widgetType === 'checkbox') {
     const want = binaryChoice(expectedAnswer);
@@ -733,13 +754,35 @@ function verifyWrittenValue(
         : { ok: false, verifiedValue: observed, error: 'Checkbox did not remain checked' };
     }
     if (want === false) {
-      return observed === ''
+      return (observed === '' || observed === 'No')
         ? { ok: true, verifiedValue: observed }
         : { ok: false, verifiedValue: observed, error: 'Checkbox did not remain unchecked' };
     }
   }
   if (expectedAnswer.trim() && observed.trim() === '') {
     return { ok: false, verifiedValue: observed, error: 'Control value remained empty after write' };
+  }
+  if (after.widgetType === 'date') {
+    const expectedNorm = normalizeDateForInput(expectedAnswer, after.type);
+    if (observed.trim() !== expectedNorm && observed.trim() !== expectedAnswer.trim()) {
+      return {
+        ok: false,
+        verifiedValue: observed,
+        error: `Date value mismatch: expected "${expectedNorm}", got "${observed.trim()}"`,
+      };
+    }
+  }
+  if (after.widgetType === 'select' || after.widgetType === 'radio' || after.widgetType === 'boolean_buttons') {
+    const matched =
+      normalizeLabel(observed) === normalizeLabel(expectedAnswer) ||
+      matchChoice(expectedAnswer, observed, after.label);
+    if (!matched && expectedAnswer.trim()) {
+      return {
+        ok: false,
+        verifiedValue: observed,
+        error: `Selection mismatch: expected "${expectedAnswer.trim()}", got "${observed.trim()}"`,
+      };
+    }
   }
   if (after.widgetType === 'text' || after.widgetType === 'textarea') {
     if (observed.trim() !== expectedAnswer.trim()) {
@@ -784,28 +827,10 @@ export function fillByLabel(doc: Document, fills: LabelFill[]): FillOutcome[] {
     let question: Question | undefined;
     if (fieldId) {
       const byId = questionByFieldId.get(fieldId);
-      // IDs are recomputed from the live DOM at fill time. A conditional field
-      // appearing or disappearing can hand its id to another question, so the
-      // label is a required part of the address — never write a planned value
-      // into a question the plan did not name. If the old id disappeared
-      // altogether (e.g. dynamic id re-render), fall back to scoped label lookup.
-      if (byId && normalizeLabel(byId.label) === normalizeLabel(label)) {
-        question = byId;
-      } else if (!byId) {
-        const resolved = findQuestion(unfillable, questions, forms, label, form);
-        if ('found' in resolved) {
-          question = resolved.found;
-        } else {
-          return { ...withId, label, status: resolved.miss };
-        }
-      } else {
-        const miss = findQuestion(unfillable, questions, forms, label, form);
-        return {
-          ...withId,
-          label,
-          status: 'miss' in miss ? miss.miss : ('not_found' as const),
-        };
+      if (!byId || normalizeLabel(byId.label) !== normalizeLabel(label)) {
+        return { ...withId, label, status: 'not_found' as const };
       }
+      question = byId;
     } else {
       const resolved = findQuestion(unfillable, questions, forms, label, form);
       if ('miss' in resolved) return { label, status: resolved.miss };
@@ -822,6 +847,9 @@ export function fillByLabel(doc: Document, fills: LabelFill[]): FillOutcome[] {
     if (choices) {
       const applied = applyExactChoices(question, choices);
       if (!applied) return { ...withId, label, status: 'no_option' as const };
+      if (question.controls.some((control) => !control.isConnected)) {
+        return { ...withId, label, status: 'not_found' as const, verificationError: 'Control was replaced during fill' };
+      }
       const after = describeQuestion(question, 0, forms);
       const verified = verifyWrittenValue(after, choices.join(', '), choices);
       if (!verified.ok) {
@@ -843,6 +871,9 @@ export function fillByLabel(doc: Document, fills: LabelFill[]): FillOutcome[] {
     const answer = needsNumber(question, label) ? (numericAnswer(value) ?? value) : value;
     const applied = answerQuestion(question, answer);
     if (!applied) return { ...withId, label, status: 'no_option' as const };
+    if (question.controls.some((control) => !control.isConnected)) {
+      return { ...withId, label, status: 'not_found' as const, verificationError: 'Control was replaced during fill' };
+    }
     const after = describeQuestion(question, 0, forms);
     const verified = verifyWrittenValue(after, answer);
     if (!verified.ok) {
@@ -854,6 +885,7 @@ export function fillByLabel(doc: Document, fills: LabelFill[]): FillOutcome[] {
         verificationError: verified.error,
       };
     }
+    if (after.widgetType === 'checkbox' && binaryChoice(answer) === false) confirmedUnchecked.add(question.controls[0]);
     return {
       ...withId,
       label,
@@ -888,7 +920,9 @@ function applyExactChoices({ controls }: Question, choices: string[]): boolean {
     return exact.length ? exact : controls.filter((control) => normalizeLabel(extractLabel(control)) === normalizeLabel(choice));
   });
   if (matches.some((options) => options.length !== 1)) return false;
-  return matches.flat().every((control) => fillField(control, 'true'));
+  const selected = new Set(matches.flat());
+  if (![...selected].every((control) => fillField(control, 'true'))) return false;
+  return controls.every((control) => (isButtons ? isBooleanButtonSelected(control as HTMLButtonElement) : choiceChecked(control)) === selected.has(control));
 }
 
 /** The page's own verdict that a control's answer is wrong, as its message; '' when none. */
@@ -1088,6 +1122,64 @@ function startsWithOption(value: string, option: string): boolean {
   return tail === '' || /^\s*,/.test(tail);
 }
 
+const MONTH_NAMES = new Map(
+  ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].map((m, idx) => [
+    m,
+    String(idx + 1).padStart(2, '0'),
+  ]),
+);
+
+function normalizeDateForInput(raw: string, type: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return trimmed;
+  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+    return type === 'month' ? trimmed.slice(0, 7) : trimmed.slice(0, 10);
+  }
+  if (/^\d{4}-\d{2}$/.test(trimmed)) {
+    return type === 'date' ? `${trimmed}-01` : trimmed;
+  }
+  const slashFull = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (slashFull) {
+    const [, mm = '', dd = '', yyyy = ''] = slashFull;
+    const ym = `${yyyy}-${mm.padStart(2, '0')}`;
+    return type === 'month' ? ym : `${ym}-${dd.padStart(2, '0')}`;
+  }
+  const slashMonth = trimmed.match(/^(\d{1,2})\/(\d{4})$/);
+  if (slashMonth) {
+    const [, mm = '', yyyy = ''] = slashMonth;
+    const ym = `${yyyy}-${mm.padStart(2, '0')}`;
+    return type === 'date' ? `${ym}-01` : ym;
+  }
+  const monthDayYear = trimmed.match(/^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$/);
+  if (monthDayYear) {
+    const [, mon = '', dd = '', yyyy = ''] = monthDayYear;
+    const mm = MONTH_NAMES.get(mon.slice(0, 3).toLowerCase());
+    if (mm) {
+      const ym = `${yyyy}-${mm}`;
+      return type === 'month' ? ym : `${ym}-${dd.padStart(2, '0')}`;
+    }
+  }
+  const dayMonthYear = trimmed.match(/^(\d{1,2})\s+([A-Za-z]+),?\s+(\d{4})$/);
+  if (dayMonthYear) {
+    const [, dd = '', mon = '', yyyy = ''] = dayMonthYear;
+    const mm = MONTH_NAMES.get(mon.slice(0, 3).toLowerCase());
+    if (mm) {
+      const ym = `${yyyy}-${mm}`;
+      return type === 'month' ? ym : `${ym}-${dd.padStart(2, '0')}`;
+    }
+  }
+  const monthText = trimmed.match(/^([A-Za-z]+)\s+(\d{4})$/);
+  if (monthText) {
+    const [, mon = '', yyyy = ''] = monthText;
+    const mm = MONTH_NAMES.get(mon.slice(0, 3).toLowerCase());
+    if (mm) {
+      const ym = `${yyyy}-${mm}`;
+      return type === 'date' ? `${ym}-01` : ym;
+    }
+  }
+  return trimmed;
+}
+
 /** Writes one control, dispatching native events. Returns false if unfillable. */
 function fillField(el: Fillable, value: string, label = ''): boolean {
   const type = choiceType(el);
@@ -1108,6 +1200,22 @@ function fillField(el: Fillable, value: string, label = ''): boolean {
     return true;
   }
   if (el instanceof HTMLSelectElement) {
+    if (el.multiple) {
+      const wanted = value.split(',').map((part) => part.trim()).filter(Boolean);
+      if (!wanted.length) return false;
+      const selectable = Array.from(el.options).filter(isSelectableOption);
+      const picked: HTMLOptionElement[] = [];
+      for (const item of wanted) {
+        const hits = selectable.filter(
+          (o) => matchChoice(item, collapse(o.textContent), label) || normalizeLabel(o.value) === normalizeLabel(item),
+        );
+        if (hits.length === 1 && hits[0] && !picked.includes(hits[0])) picked.push(hits[0]);
+      }
+      if (!picked.length) return false;
+      for (const opt of selectable) opt.selected = picked.includes(opt);
+      dispatchNative(el);
+      return picked.every((opt) => opt.selected);
+    }
     const matches = Array.from(el.options).filter(
       (o) =>
         isSelectableOption(o) && (matchChoice(value, collapse(o.textContent), label) ||
@@ -1127,8 +1235,20 @@ function fillField(el: Fillable, value: string, label = ''): boolean {
     return el.isConnected;
   }
   if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return false;
-  setNativeValue(el, value);
+  const finalValue =
+    el instanceof HTMLInputElement && (el.type === 'date' || el.type === 'month')
+      ? normalizeDateForInput(value, el.type)
+      : value;
+  setNativeValue(el, finalValue);
   return true;
+}
+
+/** Retries native setter with focus/beforeinput/input/change/blur cycle for controlled inputs that revert. */
+export function retryNativeSetterWithFocus(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  el.focus?.();
+  el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: value }));
+  setNativeValue(el, value);
+  el.dispatchEvent(new Event('blur', { bubbles: true }));
 }
 
 function choiceChecked(el: Fillable): boolean {

@@ -31,7 +31,8 @@ export type WidgetType =
   | 'checkbox_group'
   | 'checkbox'
   | 'boolean_buttons'
-  | 'combobox';
+  | 'combobox'
+  | 'date';
 
 export type OptionsState = 'loaded' | 'deferred' | 'empty' | 'unknown';
 
@@ -42,6 +43,8 @@ export type OptionsState = 'loaded' | 'deferred' | 'empty' | 'unknown';
  */
 export interface FormField {
   applicationForm?: true;
+  controlCount?: number;
+  unavailable?: 'disabled' | 'read_only';
   /** Unique question identifier within the captured form snapshot. */
   fieldId?: string;
   /** Snapshot identifier produced by `extractForm` for staleness/recapture checks. */
@@ -65,6 +68,8 @@ export interface FormField {
   placeholder?: string;
   /** Nearest enclosing section heading/legend (distinct from `label`). */
   section?: string;
+  /** Zero-based index when enclosing section headings repeat (e.g. Employment History rows). */
+  sectionIndex?: number;
   /** The UI widget pattern used to render this question. */
   widgetType?: WidgetType;
   name: string;
@@ -243,6 +248,7 @@ export interface ComboboxReply {
  * `outlineMs` is the borrowed outline's lifetime; only tests set it.
  */
 export interface RevealRequest {
+  fieldId?: string;
   label: string;
   /** The frame the question was read from. Without it the reveal is offered to
    *  every frame, and two frames carrying the same label would both scroll — and

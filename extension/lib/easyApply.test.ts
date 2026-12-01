@@ -87,12 +87,13 @@ describe('LinkedIn Easy Apply', () => {
     expect(field?.invalid).toBeUndefined();
   });
 
-  it('fills the salary question with a bare number', () => {
+  it('writes a bare salary number and reports the validation error still present in the captured page', () => {
     load('step3-questions');
     const [outcome] = fillByLabel(document, [
       { label: 'Cuál es tu expectativa salarial', value: '5000 USD/month', form: -1 },
     ]);
-    expect(outcome?.status).toBe('filled');
+    expect(outcome?.status).toBe('not_fillable');
+    expect(outcome?.verificationError).toBeTruthy();
     expect((must(document.getElementById('_r_2s_'), 'input') as HTMLInputElement).value).toBe('5000');
   });
 });

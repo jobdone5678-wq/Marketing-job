@@ -1,0 +1,374 @@
+import { test, expect } from '@playwright/test';
+import { build } from 'esbuild';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+
+const REPO_ROOT = process.cwd();
+let runtimeBundle = '';
+
+test.beforeAll(async () => {
+  const result = await build({
+    stdin: {
+      contents: `
+        export * as form from './extension/lib/form';
+        export * as fillPlan from './extension/lib/fillPlan';
+        export * as combobox from './extension/lib/combobox';
+        export * as recovery from './extension/lib/recovery';
+        export * as fieldKeys from './extension/lib/fieldKeys';
+      `,
+      resolveDir: REPO_ROOT,
+      loader: 'ts',
+    },
+    bundle: true,
+    write: false,
+    format: 'iife',
+    globalName: '__AUTOFILL_RUNTIME__',
+    platform: 'browser',
+    target: 'chrome120',
+  });
+  runtimeBundle = result.outputFiles[0].text;
+});
+
+async function injectRuntime(page) {
+  await page.addScriptTag({ content: runtimeBundle });
+}
+
+const FIXTURE_CASES = [
+  { file: 'tests/fixtures/workday-universal.html', expectedLabels: ['First Name *', 'Last Name *', 'Email Address *'] },
+  { file: 'tests/fixtures/greenhouse-universal.html', expectedLabels: ['First Name', 'Email'] },
+  { file: 'tests/fixtures/ashby-universal.html', expectedLabels: ['First Name *', 'Last Name *', 'Email *'] },
+  { file: 'tests/fixtures/lever-universal.html', expectedLabels: ['Email'] },
+  { file: 'tests/fixtures/icims-universal.html', expectedLabels: ['Email address'] },
+  { file: 'tests/fixtures/smartrecruiters-universal.html', expectedLabels: ['Email address', 'Current position'] },
+  { file: 'tests/fixtures/taleo-universal.html', expectedLabels: ['Email address'] },
+  { file: 'extension/lib/fixtures/personio-de.html', expectedLabels: ['Vorname', 'Nachname'] },
+  { file: 'extension/lib/fixtures/softgarden-de.html', expectedLabels: ['Vorname *', 'E-Mail *'] },
+];
+
+test.describe('Universal ATS DOM discovery & autofill in real Chromium', () => {
+  for (const fixture of FIXTURE_CASES) {
+    test(`extracts and fills application controls on ${path.basename(fixture.file)}`, async ({ page }) => {
+      const html = readFileSync(path.resolve(REPO_ROOT, fixture.file), 'utf8');
+      await page.setContent(html, { waitUntil: 'domcontentloaded' });
+      await injectRuntime(page);
+
+      const scan = await page.evaluate(() => {
+        const rt = window.__AUTOFILL_RUNTIME__;
+        const fields = rt.form.extractForm(document);
+        const uploads = rt.form.extractUploads(document);
+        const appForm = rt.fillPlan.looksLikeApplication(uploads) || fields.length > 0;
+        const sampleTextFills = fields
+          .filter((f) => !f.combo && (f.widgetType === 'text' || f.type === 'email' || f.type === 'tel'))
+          .slice(0, 4)
+          .map((f) => ({
+            fieldId: f.fieldId,
+            label: f.label,
+            value: /mail/i.test(f.label)
+              ? 'ada@example.com'
+              : /phone|telefon|mobile/i.test(f.label)
+                ? '+1 555-0199'
+                : 'Ada',
+          }));
+        const outcomes = rt.form.fillByLabel(document, sampleTextFills);
+        const after = rt.form.extractForm(document);
+        return {
+          appForm,
+          labels: fields.map((f) => f.label),
+          outcomes,
+          filledCount: outcomes.filter((o) => o.status === 'filled').length,
+          afterValues: after.map((f) => ({ label: f.label, value: f.value })),
+        };
+      });
+
+      expect(scan.appForm).toBe(true);
+      expect(scan.labels.length).toBeGreaterThan(0);
+      for (const expected of fixture.expectedLabels) {
+        const found = scan.labels.some((l) => l.toLowerCase().includes(expected.replace(/\s*\*$/, '').toLowerCase()));
+        expect(found, `Expected label "${expected}" in [${scan.labels.join(', ')}]`).toBe(true);
+      }
+      expect(scan.filledCount).toBeGreaterThan(0);
+      for (const o of scan.outcomes) {
+        expect(o.status).toBe('filled');
+      }
+    });
+  }
+
+  test('executes full closed-loop cascade, repeated sections, custom combobox, and DOM recovery on unseen SPA portal', async ({ page }) => {
+    await page.setContent(
+      `<!doctype html>
+      <html lang="en">
+      <head><meta charset="utf-8"><title>Acme Careers - Apply</title></head>
+      <body>
+        <main>
+          <h1>Staff Systems Engineer</h1>
+          <form id="custom-spa-form">
+            <div>
+              <label for="first_name">First Name</label>
+              <input id="first_name" type="text" required />
+            </div>
+            <div>
+              <label for="controlled_city">Current City</label>
+              <input id="controlled_city" type="text" required />
+            </div>
+            <div>
+              <label for="start_date">Available Start Date</label>
+              <input id="start_date" type="date" required />
+            </div>
+            <div>
+              <label for="langs">Preferred Languages</label>
+              <select id="langs" multiple>
+                <option value="en">English</option>
+                <option value="es">Spanish</option>
+                <option value="fr">French</option>
+              </select>
+            </div>
+            <div>
+              <button id="relocate_switch" type="button" role="switch" aria-checked="false" aria-label="Willing to relocate">No</button>
+            </div>
+            <fieldset data-automation-id="workExperience-1">
+              <legend>Work History 1</legend>
+              <label for="co_1">Company</label><input id="co_1" type="text" />
+              <label for="st_1">Role Start Date</label><input id="st_1" type="month" />
+            </fieldset>
+            <fieldset data-automation-id="workExperience-2">
+              <legend>Work History 2</legend>
+              <label for="co_2">Company</label><input id="co_2" type="text" />
+              <label for="st_2">Role Start Date</label><input id="st_2" type="month" />
+            </fieldset>
+            <div>
+              <label id="country_lbl" for="country_combo">Work Country</label>
+              <input id="country_combo" role="combobox" aria-labelledby="country_lbl" aria-controls="country_list" aria-expanded="false" aria-autocomplete="list" />
+              <div id="country_list" role="listbox" hidden></div>
+            </div>
+            <div id="state_wrap" hidden>
+              <label for="state_input">State</label>
+              <input id="state_input" type="text" />
+            </div>
+            <div id="postal_wrap" hidden>
+              <label for="postal_input">Postal Code</label>
+              <input id="postal_input" type="text" />
+            </div>
+            <div id="spon_wrap" hidden>
+              <label for="spon_select">Visa Sponsorship Required</label>
+              <select id="spon_select">
+                <option value="">Select</option>
+                <option value="No">No</option>
+                <option value="Yes">Yes</option>
+              </select>
+            </div>
+            <div>
+              <label for="resume_up">Resume</label>
+              <input id="resume_up" type="file" accept=".pdf,.docx" />
+            </div>
+            <button type="submit">Submit Application</button>
+          </form>
+        </main>
+        <script>
+          const city = document.getElementById('controlled_city');
+          let cityWipes = 0;
+          city.addEventListener('input', () => {
+            if (cityWipes === 0 && city.value) {
+              cityWipes += 1;
+              city.value = '';
+            }
+          });
+
+          const sw = document.getElementById('relocate_switch');
+          sw.addEventListener('click', () => {
+            const next = sw.getAttribute('aria-checked') !== 'true';
+            sw.setAttribute('aria-checked', String(next));
+            sw.textContent = next ? 'Yes' : 'No';
+          });
+
+          const combo = document.getElementById('country_combo');
+          const listbox = document.getElementById('country_list');
+          const renderOpts = (items) => {
+            listbox.innerHTML = '';
+            for (const text of items) {
+              const opt = document.createElement('div');
+              opt.setAttribute('role', 'option');
+              opt.textContent = text;
+              opt.addEventListener('click', () => {
+                combo.value = text;
+                combo.setAttribute('aria-expanded', 'false');
+                listbox.hidden = true;
+                document.getElementById('state_wrap').hidden = false;
+                document.getElementById('state_input').value = '';
+              });
+              listbox.appendChild(opt);
+            }
+          };
+          combo.addEventListener('click', () => {
+            combo.setAttribute('aria-expanded', 'true');
+            listbox.hidden = false;
+            setTimeout(() => renderOpts(['United States', 'Canada', 'Germany']), 60);
+          });
+          combo.addEventListener('input', () => {
+            const q = combo.value.toLowerCase();
+            renderOpts(['United States', 'Canada', 'Germany'].filter((c) => c.toLowerCase().includes(q)));
+          });
+
+          document.getElementById('state_input').addEventListener('input', (e) => {
+            if (e.target.value) document.getElementById('postal_wrap').hidden = false;
+          });
+          document.getElementById('postal_input').addEventListener('input', (e) => {
+            if (e.target.value) document.getElementById('spon_wrap').hidden = false;
+          });
+        </script>
+      </body>
+      </html>`,
+      { waitUntil: 'domcontentloaded' },
+    );
+    await injectRuntime(page);
+
+    const result = await page.evaluate(async () => {
+      const rt = window.__AUTOFILL_RUNTIME__;
+      const initialFields = rt.form.extractForm(document);
+
+      const findBy = (label, sectionIndex) => {
+        const hit = initialFields.find(
+          (f) => f.label === label && (sectionIndex === undefined || f.sectionIndex === sectionIndex),
+        );
+        if (!hit) {
+          throw new Error(
+            `Missing field "${label}" (sectionIndex=${String(sectionIndex)}) in [${initialFields
+              .map((f) => `${f.label}@${String(f.sectionIndex)}`)
+              .join(', ')}]`,
+          );
+        }
+        return hit;
+      };
+
+      const firstBatch = [
+        { fieldId: findBy('First Name').fieldId, label: 'First Name', value: 'Ada' },
+        { fieldId: findBy('Current City').fieldId, label: 'Current City', value: 'Austin' },
+        { fieldId: findBy('Available Start Date').fieldId, label: 'Available Start Date', value: 'May 15, 2026' },
+        { fieldId: findBy('Preferred Languages').fieldId, label: 'Preferred Languages', value: 'English', choices: ['English', 'French'] },
+        { fieldId: findBy('Willing to relocate').fieldId, label: 'Willing to relocate', value: 'Yes' },
+        { fieldId: findBy('Company', 0).fieldId, label: 'Company', value: 'Acme Corp' },
+        { fieldId: findBy('Role Start Date', 0).fieldId, label: 'Role Start Date', value: '2021-04-01' },
+        { fieldId: findBy('Company', 1).fieldId, label: 'Company', value: 'Globex Labs' },
+        { fieldId: findBy('Role Start Date', 1).fieldId, label: 'Role Start Date', value: '2024-02-01' },
+      ];
+
+      const initialOutcomes = rt.form.fillByLabel(document, firstBatch);
+      const cityOutcome = initialOutcomes.find((o) => o.label === 'Current City');
+
+      // Recover controlled city reset via recovery.recoverDomWrite
+      const cityField = findBy('Current City');
+      const recoveryResult = await rt.recovery.recoverDomWrite({
+        fill: { fieldId: cityField.fieldId, frame: 0, form: 0, label: 'Current City', value: 'Austin' },
+        field: { ...cityField, frame: 0 },
+        outcome: cityOutcome,
+        readLiveFields: async () => rt.form.extractForm(document).map((f) => ({ ...f, frame: 0 })),
+        retryWrite: async (nextFill) => rt.form.fillByLabel(document, [nextFill])[0],
+      });
+
+      // Execute async custom combobox -> reveals State -> Postal Code -> Visa Sponsorship cascade
+      const openReply = await rt.combobox.runStep(document, { frame: 0, form: 0, index: 0, label: 'Work Country', action: 'open' });
+      const optsReply = await rt.combobox.runStep(document, { frame: 0, form: 0, index: 0, label: 'Work Country', action: 'options' });
+      const selReply = await rt.combobox.runStep(document, { frame: 0, form: 0, index: 0, label: 'Work Country', action: 'select', value: 'United States' });
+      const verReply = await rt.combobox.runStep(document, { frame: 0, form: 0, index: 0, label: 'Work Country', action: 'verify', value: 'United States' });
+
+      const mustFind = (list, label, sectionIndex) => {
+        const hit = list.find((cand) => cand.label === label && (sectionIndex === undefined || cand.sectionIndex === sectionIndex));
+        if (!hit) {
+          throw new Error(`Missing "${label}" (section=${sectionIndex}) after combo=${JSON.stringify([openReply, optsReply, selReply, verReply])} in [${list.map((c) => c.label).join(', ')}]`);
+        }
+        return hit;
+      };
+
+      // Wave 2: State revealed
+      const stateFields = rt.form.extractForm(document).map((f) => ({ ...f, frame: 0 }));
+      const stateField = mustFind(stateFields, 'State');
+      rt.form.fillByLabel(document, [{ fieldId: stateField.fieldId, label: 'State', value: 'Texas' }]);
+
+      // Wave 3: Postal revealed
+      const postalFields = rt.form.extractForm(document).map((f) => ({ ...f, frame: 0 }));
+      const postalField = mustFind(postalFields, 'Postal Code');
+      rt.form.fillByLabel(document, [{ fieldId: postalField.fieldId, label: 'Postal Code', value: '78701' }]);
+
+      // Wave 4: Visa Sponsorship revealed
+      const sponFields = rt.form.extractForm(document).map((f) => ({ ...f, frame: 0 }));
+      const sponField = mustFind(sponFields, 'Visa Sponsorship Required');
+      rt.form.fillByLabel(document, [{ fieldId: sponField.fieldId, label: 'Visa Sponsorship Required', value: 'No' }]);
+
+      // Stage 3 verification: ensure detectFrameworkResets reports zero missed resets across all filled fields
+      const finalFields = rt.form.extractForm(document).map((f) => ({ ...f, frame: 0 }));
+      const ledger = new Map();
+      const verified = [
+        ['First Name', 'Ada', undefined],
+        ['Current City', 'Austin', undefined],
+        ['Available Start Date', '2026-05-15', undefined],
+        ['Willing to relocate', 'Yes', undefined],
+        ['Company', 'Acme Corp', 0],
+        ['Company', 'Globex Labs', 1],
+        ['Work Country', 'United States', undefined],
+        ['State', 'Texas', undefined],
+        ['Postal Code', '78701', undefined],
+        ['Visa Sponsorship Required', 'No', undefined],
+      ];
+      for (const [label, value, sectionIndex] of verified) {
+        const f = mustFind(finalFields, label, sectionIndex);
+        ledger.set(`${f.frame}:${f.fieldId}`, {
+          fieldId: `${f.frame}:${f.fieldId}`,
+          frame: 0,
+          form: f.form,
+          section: f.section,
+          sectionIndex: f.sectionIndex,
+          widgetType: f.widgetType,
+          label: f.label,
+          state: 'verified_filled',
+          value,
+          attempts: 1,
+        });
+      }
+      const postResets = rt.recovery.detectFrameworkResets(ledger, finalFields);
+
+      return {
+        initialCount: initialFields.length,
+        cityInitialStatus: cityOutcome.status,
+        cityRecovered: recoveryResult.recovered,
+        comboStatuses: [openReply.status, optsReply.status, selReply.status, verReply.status],
+        comboOptions: optsReply.options,
+        postResets: postResets.map((r) => ({ label: r.record.label, expected: r.record.value, observed: r.liveField.value })),
+        domValues: {
+          firstName: document.getElementById('first_name').value,
+          city: document.getElementById('controlled_city').value,
+          startDate: document.getElementById('start_date').value,
+          langs: Array.from(document.getElementById('langs').selectedOptions).map((o) => o.textContent),
+          relocate: document.getElementById('relocate_switch').getAttribute('aria-checked'),
+          co1: document.getElementById('co_1').value,
+          st1: document.getElementById('st_1').value,
+          co2: document.getElementById('co_2').value,
+          st2: document.getElementById('st_2').value,
+          country: document.getElementById('country_combo').value,
+          state: document.getElementById('state_input').value,
+          postal: document.getElementById('postal_input').value,
+          spon: document.getElementById('spon_select').value,
+        },
+      };
+    });
+
+    expect(result.cityInitialStatus).toBe('not_fillable');
+    expect(result.cityRecovered).toBe(true);
+    expect(result.comboStatuses).toEqual(['opened', 'open', 'selected', 'verified']);
+    expect(result.comboOptions).toEqual(['United States', 'Canada', 'Germany']);
+    expect(result.postResets).toEqual([]);
+    expect(result.domValues).toEqual({
+      firstName: 'Ada',
+      city: 'Austin',
+      startDate: '2026-05-15',
+      langs: ['English', 'French'],
+      relocate: 'true',
+      co1: 'Acme Corp',
+      st1: '2021-04',
+      co2: 'Globex Labs',
+      st2: '2024-02',
+      country: 'United States',
+      state: 'Texas',
+      postal: '78701',
+      spon: 'No',
+    });
+  });
+});

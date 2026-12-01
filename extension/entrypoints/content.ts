@@ -98,7 +98,7 @@ export default defineContentScript({
           // is looking at the control before it changes.
           if (message.reveal) {
             for (const fill of message.fills) {
-              revealField(document, { label: fill.label, form: fill.form });
+              revealField(document, { fieldId: fill.fieldId, label: fill.label, form: fill.form });
             }
           }
           return Promise.resolve<RuntimeMessage>({

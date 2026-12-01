@@ -142,6 +142,7 @@ test('autofill orchestrator: server-enforced endpoints, feature flag, ownership 
         { id: 'salary', label: 'What are your annual salary expectations?', options: ['EUR 90,000 per year', 'USD 90,000 per year', 'USD 90,000 per month'] },
         { id: 'referral', label: 'How did you hear about us?', options: ['Company website', 'Referral'] },
         { id: 'experience', label: 'Do you have experience with React?', options: ['Yes', 'No'] },
+        { id: 'local', label: '', snapshotId: 's1', localDisposition: 'preserved' },
         { id: 'consent', label: 'Do you consent to the privacy policy?', options: ['Yes', 'No'] },
       ],
       answerBank: { [question]: 'Asana' },
@@ -151,6 +152,7 @@ test('autofill orchestrator: server-enforced endpoints, feature flag, ownership 
         ['age', 'No'], ['notice', '2 weeks'], ['tools', 'Jira'], ['auth', 'Yes'],
         ['salary', 'USD 90,000 per year'], ['referral', 'Company website'], ['experience', 'Yes'],
       ]);
+    assert.deepEqual(result.decisions.map(({ status }) => status), [...Array(7).fill('planned'), 'preserved', 'blocked']);
     const chosen = await executeChoose({
       candidateId: CANDIDATE_OWNED,
       question: { label: question, combo: true },

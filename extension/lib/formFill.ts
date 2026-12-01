@@ -27,6 +27,12 @@ import {
   type Field,
   type FormContext,
 } from '../../src/lib/ai/planner';
+import type {
+  AutofillRunMetrics,
+  FieldLifecycleRecord,
+  FieldLifecycleState,
+} from '../../src/lib/ai/autofill-api-types';
+import { computeRunMetrics, detectFrameworkResets, recoverDomWrite } from './recovery';
 import { extractCountryCodeFromLocation } from './countryResolver';
 import { validateGroundedAnswer } from '../../src/lib/ai/grounded';
 import { findReusableAnswer } from '../../src/lib/ai/reusable-answers';
@@ -110,6 +116,10 @@ export interface FillPanel {
   refused(err: PlanRefused): void;
   /** Structured diagnostics for fields requiring review or unresolved after planning. */
   diagnostics?(report: AutofillDiagnostics): void;
+  /** Full 14-state lifecycle ledger and independent run metrics reported at completion. */
+  lifecycleReport?(report: { fields: FieldLifecycleRecord[]; metrics: AutofillRunMetrics }): void;
+  /** Maximum inventory fields sent per `/autofill/plan` page (defaults to 150; paginates larger forms). */
+  planPageSize?: number;
   /** Set to 0 for a fast, silent run instead of the default watched walk. */
   walkDelayMs?: number;
 }
@@ -162,7 +172,7 @@ function plannerField(field: FramedField): CapturedPlannerField {
     ...(field.snapshotId ? { snapshotId: field.snapshotId } : {}),
     ...(currentValue ? { currentValue } : {}),
     ...(field.userEdited !== undefined ? { userEdited: field.userEdited } : {}),
-    ...(field.parentFieldIds?.length ? { parentFieldIds: field.parentFieldIds } : {}),
+    ...(field.parentFieldIds?.length ? { parentFieldIds: field.parentFieldIds.map((parentId) => `${field.frame}:${parentId}`) } : {}),
     ...(field.widgetType ? { widgetType: field.widgetType } : {}),
   };
 }
@@ -305,11 +315,72 @@ async function fillApplication(
   force = false
 ) {
   const stopped = () => signal.aborted || panel.walk.stopped();
+  const startedAt = Date.now();
   const done = new Set<string>();
+  const scopes = new Set<string>();
+  const inventory = new Map<string, FramedField>();
+  const lifecycle = new Map<string, FieldLifecycleRecord>();
+  const committedValues = new Map<string, string>();
+  const failedFieldIds = new Set<string>();
   const issues: string[] = [];
   const requiresReviewItems: AutofillDiagnostics['requiresReview'] = [];
   const unresolvedDiagnostics: AutofillDiagnostics['unresolved'] = [];
   const seenDiagnosticKeys = new Set<string>();
+  const httpRequests = { plan: 0, choose: 0, generateAnswer: 0, resume: 0, total: 0 };
+  let totalLlmRequests = 0;
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
+  let totalTokens = 0;
+  let recoveryAttemptedCount = 0;
+  let recoverySucceededCount = 0;
+  let accessibleControlsEstimate = 0;
+  let planningDecisionsCount = 0;
+  let recoveredInCurrentWalk = false;
+
+  const setLifecycle = (
+    field: FramedField,
+    state: FieldLifecycleState,
+    patch: Partial<Pick<FieldLifecycleRecord, 'value' | 'reason' | 'reasonCode' | 'attempts'>> = {},
+  ) => {
+    const id = plannerField(field).id;
+    const prev = lifecycle.get(id);
+    lifecycle.set(id, {
+      fieldId: id,
+      snapshotId: field.snapshotId ?? prev?.snapshotId,
+      frame: field.frame,
+      form: field.form,
+      label: field.label,
+      ...(field.section ? { section: field.section } : prev?.section ? { section: prev.section } : {}),
+      ...(field.sectionIndex !== undefined
+        ? { sectionIndex: field.sectionIndex }
+        : prev?.sectionIndex !== undefined
+          ? { sectionIndex: prev.sectionIndex }
+          : {}),
+      ...(field.widgetType ? { widgetType: field.widgetType } : prev?.widgetType ? { widgetType: prev.widgetType } : {}),
+      state,
+      attempts: patch.attempts ?? prev?.attempts ?? 0,
+      ...(patch.value !== undefined ? { value: patch.value } : prev?.value !== undefined ? { value: prev.value } : {}),
+      ...(patch.reason !== undefined ? { reason: patch.reason } : prev?.reason !== undefined ? { reason: prev.reason } : {}),
+      ...(patch.reasonCode !== undefined
+        ? { reasonCode: patch.reasonCode }
+        : prev?.reasonCode !== undefined
+          ? { reasonCode: prev.reasonCode }
+          : {}),
+    });
+  };
+  const registerDiscoveredFields = (allFields: FramedField[]) => {
+    for (const field of allFields) {
+      if (!scopes.has(`${field.frame}:${field.form}`)) continue;
+      const id = plannerField(field).id;
+      inventory.set(id, field);
+      if (!lifecycle.has(id)) {
+        const val = (field.currentValue ?? field.value).trim();
+        const initialState: FieldLifecycleState =
+          field.userEdited || val ? 'preserved_existing' : field.unavailable ? 'unsupported' : 'discovered';
+        setLifecycle(field, initialState, ...(val ? [{ value: val }] : []));
+      }
+    }
+  };
   const recordRequiresReview = (entry: AutofillDiagnostics['requiresReview'][number]) => {
     const diagKey = `review:${entry.fieldId ?? entry.label}`;
     if (seenDiagnosticKeys.has(diagKey)) return;
@@ -329,11 +400,25 @@ async function fillApplication(
     ...panel.walk,
     stopped,
     delayMs: panel.walkDelayMs,
-    unresolved(fill, status) {
+    unresolved(fill, status, verificationError) {
+      const id = fill.fieldId ? `${fill.frame ?? 0}:${fill.fieldId}` : undefined;
+      const field = id ? inventory.get(id) : undefined;
+      if (field) {
+        setLifecycle(
+          field,
+          status === 'not_fillable' && /manual review/i.test(verificationError ?? '')
+            ? 'requires_review'
+            : 'failed_after_recovery',
+          {
+            reason: verificationError || `The form did not accept this fill (${status}).`,
+            reasonCode: `DOM_${status.toUpperCase()}`,
+          },
+        );
+      }
       recordUnresolved({
-        ...(fill.fieldId ? { fieldId: fill.fieldId } : {}),
+        ...(fill.fieldId ? { fieldId: fieldKey({ ...fill, frame: fill.frame ?? 0 }) } : {}),
         label: fill.label,
-        reason: `The form did not accept this fill (${status}).`,
+        reason: verificationError || `The form did not accept this fill (${status}).`,
         reasonCode: `DOM_${status.toUpperCase()}`,
         stage: 'dom',
         retryable: false,
@@ -341,11 +426,84 @@ async function fillApplication(
     },
     answered(label, frame, form, fieldId) {
       done.add(fieldKey({ fieldId, label, frame, form }));
+      if (fieldId) {
+        const id = `${frame ?? 0}:${fieldId}`;
+        const field = inventory.get(id);
+        if (field) {
+          setLifecycle(field, 'verified_filled', {
+            value: committedValues.get(id) ?? field.currentValue ?? field.value,
+          });
+        }
+      }
       panel.known(label);
       panel.walk.answered(label, frame, form, fieldId);
     },
+    async recover(fill, outcome) {
+      const id = fill.fieldId
+        ? `${fill.frame ?? 0}:${fill.fieldId}`
+        : `${fill.frame ?? 0}:${fill.form ?? 0}:${normalizeLabel(fill.label)}`;
+      const sourceField =
+        inventory.get(id) ??
+        Array.from(inventory.values()).find((f) => normalizeLabel(f.label) === normalizeLabel(fill.label));
+      if (!sourceField) return undefined;
+      const prevAttempts = lifecycle.get(plannerField(sourceField).id)?.attempts ?? 1;
+      if (prevAttempts >= 3) return undefined;
+      setLifecycle(sourceField, 'recovering', { attempts: prevAttempts + 1 });
+      recoveryAttemptedCount += 1;
+      const recovered = await recoverDomWrite({
+        fill,
+        field: sourceField,
+        outcome,
+        waitMs: panel.walkDelayMs === 0 ? 0 : 120,
+        readLiveFields: async () => {
+          const reply = await ask({ kind: 'GET_FRAMED_FORM', target });
+          if (reply?.kind !== 'FRAMED_FORM') return [];
+          registerDiscoveredFields(reply.fields);
+          return reply.fields;
+        },
+        retryWrite: async (nextFill) => {
+          const applied = (await browser.runtime.sendMessage({
+            kind: 'FILL_BY_LABEL',
+            fills: [nextFill],
+            reveal: true,
+            target,
+          } satisfies RuntimeMessage)) as RuntimeMessage | undefined;
+          return applied?.kind === 'FILL_OUTCOMES' ? applied.outcomes[0] : undefined;
+        },
+      });
+      if (recovered.reboundField) {
+        inventory.set(plannerField(recovered.reboundField).id, recovered.reboundField);
+      }
+      if (recovered.recovered && recovered.outcome) {
+        recoverySucceededCount += 1;
+        recoveredInCurrentWalk = true;
+        const reboundId = recovered.reboundField ? plannerField(recovered.reboundField).id : id;
+        committedValues.set(reboundId, recovered.outcome.verifiedValue ?? fill.value);
+        return {
+          outcome: recovered.outcome,
+          fill: recovered.reboundField
+            ? {
+                ...fill,
+                fieldId: recovered.reboundField.fieldId,
+                frame: recovered.reboundField.frame,
+                form: recovered.reboundField.form,
+                label: recovered.reboundField.label,
+              }
+            : fill,
+        };
+      }
+      return recovered.outcome ? { outcome: recovered.outcome } : undefined;
+    },
   };
   const walk = async (fills: LabelFill[]) => {
+    for (const f of fills) {
+      if (f.fieldId) {
+        const id = `${f.frame ?? 0}:${f.fieldId}`;
+        committedValues.set(id, f.value);
+        const rec = inventory.get(id);
+        if (rec) setLifecycle(rec, 'executing', { attempts: (lifecycle.get(id)?.attempts ?? 0) + 1, value: f.value });
+      }
+    }
     await walkFills(
       fills.map((fill) => ({ ...fill, onlyEmpty: true })),
       hooks,
@@ -450,18 +608,24 @@ async function fillApplication(
       observed.fields,
       resumeUploadsAll.length ? resumeUploadsAll : observed.uploads,
     );
-    const scopes = new Set((scoped.length ? scoped : observed.uploads).map(({ frame, form }) => `${frame}:${form}`));
+    const scopeEvidence = [...scoped, ...(resumeUploadsAll.length ? resumeUploadsAll : observed.uploads.slice(0, 1))];
+    for (const { frame, form } of scopeEvidence) {
+      scopes.add(`${frame}:${form}`);
+    }
     if (scopes.size === 0) {
       panel.notice('No form fields found on this page.');
       return;
     }
     panel.offerOverride(null);
     started = true;
+    for (const field of scoped) inventory.set(plannerField(field).id, field);
+    accessibleControlsEstimate = scoped.reduce((sum, f) => sum + (f.controlCount ?? 1), 0);
+    registerDiscoveredFields(scoped);
     const knownFieldIds = new Set(scoped.map((f) => plannerField(f).id));
     const committedParentsByScope = new Map<string, string[]>();
     const dynamicParentsByFieldId = new Map<string, string[]>();
     const recordCommittedParent = (f: FramedField) => {
-      const pid = plannerField(f).id;
+      const pid = f.fieldId ?? `${f.form}:${f.index}`;
       for (const key of [scopeSectionKey(f), `${f.frame}:${f.form}`]) {
         const list = committedParentsByScope.get(key) ?? [];
         if (!list.includes(pid)) list.push(pid);
@@ -481,6 +645,7 @@ async function fillApplication(
           scopes.has(`${field.frame}:${field.form}`) &&
           counts.get(key) === 1 &&
           !done.has(key) &&
+          !field.unavailable &&
           !field.userEdited &&
           !currentVal &&
           field.label.trim() &&
@@ -494,7 +659,7 @@ async function fillApplication(
     const recordResolvedFromForm = (allFields: FramedField[]) => {
       for (const f of allFields) {
         const val = (f.currentValue ?? f.value).trim();
-        if (scopes.has(`${f.frame}:${f.form}`) && !isPrivateAutofillField(f) && !isBlockedAutofillField(f) && val) {
+        if (!f.unavailable && scopes.has(`${f.frame}:${f.form}`) && !isPrivateAutofillField(f) && !isBlockedAutofillField(f) && val) {
           previouslyResolved[f.label] = val;
         }
       }
@@ -520,7 +685,14 @@ async function fillApplication(
     const remaining = async () => {
       const reply = await ask({ kind: 'GET_FRAMED_FORM', target });
       if (reply?.kind !== 'FRAMED_FORM') return [];
+      for (const field of reply.fields) {
+        if (field.applicationForm) scopes.add(`${field.frame}:${field.form}`);
+      }
       const annotated = attachConditionalParents(reply.fields);
+      for (const field of annotated) {
+        if (scopes.has(`${field.frame}:${field.form}`)) inventory.set(plannerField(field).id, field);
+      }
+      registerDiscoveredFields(annotated);
       recordResolvedFromForm(annotated);
       return uniqueFields(annotated);
     };
@@ -540,6 +712,8 @@ async function fillApplication(
       panel.notice('Save a confirmed candidate profile with a résumé to attach it automatically.');
     } else if (upload?.documentKey && !upload.hasFile && candidateId) {
       try {
+        httpRequests.resume += 1;
+        httpRequests.total += 1;
         const resume = await getSavedResumeFile(candidateId, token, signal);
         if (stopped()) return;
         resumeAttempted = true;
@@ -702,10 +876,10 @@ async function fillApplication(
 
     const attemptedPhaseBKeys = new Set<string>();
     const committedByFieldId = new Map<string, string>();
-    const failedFieldIds = new Set<string>();
     const failedLocationFields: FramedField[] = [];
-    const batchSize = 5;
-    const maxPhaseBPasses = 4;
+    // Send complete scoped inventories (up to 150 fields per page); paginate seamlessly for larger 200-500+ field forms.
+    const batchSize = Math.max(1, Math.min(200, panel.planPageSize ?? 150));
+    const maxSafetyPasses = 25;
     let reportedPlanError = false;
     let abortAiPlanning = false;
     usedAi = true;
@@ -813,14 +987,22 @@ async function fillApplication(
             const question = { ...plannerField(field), options };
             if (multiple && inferQuestionDescriptor(question).category === 'demographics') {
               // Opening the menu supplies the option list the grounded multi-select planner needs.
+              httpRequests.plan += 1;
+              httpRequests.total += 1;
               const result = await retryOnceOnRateLimit(() => requestAutofillPlan({
                 candidateId, fields: [{ ...question, type: 'select', widgetType: 'select', multiple: true, combo: false, optionsState: 'loaded' }],
                 context,
               }, token, signal), signal);
+              totalLlmRequests += result.llmRequests ?? (result.telemetry?.usage || result.telemetry?.durationMs !== undefined ? 1 : 0);
+              totalInputTokens += result.telemetry?.usage?.inputTokens ?? result.telemetry?.usage?.promptTokens ?? 0;
+              totalOutputTokens += result.telemetry?.usage?.outputTokens ?? result.telemetry?.usage?.completionTokens ?? 0;
+              totalTokens += result.telemetry?.usage?.totalTokens ?? 0;
               const fill = result.ok && result.executableFills?.find((item) =>
                 item.fieldId === id && item.grounded && !item.requiresReview);
               return fill ? splitCheckboxChoices(fill.value, options) : undefined;
             }
+            httpRequests.choose += 1;
+            httpRequests.total += 1;
             const result = await retryOnceOnRateLimit(
               () =>
                 requestAutofillChoice(
@@ -839,21 +1021,29 @@ async function fillApplication(
                 ),
               signal,
             );
+            totalLlmRequests += result.telemetry?.usage || result.telemetry?.durationMs !== undefined ? 1 : 0;
+            totalInputTokens += result.telemetry?.usage?.inputTokens ?? result.telemetry?.usage?.promptTokens ?? 0;
+            totalOutputTokens += result.telemetry?.usage?.outputTokens ?? result.telemetry?.usage?.completionTokens ?? 0;
+            totalTokens += result.telemetry?.usage?.totalTokens ?? 0;
             return result.ok ? result.choice ?? undefined : undefined;
           },
           search,
         );
         if (committed) {
           committedByFieldId.set(id, committed);
+          committedValues.set(id, committed);
+          setLifecycle(field, 'verified_filled', { value: committed });
           if (!isPrivateAutofillField(field)) previouslyResolved[field.label] = committed;
           recordCommittedParent(field);
         } else {
           markFailedField(field);
+          setLifecycle(field, 'failed_after_recovery', { reason: 'Custom dropdown selection did not commit', reasonCode: 'COMBO_FAILED' });
         }
         return committed;
       } catch (err) {
         if (stopped()) return undefined;
         markFailedField(field);
+        setLifecycle(field, 'failed_after_recovery', { reason: err instanceof Error ? err.message : 'Combobox choice failed', reasonCode: 'COMBO_ERROR' });
         if (reportBatchError(err)) {
           abortAiPlanning = true;
         }
@@ -861,29 +1051,49 @@ async function fillApplication(
       }
     };
 
-    for (let pass = 0; pass < maxPhaseBPasses; pass++) {
+    for (let pass = 0; pass < maxSafetyPasses; pass++) {
       if (stopped() || abortAiPlanning) break;
       const passFields = pass === 0 ? fields : await remaining();
       if (stopped()) return;
       const candidates = passFields.filter(
         (field) =>
           !attemptedPhaseBKeys.has(fieldKey(field)) &&
+          !field.unavailable && field.label.length <= 500 && (field.helperText?.length ?? 0) <= 1000 && (field.options?.length ?? 0) <= 500 &&
           !isBlockedAutofillField(field) &&
           !(field.tag === 'textarea' && isAutofillProse(field.label)),
       );
       if (!candidates.length) break;
 
       let wroteInPass = false;
+      recoveredInCurrentWalk = false;
       for (let start = 0; start < candidates.length; start += batchSize) {
         if (stopped() || abortAiPlanning) break;
         const batch = candidates.slice(start, start + batchSize);
         for (const field of batch) attemptedPhaseBKeys.add(fieldKey(field));
-        const plannedBatch = batch.map(plannerField);
+        let plannedBatch: Field[] = batch.map(plannerField);
+        // Include local decisions once. Protected controls contribute identity only.
+        if (pass === 0 && start === 0 && inventory.size <= batchSize && batch.every((f) => f.fieldId && f.snapshotId)) {
+          const eligible = new Map(plannedBatch.map((f) => [f.id, f]));
+          plannedBatch = Array.from(inventory, ([id, f]): Field => {
+            const pending = eligible.get(id);
+            if (pending) return pending;
+            const localDisposition = isBlockedAutofillField(f) ? 'blocked' :
+              done.has(fieldKey(f)) || f.userEdited || (f.currentValue ?? f.value).trim() ? 'preserved' :
+              f.tag === 'textarea' && isAutofillProse(f.label) ? 'deferred' : 'needs_review';
+            return { id, snapshotId: f.snapshotId, label: '', localDisposition };
+          });
+        }
         const byId = new Map(batch.map((field) => [plannerField(field).id, field]));
-        const byLabel = new Map(batch.map((field) => [normalizeLabel(field.label), field]));
+        const byLabel = new Map<string, FramedField | undefined>();
+        for (const field of batch) {
+          const label = normalizeLabel(field.label);
+          byLabel.set(label, byLabel.has(label) ? undefined : field);
+        }
 
         let plan: PlanApiResponse;
         try {
+          httpRequests.plan += 1;
+          httpRequests.total += 1;
           plan = await retryOnceOnRateLimit(
             () =>
               requestAutofillPlan(
@@ -898,6 +1108,22 @@ async function fillApplication(
             signal,
           );
           if (!plan.ok) throw new Error(plan.error || 'The server could not plan autofill.');
+          totalLlmRequests += plan.llmRequests ?? (plan.plan?.batchCount ?? (plan.telemetry?.usage || plan.telemetry?.durationMs !== undefined ? 1 : 0));
+          totalInputTokens += plan.telemetry?.usage?.inputTokens ?? plan.telemetry?.usage?.promptTokens ?? 0;
+          totalOutputTokens += plan.telemetry?.usage?.outputTokens ?? plan.telemetry?.usage?.completionTokens ?? 0;
+          totalTokens += plan.telemetry?.usage?.totalTokens ?? 0;
+          planningDecisionsCount += plan.decisions?.length ?? plannedBatch.length;
+          for (const d of plan.decisions ?? []) {
+            if (!d.fieldId) continue;
+            const f = byId.get(d.fieldId);
+            if (!f) continue;
+            if (d.status === 'planned') setLifecycle(f, 'planned');
+            else if (d.status === 'deferred') setLifecycle(f, 'deferred');
+            else if (d.status === 'preserved') setLifecycle(f, 'preserved_existing');
+            else if (d.status === 'missing_information') setLifecycle(f, 'missing_information', { reason: d.reason, reasonCode: d.reasonCode });
+            else if (d.status === 'unsupported') setLifecycle(f, 'unsupported', { reason: d.reason, reasonCode: d.reasonCode });
+            else if (d.status === 'requires_review' || d.status === 'needs_review') setLifecycle(f, 'requires_review', { reason: d.reason, reasonCode: d.reasonCode });
+          }
         } catch (error) {
           if (stopped()) return;
           if (reportBatchError(error)) {
@@ -1106,7 +1332,7 @@ async function fillApplication(
         }
       }
 
-      if (!wroteInPass) break;
+      if (!wroteInPass && !recoveredInCurrentWalk) break;
     }
 
     if (stopped() || abortAiPlanning) return;
@@ -1117,6 +1343,8 @@ async function fillApplication(
       if (field.tag !== 'textarea' || field.combo || !isAutofillProse(field.label)) continue;
       hooks.filling(field.label);
       try {
+        httpRequests.generateAnswer += 1;
+        httpRequests.total += 1;
         const result = await retryOnceOnRateLimit(
           () =>
             generateAutofillAnswer(
@@ -1135,12 +1363,50 @@ async function fillApplication(
           signal,
         );
         if (result.ok && result.answer?.trim() && !stopped()) {
+          totalLlmRequests += 1;
           await walk([
             { fieldId: field.fieldId, label: field.label, value: result.answer, frame: field.frame, form: field.form },
           ]);
         }
       } catch {
-        if (!stopped()) issues.push(field.label);
+        if (!stopped()) {
+          issues.push(field.label);
+          setLifecycle(field, 'failed_after_recovery', { reason: 'Prose answer generation failed', reasonCode: 'PROSE_ERROR' });
+        }
+      }
+    }
+
+    // Stage 3: Final complete DOM scan & verification to catch and recover cascading framework resets.
+    if (!stopped()) {
+      const finalRead = await ask({ kind: 'GET_FRAMED_FORM', target });
+      if (finalRead?.kind === 'FRAMED_FORM' && !stopped()) {
+        registerDiscoveredFields(finalRead.fields);
+        const resets = detectFrameworkResets(lifecycle, finalRead.fields);
+        if (resets.length > 0) {
+          const resetFills: LabelFill[] = [];
+          for (const { record, liveField } of resets) {
+            if (!record.value) continue;
+            done.delete(fieldKey(liveField));
+            recoveryAttemptedCount += 1;
+            setLifecycle(liveField, 'recovering', { attempts: record.attempts + 1, value: record.value });
+            resetFills.push({
+              ...(liveField.fieldId ? { fieldId: liveField.fieldId } : {}),
+              label: liveField.label,
+              value: record.value,
+              frame: liveField.frame,
+              form: liveField.form,
+            });
+          }
+          if (resetFills.length && !stopped()) {
+            const prevRecovered = recoveredInCurrentWalk;
+            recoveredInCurrentWalk = false;
+            await walk(resetFills);
+            for (const rf of resetFills) {
+              if (done.has(fieldKey(rf))) recoverySucceededCount += 1;
+            }
+            recoveredInCurrentWalk = prevRecovered;
+          }
+        }
       }
     }
   } catch (err) {
@@ -1151,6 +1417,44 @@ async function fillApplication(
     hooks.filling(null);
     if (started && (!signal.aborted || panel.walk.stopped())) {
       if (!signal.aborted) await panel.refreshPlan();
+      if (!stopped()) {
+        const diagnosed = new Set([...requiresReviewItems, ...unresolvedDiagnostics].map((entry) => entry.fieldId));
+        for (const [id, field] of inventory) {
+          if (done.has(fieldKey(field)) || diagnosed.has(id) || field.userEdited || (field.currentValue ?? field.value).trim()) continue;
+          const diagReason =
+            field.unavailable === 'disabled'
+              ? 'The portal disabled this field.'
+              : field.unavailable === 'read_only'
+                ? 'The portal marked this field read-only.'
+                : isBlockedAutofillField(field)
+                  ? 'Answer this question manually.'
+                  : !field.label.trim()
+                    ? 'The portal did not identify this question.'
+                    : 'Review this question and enter a confirmed answer.';
+          const nextState: FieldLifecycleState = field.unavailable
+            ? 'unsupported'
+            : failedFieldIds.has(id)
+              ? 'failed_after_recovery'
+              : isBlockedAutofillField(field)
+                ? 'requires_review'
+                : 'missing_information';
+          const existingState = lifecycle.get(id)?.state;
+          if (existingState === 'discovered' || existingState === 'planned' || existingState === 'executing' || existingState === 'deferred') {
+            setLifecycle(field, nextState, { reason: diagReason });
+          }
+          recordUnresolved({
+            fieldId: id, label: field.label,
+            reason: diagReason,
+            stage: 'planner', reasonCode: 'MANUAL_ENTRY', retryable: false,
+          });
+        }
+      } else {
+        for (const rec of lifecycle.values()) {
+          if (rec.state === 'discovered' || rec.state === 'planned' || rec.state === 'executing' || rec.state === 'deferred' || rec.state === 'recovering') {
+            lifecycle.set(rec.fieldId, { ...rec, state: 'cancelled' });
+          }
+        }
+      }
       const count = done.size;
       track('autofill', { mode: usedAi ? 'agent' : 'basic', filled: count });
       if (stopped()) panel.notice(`Autofill stopped after ${count} completed fields.`);
@@ -1171,6 +1475,22 @@ async function fillApplication(
       panel.diagnostics?.({
         requiresReview: requiresReviewItems,
         unresolved: unresolvedDiagnostics,
+      });
+      panel.lifecycleReport?.({
+        fields: Array.from(lifecycle.values()),
+        metrics: computeRunMetrics({
+          ledger: lifecycle,
+          accessibleControlsCount: accessibleControlsEstimate,
+          planningDecisionsCount: Math.max(planningDecisionsCount, lifecycle.size),
+          recoveryAttemptedCount,
+          recoverySucceededCount,
+          httpRequests,
+          llmRequests: totalLlmRequests,
+          inputTokens: totalInputTokens,
+          outputTokens: totalOutputTokens,
+          totalTokens,
+          executionLatencyMs: Date.now() - startedAt,
+        }),
       });
     }
   }
