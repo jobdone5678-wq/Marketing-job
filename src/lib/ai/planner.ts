@@ -20,6 +20,7 @@ import {
   extractAnswerBankConstraints,
 } from '../candidate/answer-bank-topics';
 import {
+  isCompoundAuthAndSponsorshipPrompt,
   pickIndexedHistoryValue,
   uniqueConfirmedChoice,
   validateGroundedAnswer,
@@ -33,6 +34,7 @@ import {
 import {
   extractCountryCodeFromLocation,
   resolveCountryCode,
+  resolveCountryName,
 } from '../../../extension/lib/countryResolver';
 import {
   asksVisaSponsorship,
@@ -211,6 +213,7 @@ const FIELD_KEY_TO_INTENT: Readonly<Record<string, { intent: SemanticQuestionInt
   preferredFirstName: { intent: 'preferred_first_name', canonical: 'preferred_first_name', category: 'personal' },
   lastName: { intent: 'last_name', canonical: 'last_name', category: 'personal' },
   legalLastName: { intent: 'legal_last_name', canonical: 'legal_last_name', category: 'personal' },
+  preferredLastName: { intent: 'preferred_last_name', canonical: 'preferred_last_name', category: 'personal' },
   preferredName: { intent: 'preferred_name', canonical: 'preferred_name', category: 'personal' },
   email: { intent: 'email', canonical: 'email', category: 'contact' },
   phone: { intent: 'phone', canonical: 'phone', category: 'contact' },
@@ -297,6 +300,7 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
   let intent: SemanticQuestionIntent = 'unknown';
   let demoKey: DemographicKey | undefined;
   let sponsorshipScope: QuestionDescriptor['sponsorshipScope'];
+  let compoundAuthSponsorship: boolean | undefined;
   let targetCountryCode: string | undefined;
   let salaryConstraints: QuestionDescriptor['salaryConstraints'];
 
@@ -320,6 +324,13 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
     intent = 'pronunciation';
     canonical = 'pronunciation';
     category = 'personal';
+  } else if (isCompoundAuthAndSponsorshipPrompt(label)) {
+    intent = 'visa_sponsorship';
+    canonical = 'needs_sponsorship';
+    category = 'work_auth';
+    compoundAuthSponsorship = true;
+    sponsorshipScope = detectSponsorshipScope(normCombined);
+    targetCountryCode = extractTargetCountryFromText(combined);
   } else if (asksVisaSponsorship(label) || fkMatch === 'visaSponsorshipNeeded') {
     intent = 'visa_sponsorship';
     canonical = 'needs_sponsorship';
@@ -386,10 +397,10 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
     canonical = intent;
     category = 'personal';
   } else if (/\blast\s*name\b|\bfamily\s*name\b|\bsurname\b/.test(norm) && !/\bfirst\b/.test(norm)) {
-    intent = /\blegal\b/.test(norm) ? 'legal_last_name' : 'last_name';
+    intent = /\bpreferred\b/.test(norm) ? 'preferred_last_name' : /\blegal\b/.test(norm) ? 'legal_last_name' : 'last_name';
     canonical = intent;
     category = 'personal';
-  } else if (/\bpreferred\s*(?:first\s*)?name\b/.test(norm)) {
+  } else if (/\bpreferred\s*(?:full\s*)?name\b|\bchosen\s*name\b/.test(norm)) {
     intent = 'preferred_name';
     canonical = 'preferred_name';
     category = 'personal';
@@ -636,6 +647,7 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
     intent,
     answerFormat: inferAnswerFormat(field),
     ...(sponsorshipScope ? { sponsorshipScope } : {}),
+    ...(compoundAuthSponsorship ? { compoundAuthSponsorship } : {}),
     ...(targetCountryCode ? { targetCountryCode } : {}),
     ...(salaryConstraints ? { salaryConstraints } : {}),
     ...(demoKey ? { demographicKey: demoKey } : {}),
@@ -947,15 +959,33 @@ function buildDeterministicCandidates(
     case 'legal_first_name':
       push(facts.get('profile.legal_first_name')?.value ?? facts.get('profile.first_name')?.value);
       break;
-    case 'preferred_first_name':
-      push(facts.get('profile.preferred_first_name')?.value ?? facts.get('profile.preferred_name')?.value);
+    case 'preferred_first_name': {
+      const explicitFirst = facts.get('profile.preferred_first_name')?.value;
+      if (explicitFirst) push(explicitFirst);
+      else {
+        const prefFull = facts.get('profile.preferred_name')?.value;
+        if (typeof prefFull === 'string' && prefFull.trim()) push(prefFull.trim().split(/\s+/)[0]);
+      }
       break;
+    }
     case 'last_name':
       push(facts.get('profile.last_name')?.value);
       break;
     case 'legal_last_name':
       push(facts.get('profile.legal_last_name')?.value ?? facts.get('profile.last_name')?.value);
       break;
+    case 'preferred_last_name': {
+      const explicitLast = facts.get('profile.preferred_last_name')?.value;
+      if (explicitLast) push(explicitLast);
+      else {
+        const prefFull = facts.get('profile.preferred_name')?.value;
+        if (typeof prefFull === 'string') {
+          const rest = prefFull.trim().split(/\s+/).slice(1).join(' ');
+          if (rest) push(rest);
+        }
+      }
+      break;
+    }
     case 'preferred_name':
       push(facts.get('profile.preferred_name')?.value);
       break;
@@ -1151,6 +1181,50 @@ function buildDeterministicCandidates(
       break;
     case 'visa_sponsorship': {
       const targetCountry = descriptor.resolvedCountryCode ?? descriptor.targetCountryCode;
+      if (descriptor.compoundAuthSponsorship && (!field.options?.length || descriptor.answerFormat === 'text')) {
+        if (!targetCountry) break;
+        const countryDisplay = resolveCountryName(targetCountry, { fieldKind: 'country' }) ?? targetCountry.toUpperCase();
+        const scopedAuth = facts.get(`country_specific_answers.${targetCountry}_auth`)?.value;
+        const countries = facts.get('screening.authorized_countries')?.value;
+        const inCountries = Array.isArray(countries)
+          ? countries.some((c) => resolveCountryCode(String(c), { fieldKind: 'country' }) === targetCountry)
+          : undefined;
+        const usaAuth = targetCountry === 'us' ? facts.get('profile.work_auth.authorized_in_usa')?.value : undefined;
+        const authVal =
+          typeof scopedAuth === 'boolean'
+            ? scopedAuth
+            : typeof usaAuth === 'boolean'
+              ? usaAuth
+              : inCountries;
+
+        const scopedSponsor =
+          facts.get(`country_specific_answers.${targetCountry}_sponsorship`)?.value ??
+          facts.get(`country_specific_answers.${targetCountry}_sponsor`)?.value;
+        const genSponsor = facts.get('screening.visa_sponsorship_needed')?.value;
+        const nowSponsor = facts.get('profile.work_auth.need_sponsorship_now')?.value;
+        const futSponsor = facts.get('profile.work_auth.need_sponsorship_future')?.value;
+        const sponsorVal =
+          typeof scopedSponsor === 'boolean'
+            ? scopedSponsor
+            : nowSponsor === true || futSponsor === true
+              ? true
+              : nowSponsor === false && futSponsor === false
+                ? false
+                : typeof genSponsor === 'boolean'
+                  ? genSponsor
+                  : undefined;
+
+        if (typeof authVal === 'boolean' && typeof sponsorVal === 'boolean') {
+          const authClause = authVal
+            ? `I am authorized to work in ${countryDisplay}`
+            : `I am not authorized to work in ${countryDisplay}`;
+          const sponsorClause = sponsorVal
+            ? 'and require work sponsorship.'
+            : 'and do not require work sponsorship.';
+          push(`${authClause} ${sponsorClause}`);
+        }
+        break;
+      }
       if (targetCountry) {
         push(facts.get(`country_specific_answers.${targetCountry}_sponsorship`)?.value);
       }
@@ -1245,8 +1319,10 @@ function tryDeterministicResolution(
 
   // Option-bearing non-combo fields (select, radio, boolean_buttons, checkbox_group)
   if (field.options?.length) {
-    // 1. Confirmed screening/country_specific/answer_bank/experience_bank unique match
-    const confirmed = uniqueConfirmedChoice(field.options, facts, descriptor);
+    // 1. Confirmed screening/country_specific/answer_bank/experience_bank/location unique match
+    const confirmed = uniqueConfirmedChoice(field.options, facts, descriptor, {
+      includeProfileLocation: true,
+    });
     if (confirmed) {
       return {
         resolved: {

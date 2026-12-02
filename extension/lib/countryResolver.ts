@@ -28,9 +28,18 @@ export const US_STATE_CODES: ReadonlySet<string> = new Set(Object.keys(US_STATE_
 
 const US_STATE_NAMES: ReadonlySet<string> = new Set(Object.values(US_STATE_NAME_BY_CODE));
 
+function cleanStateToken(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\s*\([a-z]{2}\)$/i, '')
+    .replace(/^[a-z]{2}\s*[–—-]\s*/i, '')
+    .trim()
+    .toLowerCase();
+}
+
 export function statesEquivalent(a: string, b: string): boolean {
-  const normA = a.trim().toLowerCase();
-  const normB = b.trim().toLowerCase();
+  const normA = cleanStateToken(a);
+  const normB = cleanStateToken(b);
   if (!normA || !normB) return false;
   if (normA === normB) return true;
   const fullA = US_STATE_NAME_BY_CODE[normA.toUpperCase()] ?? normA;
@@ -148,11 +157,13 @@ function isUsState(raw: string): boolean {
   return US_STATE_NAMES.has(normalizeToken(trimmed));
 }
 
+const DIAL_CODE_SUFFIX = /\s*(?:\(\+\d[\d -]*\)|[–—-]?\s*\+\d[\d -]*)$/;
+
 function resolveCountryNameOrExplicitCode(
   token: string,
   allowAnyTwoLetterIso: boolean,
 ): string | undefined {
-  const trimmed = token.trim().replace(/\s*\(\+\d[\d -]*\)$/, '').trim();
+  const trimmed = token.trim().replace(DIAL_CODE_SUFFIX, '').trim();
   if (!trimmed) return undefined;
 
   const { codes, nameToCode } = getCountryVocab();
@@ -178,7 +189,7 @@ export function resolveCountryCode(
   opts?: ResolveCountryOptions,
 ): string | undefined {
   if (typeof raw !== 'string') return undefined;
-  const trimmed = raw.trim().replace(/\s*\(\+\d[\d -]*\)$/, '').trim();
+  const trimmed = raw.trim().replace(DIAL_CODE_SUFFIX, '').trim();
   if (!trimmed) return undefined;
 
   const fieldKind = opts?.fieldKind;

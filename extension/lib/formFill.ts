@@ -10,6 +10,7 @@ import {
   getSavedResumeFile,
   requestAutofillChoice,
   requestAutofillPlan,
+  type AutofillProfile,
   type PlanApiResponse,
 } from './nextkinhr';
 import { nameSome, saveChosenAnswers } from './saveAnswers';
@@ -40,8 +41,8 @@ import {
   type FieldCheckpoints,
   type ResumeDebugSummary,
 } from './autofillDebug';
-import { computeRunMetrics, detectFrameworkResets, recoverComboboxWrite, recoverDomWrite } from './recovery';
-import { extractCountryCodeFromLocation } from './countryResolver';
+import { recoverComboboxWrite, recoverDomWrite, computeRunMetrics, detectFrameworkResets } from './recovery';
+import { extractCountryCodeFromLocation, US_STATE_NAME_BY_CODE } from './countryResolver';
 import { validateGroundedAnswer } from '../../src/lib/ai/grounded';
 import { findReusableAnswer } from '../../src/lib/ai/reusable-answers';
 import { buildVerifiedFacts } from '../../src/lib/ai/verified-facts';
@@ -49,6 +50,7 @@ import { asksVisaSponsorship, matchFieldKey, normalizeLabel, offeredChoice, work
 import { countryLabel } from './labels';
 import { profileToValues } from './form';
 import { confirmedFieldValue, looksLikeApplication, planLabelFills, scopeToApplication } from './fillPlan';
+import { computeStepId, getOrRotateApplicationSession, scopedResolvedKey, type ApplicationSession } from './applicationSession';
 import { walkFills, type WalkHooks } from './formWalk';
 import { PlanRefused } from './planRefused';
 import type {
@@ -279,6 +281,63 @@ function fallbackLocationSearch(
   return direct || undefined;
 }
 
+function fallbackComboSearch(
+  field: FramedField,
+  profile: AutofillProfile,
+  values: Record<string, string>,
+  bank: ReadonlyArray<{ question?: string; answer: string }> = [],
+): string | undefined {
+  const loc = fallbackLocationSearch(field, profile, values);
+  if (loc) return loc;
+
+  if (matchFieldKey(field.label, field) === 'state' && values.state?.trim()) {
+    const rawState = values.state.trim();
+    const fullName = US_STATE_NAME_BY_CODE[rawState.toUpperCase()];
+    return fullName ? fullName.replace(/\b\w/g, (ch) => ch.toUpperCase()) : rawState;
+  }
+
+  const norm = normalizeLabel(field.label);
+  const rowIdx = typeof field.sectionIndex === 'number' && field.sectionIndex >= 0 ? field.sectionIndex : undefined;
+  const eduList = Array.isArray(profile.education_history) ? profile.education_history : [];
+  const empList = Array.isArray(profile.employment_history) ? profile.employment_history : [];
+  const eduRow = rowIdx !== undefined ? eduList[rowIdx] : eduList[0];
+  const empRow = rowIdx !== undefined ? empList[rowIdx] : empList[0];
+
+  if (/\b(?:school|university|college|institution|alma mater)\b/.test(norm)) {
+    const val = eduRow?.institution?.trim() || (rowIdx === undefined || rowIdx === 0 ? profile.university?.trim() : '');
+    return val || undefined;
+  }
+  if (/\b(?:degree|education level|highest (?:degree|education|qualification))\b/.test(norm)) {
+    const val = eduRow?.degree?.trim() || (rowIdx === undefined || rowIdx === 0 ? profile.degree?.trim() : '');
+    return val || undefined;
+  }
+  if (/\b(?:major|field of study|discipline|concentration|area of study|coursework)\b/.test(norm)) {
+    const val = eduRow?.major?.trim() || (rowIdx === undefined || rowIdx === 0 ? profile.major?.trim() : '');
+    return val || undefined;
+  }
+  if (/\b(?:employer|company|organization)\b/.test(norm) && !/\bhow did you\b/.test(norm)) {
+    const val = empRow?.employer?.trim() || (rowIdx === undefined || rowIdx === 0 ? profile.current_employer?.trim() : '');
+    return val || undefined;
+  }
+  if (/\b(?:job title|position|role)\b/.test(norm) && !/\bsource\b/.test(norm)) {
+    const val = empRow?.title?.trim() || (rowIdx === undefined || rowIdx === 0 ? profile.current_job_title?.trim() : '');
+    return val || undefined;
+  }
+  if (/\b(?:certif\w*|licen[cs]\w*)\b/.test(norm) && !/\b(?:driver|authorized)\b/.test(norm)) {
+    return profile.certifications?.[0]?.trim() || undefined;
+  }
+  if (/\bphone\b.*\b(?:country|code|prefix|dial)\b|\b(?:country|dialing)\s*code\b/.test(norm)) {
+    const dialMatch = profile.phone?.trim().match(/^\+(\d{1,3})\b/);
+    const countrySeed = profile.country?.trim() || values.country?.trim();
+    return countrySeed || (dialMatch ? `+${dialMatch[1]}` : undefined);
+  }
+  if (/\b(?:how did you hear|where did you (?:hear|learn|find)|application source|referral source)\b/.test(norm) && bank.length) {
+    const hit = findReusableAnswer(field.label, bank as Parameters<typeof findReusableAnswer>[1]);
+    return hit?.answer?.trim() || undefined;
+  }
+  return undefined;
+}
+
 async function ask(message: RuntimeMessage) {
   return (await browser.runtime.sendMessage(message)) as RuntimeMessage | undefined;
 }
@@ -428,6 +487,7 @@ async function fillApplication(
     unresolvedDiagnostics.push(entry);
   };
   let started = false;
+  let hasNextStep = false;
   let usedAi = false;
   let resumeAttached = false;
   const hooks: WalkHooks = {
@@ -629,18 +689,46 @@ async function fillApplication(
           if (committed.length && (await step(targetField, 'open'))?.status !== 'opened') {
             return { recoverable: true, stage: 'reopen', code: 'COMBO_REOPEN_FAILED' };
           }
-          const selReply = await step(targetField, 'select', choice, committed.slice());
-          if (selReply?.status !== 'selected') {
-            if (id) setCheckpoint(id, { execution: `combo_select:${selReply?.status ?? 'failed'}`, verification: 'failed' });
-            return { recoverable: true, stage: 'select', code: 'COMBO_DID_NOT_COMMIT' };
+          let activeChoice = choice;
+          let activeOptions = options;
+          const seenSignatures = new Set<string>([activeOptions.map(normalizeLabel).join('\u0001')]);
+          const MAX_HIERARCHY_DEPTH = 4;
+          let hierarchySelected = false;
+          for (let depth = 0; depth < MAX_HIERARCHY_DEPTH; depth++) {
+            const selReply = await step(targetField, 'select', activeChoice, committed.slice());
+            if (selReply?.status === 'submenu_opened' && selReply.options?.length && !offer?.multiple) {
+              const nextSig = selReply.options.map(normalizeLabel).join('\u0001');
+              if (seenSignatures.has(nextSig)) {
+                return { recoverable: false, stage: 'select', code: 'COMBO_HIERARCHY_CYCLE' };
+              }
+              seenSignatures.add(nextSig);
+              activeOptions = selReply.options;
+              const nextPick = await choose(activeOptions, false);
+              const nextChoice = Array.isArray(nextPick) ? nextPick[0] : nextPick;
+              if (!nextChoice || !activeOptions.includes(nextChoice)) {
+                if (id) setCheckpoint(id, { grounding: 'no_matching_choice', execution: 'combo_submenu_unmatched' });
+                return { recoverable: false, stage: 'resolve', code: 'COMBO_NO_MATCHING_OPTION' };
+              }
+              activeChoice = nextChoice;
+              continue;
+            }
+            if (selReply?.status !== 'selected') {
+              if (id) setCheckpoint(id, { execution: `combo_select:${selReply?.status ?? 'failed'}`, verification: 'failed' });
+              return { recoverable: true, stage: 'select', code: 'COMBO_DID_NOT_COMMIT' };
+            }
+            hierarchySelected = true;
+            break;
           }
-          const verified = await step(targetField, 'verify', choice);
+          if (!hierarchySelected) {
+            return { recoverable: false, stage: 'select', code: 'COMBO_HIERARCHY_MAX_DEPTH' };
+          }
+          const verified = await step(targetField, 'verify', activeChoice);
           if (verified?.status !== 'verified') {
             if (id) setCheckpoint(id, { execution: 'combo_committed', verification: `combo_verify:${verified?.status ?? 'failed'}` });
             return { recoverable: true, stage: 'verify', code: 'COMBO_VERIFY_MISMATCH' };
           }
-          const display = verified.committed?.trim() || choice;
-          committed.push(choice);
+          const display = verified.committed?.trim() || activeChoice;
+          committed.push(activeChoice);
           lastCommittedDisplay = display;
           hooks.wrote();
         }
@@ -743,12 +831,42 @@ async function fillApplication(
     const knownFieldIds = new Set(scoped.map((f) => plannerField(f).id));
     const committedParentsByScope = new Map<string, string[]>();
     const dynamicParentsByFieldId = new Map<string, string[]>();
+    const recoverableRetryKeys = new Set<string>();
+    const previouslyResolved: Record<string, string> = {};
+    let appSession: ApplicationSession | null = null;
     const recordCommittedParent = (f: FramedField) => {
       const pid = f.fieldId ?? `${f.form}:${f.index}`;
+      const fullParentId = `${f.frame}:${pid}`;
       for (const key of [scopeSectionKey(f), `${f.frame}:${f.form}`]) {
         const list = committedParentsByScope.get(key) ?? [];
         if (!list.includes(pid)) list.push(pid);
         committedParentsByScope.set(key, list);
+      }
+      // Invalidate any dependent child decisions so refreshed child options can replan.
+      for (const candidate of inventory.values()) {
+        const deps = candidate.parentFieldIds ?? [];
+        if (!deps.some((d) => d === pid || `${candidate.frame}:${d}` === fullParentId)) continue;
+        const cKey = fieldKey(candidate);
+        if (!done.has(cKey)) recoverableRetryKeys.add(cKey);
+      }
+    };
+    const recordResolvedValue = (f: FramedField, val: string, labelCount = 1) => {
+      if (!val.trim() || isPrivateAutofillField(f) || isBlockedAutofillField(f)) return;
+      const scopedKey = scopedResolvedKey(f);
+      if (f.section || f.sectionIndex !== undefined || labelCount > 1) {
+        previouslyResolved[`${f.section ? `${f.section} ` : ''}${f.sectionIndex !== undefined ? `#${f.sectionIndex + 1} ` : ''}${f.label}`.trim()] = val;
+      } else {
+        previouslyResolved[f.label] = val;
+      }
+      if (appSession) {
+        appSession.resolvedFields[scopedKey] = {
+          label: f.label,
+          value: val,
+          stepId: appSession.currentStepId,
+          section: f.section,
+          sectionIndex: f.sectionIndex,
+          fingerprint: f.fieldFingerprint,
+        };
       }
     };
     const uniqueFields = (fields: FramedField[]) => {
@@ -760,12 +878,17 @@ async function fillApplication(
       return fields.filter((field) => {
         const key = fieldKey(field);
         const currentVal = (field.currentValue ?? field.value).trim();
+        const sessionEdit = appSession?.manualEdits[scopedResolvedKey(field)];
+        if (field.userEdited && appSession) {
+          appSession.manualEdits[scopedResolvedKey(field)] = currentVal ? 'edited' : 'cleared';
+        }
         return (
           scopes.has(`${field.frame}:${field.form}`) &&
           counts.get(key) === 1 &&
           !done.has(key) &&
           !field.unavailable &&
           !field.userEdited &&
+          !sessionEdit &&
           !currentVal &&
           field.label.trim() &&
           field.label.length <= 2000 &&
@@ -774,12 +897,17 @@ async function fillApplication(
         );
       });
     };
-    const previouslyResolved: Record<string, string> = {};
     const recordResolvedFromForm = (allFields: FramedField[]) => {
+      const labelCounts = new Map<string, number>();
+      for (const f of allFields) {
+        if (!scopes.has(`${f.frame}:${f.form}`)) continue;
+        const norm = normalizeLabel(f.label);
+        labelCounts.set(norm, (labelCounts.get(norm) ?? 0) + 1);
+      }
       for (const f of allFields) {
         const val = (f.currentValue ?? f.value).trim();
-        if (!f.unavailable && scopes.has(`${f.frame}:${f.form}`) && !isPrivateAutofillField(f) && !isBlockedAutofillField(f) && val) {
-          previouslyResolved[f.label] = val;
+        if (!f.unavailable && scopes.has(`${f.frame}:${f.form}`) && val) {
+          recordResolvedValue(f, val, labelCounts.get(normalizeLabel(f.label)) ?? 1);
         }
       }
     };
@@ -823,6 +951,28 @@ async function fillApplication(
     if (stopped()) return;
     let profileRevision = typeof meta?.profileRevision === 'number' ? meta.profileRevision : undefined;
     const candidateId = meta?.candidateId;
+    hasNextStep = observed.hasNextStep === true;
+    if (candidateId) {
+      const allEmptyOnStep = scoped.every((f) => !(f.currentValue ?? f.value).trim());
+      appSession = getOrRotateApplicationSession({
+        tabId: target.tabId,
+        url: target.url,
+        candidateId,
+        candidateVersion: profileRevision,
+        stepId: computeStepId(target.url, scoped),
+        allEmpty: allEmptyOnStep,
+      });
+      if (appSession.isForwardStepAdvance) {
+        for (const r of Object.values(appSession.resolvedFields)) {
+          if (!r.value || r.stepId === appSession.currentStepId) continue;
+          const contextKey =
+            r.section || r.sectionIndex !== undefined
+              ? `${r.section ? `${r.section} ` : ''}${r.sectionIndex !== undefined ? `#${r.sectionIndex + 1} ` : ''}${r.label}`.trim()
+              : r.label;
+          if (!previouslyResolved[contextKey]) previouslyResolved[contextKey] = r.value;
+        }
+      }
+    }
     const resumeUploads = observed.uploads.filter((upload) => upload.resume && scopes.has(`${upload.frame}:${upload.form}`));
     const [upload] = resumeUploads;
     let resumeAttempted = false;
@@ -885,7 +1035,66 @@ async function fillApplication(
       }
     }
     const values = profileToValues(profile);
-    const initialUnfilled = resumeAttempted ? await remaining() : uniqueFields(scoped);
+    let sectionsExpanded = false;
+    if (observed.repeatableSections?.length && !stopped()) {
+      const empRecords = Array.isArray(profile.employment_history) ? profile.employment_history : [];
+      const eduRecords = Array.isArray(profile.education_history) ? profile.education_history : [];
+      const rowValuesBySection = new Map<string, Map<number, Record<string, string>>>();
+      for (const f of scoped) {
+        const val = (f.currentValue ?? f.value).trim();
+        if (!val || f.sectionIndex === undefined) continue;
+        const kindKey = /\b(?:education|school|degree|academic)\b/i.test(f.section ?? '') ? 'education' : 'work_experience';
+        let byIdx = rowValuesBySection.get(kindKey);
+        if (!byIdx) {
+          byIdx = new Map();
+          rowValuesBySection.set(kindKey, byIdx);
+        }
+        const rowMap = byIdx.get(f.sectionIndex) ?? {};
+        rowMap[normalizeLabel(f.label)] = normalizeLabel(val);
+        byIdx.set(f.sectionIndex, rowMap);
+      }
+      for (const sec of observed.repeatableSections) {
+        if (stopped() || !sec.addAvailable) continue;
+        const records = sec.kind === 'education' ? eduRecords : empRecords;
+        if (!records.length) continue;
+        const existingRows = Array.from(rowValuesBySection.get(sec.kind)?.values() ?? []);
+        const missingCount = records.filter((rec) => {
+          const primary = normalizeLabel(
+            sec.kind === 'education'
+              ? ((rec as { institution?: string }).institution ?? '')
+              : ((rec as { employer?: string }).employer ?? ''),
+          );
+          const secondary = normalizeLabel(
+            sec.kind === 'education'
+              ? ((rec as { degree?: string }).degree ?? '')
+              : ((rec as { title?: string }).title ?? ''),
+          );
+          if (!primary && !secondary) return false;
+          // Deduplicate pre-populated / resume-parsed cards before adding new rows.
+          return !existingRows.some((rowVals) => {
+            const texts = Object.values(rowVals);
+            return (!primary || texts.some((v) => v.includes(primary))) && (!secondary || texts.some((v) => v.includes(secondary)));
+          });
+        }).length;
+        const rowsNeeded = Math.max(0, sec.kind === 'education'
+          ? Math.min(eduRecords.length, existingRows.length + missingCount) - sec.existingCount
+          : Math.min(empRecords.length, existingRows.length + missingCount) - sec.existingCount);
+        for (let addIdx = 0; addIdx < rowsNeeded && !stopped(); addIdx++) {
+          const addReply = await ask({
+            kind: 'EXPAND_REPEATABLE_SECTION',
+            target,
+            frame: sec.frame,
+            sectionKind: sec.kind,
+          });
+          if (addReply?.kind === 'EXPAND_REPEATABLE_SECTION_RESULT' && addReply.added) {
+            sectionsExpanded = true;
+          } else {
+            break;
+          }
+        }
+      }
+    }
+    const initialUnfilled = resumeAttempted || sectionsExpanded ? await remaining() : uniqueFields(scoped);
     const phaseALabelFields = initialUnfilled.filter(
       (field) => !field.combo && !isLocationLinkedWorkAuth(field.label),
     );
@@ -909,22 +1118,29 @@ async function fillApplication(
       if (!field) continue;
       if (isLocationLinkedWorkAuth(field.label)) continue;
       const confirmedValue = confirmedFieldValue(field.label, values, profile.authorized_countries, field).trim();
-      const value = confirmedValue && (/\bcity\b/i.test(field.helperText ?? '') || /\bcity\b/i.test(field.label))
-        ? fallbackLocationSearch(field, profile, values) ?? confirmedValue : confirmedValue;
-      if (!field.combo || !value) continue;
+      const searchHint =
+        confirmedValue &&
+        (/\bcity\b/i.test(field.helperText ?? '') ||
+          /\bcity\b/i.test(field.label) ||
+          matchFieldKey(field.label, field) === 'state')
+          ? fallbackComboSearch(field, profile, values) ?? confirmedValue
+          : confirmedValue;
+      if (!field.combo || !confirmedValue) continue;
       const pid = plannerField(field).id;
       plannedDecisionFieldIds.add(pid);
       setCheckpoint(pid, { candidateContext: 'matched_profile', aiPlanning: 'deterministic_combo', grounding: 'confirmed_profile' }, field);
       const committed = await fillCombobox(field, async (options) => {
         if (isBlockedAutofillField({ ...field, options })) return;
-        return offeredChoice(value, options, field.label);
-      }, value);
+        return offeredChoice(confirmedValue, options, field.label);
+      }, searchHint);
       if (committed) recordCommittedParent(field);
     }
 
     if (stopped()) return;
+    remainingPhases: {
     let fields = await remaining();
-    if (!fields.length || stopped()) return;
+    if (stopped()) return;
+    if (!fields.length) break remainingPhases;
 
     const hasDemographicCandidate = fields.some(
       (field) => inferQuestionDescriptor(plannerField(field)).category === 'demographics',
@@ -981,14 +1197,15 @@ async function fillApplication(
         if (demoFills.length && !stopped()) {
           await walk(demoFills);
           fields = await remaining();
-          if (!fields.length || stopped()) return;
+          if (stopped()) return;
+          if (!fields.length) break remainingPhases;
         }
       }
     }
 
     if (!candidateId) {
       panel.notice('Save a confirmed candidate profile in the portal to use AI autofill.');
-      return;
+      break remainingPhases;
     }
 
     const bank = await getReusableAnswers(token, signal).catch(() => []);
@@ -1025,13 +1242,21 @@ async function fillApplication(
           const pid = plannerField(field).id;
           plannedDecisionFieldIds.add(pid);
           setCheckpoint(pid, { candidateContext: 'answer_bank', aiPlanning: 'deterministic', grounding: 'validated_bank' }, field);
-          bankFills.push({ fieldId: field.fieldId, label: field.label, frame: field.frame, form: field.form, value });
+          bankFills.push({
+            fieldId: field.fieldId,
+            ...(field.fieldFingerprint ? { fieldFingerprint: field.fieldFingerprint } : {}),
+            label: field.label,
+            frame: field.frame,
+            form: field.form,
+            value,
+          });
         }
       }
     }
     if (bankFills.length && !stopped()) await walk(bankFills);
     if (bank.length && !stopped()) fields = await remaining();
-    if (!fields.length || stopped()) return;
+    if (stopped()) return;
+    if (!fields.length) break remainingPhases;
 
     const [{ jobDescription, ...context }, settings] = await Promise.all([
       contextRequest,
@@ -1042,11 +1267,10 @@ async function fillApplication(
       panel.notice(
         'Select Server or Portal API key in AI provider mode to use NextKinHR AI autofill.'
       );
-      return;
+      break remainingPhases;
     }
 
     const phaseBAttempts = new Map<string, number>();
-    const recoverableRetryKeys = new Set<string>();
     const MAX_PHASE_B_ATTEMPTS = 2;
     const terminalNonRetryStates = new Set<FieldLifecycleState>([
       'verified_filled',
@@ -1054,6 +1278,7 @@ async function fillApplication(
       'missing_information',
       'requires_review',
       'unsupported',
+      'blocked',
     ]);
     const committedByFieldId = new Map<string, string>();
     const failedLocationFields: FramedField[] = [];
@@ -1232,7 +1457,7 @@ async function fillApplication(
           committedValues.set(id, committed);
           setCheckpoint(id, { execution: 'combo_committed', verification: 'verified_filled' }, field);
           setLifecycle(field, 'verified_filled', { value: committed });
-          if (!isPrivateAutofillField(field)) previouslyResolved[field.label] = committed;
+          recordResolvedValue(field, committed);
           recordCommittedParent(field);
         } else {
           markFailedField(field);
@@ -1364,14 +1589,16 @@ async function fillApplication(
           const isAuthOrPlanError =
             error instanceof PlanRefused ||
             (error instanceof ExtensionApiError && [401, 403].includes(error.status));
+          const errStatus = error instanceof ExtensionApiError ? error.status : undefined;
+          const isTimeout = errStatus === 504;
+          const isProviderDown = errStatus === 503 || error instanceof TypeError;
           if (allowSplitRecovery && batch.length > 6 && !isAuthOrPlanError) {
-            const subSize = Math.max(4, Math.min(8, Math.ceil(batch.length / 3)));
-            let consecutiveSubFailures = 0;
-            let splitHalted = false;
+            const subSize = batch.length > 24 ? 12 : Math.max(4, Math.min(8, Math.ceil(batch.length / 3)));
+            let consecutiveProviderDown = 0;
             for (let subStart = 0; subStart < batch.length; subStart += subSize) {
               if (stopped() || abortAiPlanning) break;
               const subBatch = batch.slice(subStart, subStart + subSize);
-              if (splitHalted) {
+              if (consecutiveProviderDown >= 3) {
                 for (const field of subBatch) {
                   if (stopped() || abortAiPlanning) break;
                   if (field.combo) {
@@ -1384,7 +1611,7 @@ async function fillApplication(
                       markFailedField(field);
                       continue;
                     }
-                    const committed = await runPhaseBCombo(field, fallbackLocationSearch(field, profile, values));
+                    const committed = await runPhaseBCombo(field, fallbackComboSearch(field, profile, values, bank));
                     if (committed) wroteInPass = true;
                   } else if (isUpstreamLocationField(field)) {
                     markFailedField(field);
@@ -1392,15 +1619,11 @@ async function fillApplication(
                 }
                 continue;
               }
-              const subSucceeded = await executePlanChunk(subBatch, false, false);
+              const subSucceeded = await executePlanChunk(subBatch, false, isTimeout && subBatch.length > 4);
               if (subSucceeded) {
-                consecutiveSubFailures = 0;
-              } else {
-                consecutiveSubFailures += 1;
-                if (consecutiveSubFailures >= 2) {
-                  reportBatchError(error);
-                  splitHalted = true;
-                }
+                consecutiveProviderDown = 0;
+              } else if (isProviderDown) {
+                consecutiveProviderDown += 1;
               }
             }
             return false;
@@ -1416,6 +1639,11 @@ async function fillApplication(
           // Batch fault isolation: continue handling comboboxes from this failed batch before moving to the next batch.
           for (const field of batch) {
             if (stopped() || abortAiPlanning) break;
+            if (isTimeout) {
+              const pid = plannerField(field).id;
+              setCheckpoint(pid, { aiPlanning: 'provider_timeout', execution: 'skipped_timeout', verification: 'failed' }, field);
+              setLifecycle(field, 'provider_timeout', { reason: 'AI planning request timed out (HTTP 504)', reasonCode: 'PROVIDER_TIMEOUT' });
+            }
             if (field.combo) {
               if (
                 isLocationLinkedWorkAuth(field.label) &&
@@ -1426,7 +1654,7 @@ async function fillApplication(
                 markFailedField(field);
                 continue;
               }
-              const committed = await runPhaseBCombo(field, fallbackLocationSearch(field, profile, values));
+              const committed = await runPhaseBCombo(field, fallbackComboSearch(field, profile, values, bank));
               if (committed) wroteInPass = true;
             } else if (isUpstreamLocationField(field)) {
               markFailedField(field);
@@ -1555,7 +1783,7 @@ async function fillApplication(
               markFailedField(field);
               continue;
             }
-            const searchQuery = dp.searchQuery ?? fallbackLocationSearch(field, profile, values);
+            const searchQuery = dp.searchQuery ?? fallbackComboSearch(field, profile, values, bank);
             const committed = await runPhaseBCombo(field, searchQuery);
             if (committed) wroteInPass = true;
             continue;
@@ -1616,6 +1844,7 @@ async function fillApplication(
           }
           const labelFill: LabelFill = {
             ...(field.fieldId ? { fieldId: field.fieldId } : {}),
+            ...(field.fieldFingerprint ? { fieldFingerprint: field.fieldFingerprint } : {}),
             label: field.label,
             value: choices ? choices.join(', ') : fill.value,
             frame: field.frame,
@@ -1626,7 +1855,7 @@ async function fillApplication(
           if (done.has(fieldKey(field))) {
             wroteInPass = true;
             committedByFieldId.set(id, labelFill.value);
-            if (!isPrivateAutofillField(field)) previouslyResolved[field.label] = labelFill.value;
+            recordResolvedValue(field, labelFill.value);
             recordCommittedParent(field);
           } else {
             markFailedField(field);
@@ -1650,9 +1879,8 @@ async function fillApplication(
       if (!wroteInPass && !recoveredInCurrentWalk) break;
     }
 
-    if (stopped() || abortAiPlanning) return;
-
     if (stopped()) return;
+    if (abortAiPlanning) break remainingPhases;
     for (const field of await remaining()) {
       if (stopped()) return;
       if (field.tag !== 'textarea' || field.combo || !isAutofillProse(field.label)) continue;
@@ -1695,12 +1923,14 @@ async function fillApplication(
         }
       }
     }
+    }
 
     // Stage 3: Final complete DOM scan & verification to catch and recover cascading framework resets.
     if (!stopped()) {
       const finalRead = await ask({ kind: 'GET_FRAMED_FORM', target });
       if (finalRead?.kind === 'FRAMED_FORM' && !stopped()) {
         registerDiscoveredFields(finalRead.fields);
+        let verifiedFieldsSnapshot = finalRead.fields;
         const resets = detectFrameworkResets(lifecycle, finalRead.fields);
         if (resets.length > 0) {
           const resetFills: LabelFill[] = [];
@@ -1746,8 +1976,30 @@ async function fillApplication(
             if (committed) {
               recoverySucceededCount += 1;
               setLifecycle(liveField, 'verified_filled', { value: committed });
+            } else {
+              setLifecycle(liveField, 'failed_after_recovery', {
+                reason: 'Combobox value reset by portal and recovery failed',
+                reasonCode: 'FRAMEWORK_RESET',
+              });
             }
           }
+          if (!stopped()) {
+            const postRecoveryRead = await ask({ kind: 'GET_FRAMED_FORM', target });
+            if (postRecoveryRead?.kind === 'FRAMED_FORM' && !stopped()) {
+              registerDiscoveredFields(postRecoveryRead.fields);
+              verifiedFieldsSnapshot = postRecoveryRead.fields;
+            }
+          }
+        }
+        // Reconcile verified_filled records and done set strictly against observed final DOM values.
+        const remainingResets = detectFrameworkResets(lifecycle, verifiedFieldsSnapshot);
+        for (const { record, liveField } of remainingResets) {
+          done.delete(fieldKey(liveField));
+          setLifecycle(liveField, 'failed_after_recovery', {
+            reason: liveField.invalid || 'Field value was cleared or rejected by portal after write',
+            reasonCode: 'FINAL_DOM_MISMATCH',
+          });
+          setCheckpoint(record.fieldId, { verification: 'failed_dom_reconcile' }, liveField);
         }
       }
     }
@@ -1802,7 +2054,9 @@ async function fillApplication(
       if (stopped()) panel.notice(`Autofill stopped after ${count} completed fields.`);
       else if (count)
         panel.notice(
-          `✓ Autofilled ${count} field${count === 1 ? '' : 's'} — review before submitting.`
+          hasNextStep
+            ? `✓ Autofilled ${count} field${count === 1 ? '' : 's'} — review, advance to the next step, and run Autofill again.`
+            : `✓ Autofilled ${count} field${count === 1 ? '' : 's'} — review before submitting.`
         );
       else if (!resumeAttached) {
         const allHandled =
@@ -1842,12 +2096,61 @@ async function fillApplication(
         fields: Array.from(lifecycle.values()),
         metrics: computedMetrics,
       });
+      const summaryStats = (() => {
+        const recs = Array.from(lifecycle.values());
+        let requiredTotal = 0;
+        let requiredFilled = 0;
+        let optionalTotal = 0;
+        let optionalFilled = 0;
+        let newlyAutofilled = 0;
+        let preExistingFilled = 0;
+        let requiresReview = 0;
+        let missingInformation = 0;
+        let failed = 0;
+        for (const rec of recs) {
+          const isReq = inventory.get(rec.fieldId)?.required === true;
+          const isFilled = rec.state === 'verified_filled' || rec.state === 'preserved_existing';
+          if (isReq) {
+            requiredTotal += 1;
+            if (isFilled) requiredFilled += 1;
+          } else {
+            optionalTotal += 1;
+            if (isFilled) optionalFilled += 1;
+          }
+          if (rec.state === 'verified_filled') newlyAutofilled += 1;
+          else if (rec.state === 'preserved_existing') preExistingFilled += 1;
+          else if (rec.state === 'requires_review') requiresReview += 1;
+          else if (rec.state === 'missing_information') missingInformation += 1;
+          else if (
+            rec.state === 'failed_after_recovery' ||
+            rec.state === 'provider_timeout' ||
+            rec.state === 'option_not_available' ||
+            rec.state === 'stale_field'
+          ) {
+            failed += 1;
+          }
+        }
+        return {
+          requiredTotal,
+          requiredFilled,
+          requiredPercent: requiredTotal > 0 ? Math.round((requiredFilled / requiredTotal) * 100) : 100,
+          optionalTotal,
+          optionalFilled,
+          newlyAutofilled,
+          preExistingFilled,
+          requiresReview,
+          missingInformation,
+          failed,
+          resumeStatus: resumeStatusSummary.status,
+        };
+      })();
       panel.debugReport?.(
         sanitizeDebugReport({
           runId,
           timestamp: new Date(startedAt).toISOString(),
           urlOriginPath: target.url,
           resumeStatus: resumeStatusSummary,
+          completionSummary: summaryStats,
           domSummary: {
             rawControls: initialDomStats.rawControls || accessibleControlsEstimate,
             excludedByReason: initialDomStats.excluded as Record<string, number>,

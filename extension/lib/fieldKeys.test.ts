@@ -206,4 +206,20 @@ describe('matchFieldKey with a preamble', () => {
       ),
     ).toBe('Jawaharlal Nehru Technological University, Hyderabad');
   });
+
+  it('matches dial-code country options without parentheses and state abbreviations semantically', () => {
+    expect(matchFieldKey('Which U.S. State or Canadian Province do you reside in?*')).toBe('state');
+    expect(matchFieldKey('Which country do you currently reside in?')).toBe('country');
+    expect(matchFieldKey('Are you legally authorized to work in the United States?')).toBeNull();
+    expect(
+      offeredChoice('United States', ['United States +1', 'Afghanistan +93', 'United Kingdom +44'], 'Country*'),
+    ).toBe('United States +1');
+    expect(
+      offeredChoice(
+        'TX',
+        ['Alabama', 'California', 'New York', 'Texas'],
+        'Which U.S. State or Canadian Province do you reside in?*',
+      ),
+    ).toBe('Texas');
+  });
 });

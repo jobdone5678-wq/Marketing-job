@@ -659,4 +659,105 @@ test.describe('Universal ATS DOM discovery & autofill in real Chromium', () => {
     const evidence = await page.evaluate(() => window.__AUTOFILL_RUNTIME__.applicationCapture.applicationReceiptEvidence(document));
     expect(evidence).toMatch(/thank you for applying/i);
   });
+
+  test('handles multi-option pill buttons (excluding nav/submit), masked & year-only dates, manual clear protection, and Shadow DOM portal dropdowns', async ({ page }) => {
+    await page.setContent(`
+      <!doctype html>
+      <html>
+      <body>
+        <form id="portal-form">
+          <div role="radiogroup" aria-labelledby="np-label">
+            <span id="np-label">Notice period</span>
+            <button type="button" aria-pressed="false">Immediate</button>
+            <button type="button" aria-pressed="false">15 days</button>
+            <button type="button" aria-pressed="false">30 days</button>
+            <button type="button" aria-pressed="false">60 days</button>
+          </div>
+          <label for="start-date">Available Start Date</label>
+          <input id="start-date" type="date" />
+          <label for="grad-masked">Graduation Month</label>
+          <input id="grad-masked" type="text" placeholder="MM/YYYY" />
+          <label for="manual-note">Preferred city</label>
+          <input id="manual-note" type="text" value="Initial" />
+          <div id="shadow-host"></div>
+          <div id="shadow-portal" role="listbox" hidden>
+            <div role="option">Senior Engineer</div>
+          </div>
+          <div class="nav-actions">
+            <button type="button">Previous</button>
+            <button type="button">Next</button>
+            <button type="submit">Submit application</button>
+          </div>
+        </form>
+        <script>
+          document.querySelectorAll('[role="radiogroup"] button').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              document.querySelectorAll('[role="radiogroup"] button').forEach((b) => b.setAttribute('aria-pressed', 'false'));
+              btn.setAttribute('aria-pressed', 'true');
+            });
+          });
+          const host = document.getElementById('shadow-host');
+          const shadow = host.attachShadow({ mode: 'open' });
+          shadow.innerHTML = '<label for="srole">Role track</label><button id="srole" type="button" role="combobox" aria-controls="shadow-portal" aria-expanded="false">Select...</button>';
+          const trigger = shadow.getElementById('srole');
+          const portal = document.getElementById('shadow-portal');
+          trigger.addEventListener('click', () => {
+            trigger.setAttribute('aria-expanded', 'true');
+            portal.hidden = false;
+          });
+          portal.querySelector('[role="option"]').addEventListener('click', () => {
+            trigger.textContent = 'Senior Engineer';
+            trigger.setAttribute('aria-expanded', 'false');
+            portal.hidden = true;
+          });
+        </script>
+      </body>
+      </html>
+    `);
+    await injectRuntime(page);
+
+    const out = await page.evaluate(async () => {
+      const rt = window.__AUTOFILL_RUNTIME__;
+      const fields = rt.form.extractForm(document);
+      const pillOutcome = rt.form.fillByLabel(document, [{ label: 'Notice period', value: '30 days', choices: ['30 days'] }]);
+      // Year-only or Month+Year MUST NOT fabricate day 01 on <input type="date">.
+      const badDateOutcome = rt.form.fillByLabel(document, [{ label: 'Available Start Date', value: '2024-12' }]);
+      const maskedMonthOutcome = rt.form.fillByLabel(document, [{ label: 'Graduation Month', value: '2024-12' }]);
+      // Deliberate manual clear must block subsequent autofill even after React replaces node.
+      const manualInput = document.getElementById('manual-note');
+      manualInput.value = '';
+      rt.form.markUserEdited(manualInput);
+      const replacement = document.createElement('input');
+      replacement.id = 'manual-note';
+      replacement.type = 'text';
+      manualInput.replaceWith(replacement);
+      const afterClearOutcome = rt.form.fillByLabel(document, [{ label: 'Preferred city', value: 'Austin' }]);
+
+      await rt.combobox.open(document, 'Role track');
+      await rt.combobox.select(document, 'Role track', 'Senior Engineer');
+      const roleVerify = rt.combobox.verify(document, 'Role track', 'Senior Engineer');
+      return {
+        labels: fields.map((f) => f.label),
+        pillStatus: pillOutcome[0]?.status,
+        badDateStatus: badDateOutcome[0]?.status,
+        startDateVal: document.getElementById('start-date').value,
+        maskedMonthStatus: maskedMonthOutcome[0]?.status,
+        maskedMonthVal: document.getElementById('grad-masked').value,
+        afterClearStatus: afterClearOutcome[0]?.status,
+        manualReplacedVal: document.getElementById('manual-note').value,
+        roleVerify,
+      };
+    });
+
+    expect(out.labels).toContain('Notice period');
+    expect(out.labels).not.toContain('Next');
+    expect(out.pillStatus).toBe('filled');
+    expect(out.badDateStatus).toBe('no_option');
+    expect(out.startDateVal).toBe('');
+    expect(out.maskedMonthStatus).toBe('filled');
+    expect(out.maskedMonthVal).toBe('12/2024');
+    expect(out.afterClearStatus).toBe('not_fillable');
+    expect(out.manualReplacedVal).toBe('');
+    expect(out.roleVerify.status).toBe('verified');
+  });
 });

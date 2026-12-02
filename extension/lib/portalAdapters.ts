@@ -4,7 +4,8 @@
  * discovery yields nothing. Never hardcodes portal allowlists.
  */
 
-import { collapse } from './comboWidget';
+import { collapse, isOnScreen } from './comboWidget';
+import { queryFormDom } from './formDom';
 import type { Fillable } from './form';
 
 const REPEATED_CONTAINER =
@@ -13,12 +14,14 @@ const REPEATED_CONTAINER =
 /** Fallback question label for portals that detach labels from controls in custom wrappers. */
 export function adapterQuestionLabel(el: Fillable): string {
   const row = el.closest(
-    '[data-automation-id^="formField"], [data-automation-id="promptField"], .iCIMS_FormRow, .field-wrapper, [data-qa="field"]',
+    '[data-automation-id^="formField"], [data-automation-id="promptField"], .iCIMS_FormRow, .field-wrapper, [data-qa="field"], li.application-question, .custom-question',
   );
   if (!row) return '';
-  const candidates = row.querySelectorAll(
-    '[data-automation-id="formLabel"], [data-automation-id="promptLabel"], .iCIMS_FieldLabel, .field-label, .control-label',
-  );
+  const candidates = Array.from(
+    row.querySelectorAll(
+      '[data-automation-id="formLabel"], [data-automation-id="promptLabel"], .iCIMS_FieldLabel, .field-label, .control-label, .application-label',
+    ),
+  ).filter((node) => !node.querySelector('input:not([type="hidden"]), select, textarea, [role="combobox"]'));
   if (candidates.length !== 1) return '';
   return collapse(candidates[0]?.textContent);
 }
@@ -73,4 +76,113 @@ export function adapterSectionRepeatIndex(el: Fillable, section: string): number
   if (siblings.length <= 1) return undefined;
   const idx = siblings.indexOf(host);
   return idx >= 0 ? idx : undefined;
+}
+
+export type RepeatableSectionKind = 'work_experience' | 'education';
+
+export interface RepeatableSectionInfo {
+  kind: RepeatableSectionKind;
+  existingCount: number;
+  addAvailable: boolean;
+}
+
+const SECTION_KEYWORDS: Record<RepeatableSectionKind, RegExp> = {
+  work_experience: /\b(?:work\s+experience|employment(?:\s+history)?|experience|positions?)\b/i,
+  education: /\b(?:education|academic\s+history|schools?|degrees?)\b/i,
+};
+
+const ADD_SECTION_BUTTON = /^(?:add|add another|\+\s*add)(?:\s+(?:work\s+)?(?:experience|employment|position|education|school|degree))?$/i;
+
+function classifySectionKind(text: string): RepeatableSectionKind | null {
+  if (SECTION_KEYWORDS.education.test(text)) return 'education';
+  if (SECTION_KEYWORDS.work_experience.test(text)) return 'work_experience';
+  return null;
+}
+
+function findScopedAddButton(doc: Document, kind: RepeatableSectionKind): { button: HTMLButtonElement; container: Element } | null {
+  const buttons = queryFormDom<HTMLButtonElement>(doc, 'button').filter(
+    (btn) => !btn.disabled && btn.getAttribute('aria-disabled') !== 'true' && isOnScreen(btn),
+  );
+  for (const btn of buttons) {
+    const label = collapse(btn.textContent || btn.getAttribute('aria-label'));
+    if (!ADD_SECTION_BUTTON.test(label)) continue;
+    const explicitKind = classifySectionKind(label);
+    if (explicitKind && explicitKind !== kind) continue;
+    const sectionBox =
+      btn.closest(
+        '[data-automation-id*="workExperience" i], [data-automation-id*="education" i], fieldset, section, [role="region"], [data-section]',
+      ) ?? btn.parentElement;
+    if (!sectionBox) continue;
+    const heading = collapse(
+      sectionBox.querySelector('h1, h2, h3, h4, h5, h6, legend, [role="heading"], [data-automation-id="sectionHeader"]')?.textContent ??
+        sectionBox.getAttribute('aria-label') ??
+        sectionBox.getAttribute('data-automation-id'),
+    );
+    const boxKind = classifySectionKind(`${heading} ${sectionBox.getAttribute('data-automation-id') ?? ''}`);
+    if (explicitKind === kind || boxKind === kind) {
+      return { button: btn, container: sectionBox };
+    }
+  }
+  return null;
+}
+
+function countRepeatedCards(container: Element, kind: RepeatableSectionKind): number {
+  const selector =
+    kind === 'work_experience'
+      ? '[data-automation-id*="workExperience-" i], [data-automation-id*="workExperiencePanel" i], fieldset, [data-repeatable-item]'
+      : '[data-automation-id*="education-" i], [data-automation-id*="educationPanel" i], fieldset, [data-repeatable-item]';
+  const cards = Array.from(container.querySelectorAll(selector)).filter((node) => {
+    if (node === container) return false;
+    return node.querySelector('input:not([type="hidden"]), select, textarea, [role="combobox"]') !== null;
+  });
+  return cards.length;
+}
+
+/** Detects repeatable Work Experience and Education sections and whether an Add button is available. */
+export function detectRepeatableSections(doc: Document): RepeatableSectionInfo[] {
+  const results: RepeatableSectionInfo[] = [];
+  for (const kind of ['work_experience', 'education'] as const) {
+    const hit = findScopedAddButton(doc, kind);
+    if (!hit) continue;
+    results.push({
+      kind,
+      existingCount: countRepeatedCards(hit.container, kind),
+      addAvailable: true,
+    });
+  }
+  return results;
+}
+
+/** Clicks an explicit Add / Add Another button for `kind` and waits for a new card row to mount. */
+export async function clickAddSectionRow(doc: Document, kind: RepeatableSectionKind, waitMs = 1000): Promise<boolean> {
+  const hit = findScopedAddButton(doc, kind);
+  if (!hit) return false;
+  const beforeInputs = hit.container.querySelectorAll('input:not([type="hidden"]), select, textarea, [role="combobox"]').length;
+  const beforeCards = countRepeatedCards(hit.container, kind);
+  hit.button.click();
+  const pollMs = 25;
+  for (let waited = 0; waited < waitMs; waited += pollMs) {
+    const afterInputs = hit.container.querySelectorAll('input:not([type="hidden"]), select, textarea, [role="combobox"]').length;
+    const afterCards = countRepeatedCards(hit.container, kind);
+    if (afterInputs > beforeInputs || afterCards > beforeCards) return true;
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+  return (
+    hit.container.querySelectorAll('input:not([type="hidden"]), select, textarea, [role="combobox"]').length > beforeInputs ||
+    countRepeatedCards(hit.container, kind) > beforeCards
+  );
+}
+
+/**
+ * True when the active step exposes an explicit Next / Save & Continue wizard
+ * action (never matches final Submit buttons).
+ */
+export function hasWizardNextButton(doc: Document): boolean {
+  const NEXT_LABEL = /^(?:next|continue|save\s*(?:&|and)\s*continue|next step|review)$/i;
+  const SUBMIT_LABEL = /\b(?:submit|send application|apply now|finish application)\b/i;
+  return queryFormDom<HTMLButtonElement>(doc, 'button, input[type="button"], input[type="submit"]').some((el) => {
+    if (el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true' || !isOnScreen(el)) return false;
+    const label = collapse(el instanceof HTMLInputElement ? el.value : el.textContent || el.getAttribute('aria-label'));
+    return Boolean(label) && NEXT_LABEL.test(label) && !SUBMIT_LABEL.test(label);
+  });
 }

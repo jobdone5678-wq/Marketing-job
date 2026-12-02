@@ -159,6 +159,8 @@ export default defineBackground(() => {
         return attachSavedResumeInFrame(message);
       case 'ATTACH_TAILORED_CV':
         return attachTailoredCV(message.jobSlug);
+      case 'EXPAND_REPEATABLE_SECTION':
+        return expandRepeatableSectionInFrame(message);
       default:
         return undefined;
     }
@@ -217,6 +219,8 @@ async function readFramedForm(target?: AutofillTarget): Promise<RuntimeMessage> 
   const uploads: FramedUpload[] = [];
   const applicationPages: NonNullable<Extract<RuntimeMessage, { kind: 'FRAMED_FORM' }>['applicationPages']> = [];
   const statsParts: DomScanStats[] = [];
+  const repeatableSections: NonNullable<Extract<RuntimeMessage, { kind: 'FRAMED_FORM' }>['repeatableSections']> = [];
+  let hasNextStep = false;
   let easyApply = false;
   let resumeStep = false;
   let sent = false;
@@ -225,8 +229,10 @@ async function readFramedForm(target?: AutofillTarget): Promise<RuntimeMessage> 
     if (reply?.kind !== 'FORM') return;
     if (reply.applicationPage) applicationPages.push({ ...reply.applicationPage, frame });
     if (reply.domStats) statsParts.push(reply.domStats);
+    for (const sec of reply.repeatableSections ?? []) repeatableSections.push({ ...sec, frame });
     for (const field of reply.fields) fields.push({ ...field, frame });
     for (const upload of reply.uploads) uploads.push({ ...upload, frame });
+    hasNextStep ||= reply.hasNextStep === true;
     easyApply ||= reply.easyApply === true;
     resumeStep ||= reply.resumeStep === true;
     sent ||= reply.sent === true;
@@ -242,6 +248,8 @@ async function readFramedForm(target?: AutofillTarget): Promise<RuntimeMessage> 
     sent,
     closed,
     applicationPages,
+    ...(hasNextStep ? { hasNextStep } : {}),
+    ...(repeatableSections.length ? { repeatableSections } : {}),
     ...(domStats ? { domStats } : {}),
   };
 }
@@ -367,6 +375,21 @@ async function attachSavedResumeInFrame(message: Extract<RuntimeMessage, { kind:
     reasonCode: 'missing_file_input',
     reason: 'Application frame did not respond to resume attachment.',
   };
+}
+
+async function expandRepeatableSectionInFrame(
+  message: Extract<RuntimeMessage, { kind: 'EXPAND_REPEATABLE_SECTION' }>,
+): Promise<RuntimeMessage> {
+  const tabId = await activeTabId(message.target);
+  if (tabId !== null) {
+    try {
+      const reply = (await browser.tabs.sendMessage(tabId, message, { frameId: message.frame })) as RuntimeMessage | undefined;
+      if (reply?.kind === 'EXPAND_REPEATABLE_SECTION_RESULT') return reply;
+    } catch {
+      // The application frame may have navigated or closed.
+    }
+  }
+  return { kind: 'EXPAND_REPEATABLE_SECTION_RESULT', added: false };
 }
 
 /** How long a download may sit unresolved before `resolveDownloadedPath` gives up — bounds

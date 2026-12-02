@@ -23,6 +23,10 @@ export type FieldLifecycleState =
   | 'requires_review'
   | 'unsupported'
   | 'blocked_dependency'
+  | 'blocked'
+  | 'provider_timeout'
+  | 'stale_field'
+  | 'option_not_available'
   | 'failed_after_recovery'
   | 'cancelled';
 

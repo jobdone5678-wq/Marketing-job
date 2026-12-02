@@ -52,6 +52,7 @@ export function scopeToApplication<T extends { frame: number; form: number; appl
 export function planLabelFills(
   fields: Array<{
     fieldId?: string;
+    fieldFingerprint?: string;
     label: string;
     frame?: number;
     form?: number;
@@ -66,12 +67,12 @@ export function planLabelFills(
   const asked = new Set<string>();
   const fills: LabelFill[] = [];
   for (const field of fields) {
-    const { fieldId, label, frame, form } = field;
+    const { fieldId, fieldFingerprint, label, frame, form } = field;
     const value = confirmedFieldValue(label, values, authorizedCountries, field);
     const dedupeKey = fieldId ? `${frame ?? 0}:${fieldId}` : normalizeLabel(label);
     if (!value || asked.has(dedupeKey)) continue;
     asked.add(dedupeKey);
-    fills.push({ ...(fieldId ? { fieldId } : {}), label, value, frame, form });
+    fills.push({ ...(fieldId ? { fieldId } : {}), ...(fieldFingerprint ? { fieldFingerprint } : {}), label, value, frame, form });
   }
   return fills;
 }

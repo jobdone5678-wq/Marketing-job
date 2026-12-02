@@ -29,7 +29,11 @@ export function comboOptionNodes(el: Element): Element[] {
   const ariaOptions = Array.from(listbox.querySelectorAll('[role="option"]'));
   const rawOptions = ariaOptions.length
     ? ariaOptions
-    : Array.from(listbox.querySelectorAll('[class*="option" i]:not([role])'));
+    : Array.from(
+        listbox.querySelectorAll(
+          '[class*="option" i]:not([role]):not([class*="no-options" i]):not([class*="noOptions" i]):not([class*="menu-notice" i])',
+        ),
+      );
   return rawOptions.filter(
     (option) => option.getAttribute('aria-disabled') !== 'true' &&
       !(option instanceof HTMLButtonElement && option.type === 'submit' && option.form) &&
@@ -49,16 +53,22 @@ export function comboOptionNodes(el: Element): Element[] {
 export function comboListbox(el: Element): Element | null {
   const owner = el.closest(COMBO_WIDGET);
   const root = idRoot(el);
+  const doc = el.ownerDocument;
+  const resolveById = (id: string): HTMLElement | null => {
+    const local = root.getElementById(id);
+    if (local) return local;
+    return root !== doc ? doc.getElementById(id) : null;
+  };
   const ids = [el, owner].flatMap((node) =>
     [node?.getAttribute('aria-controls'), node?.getAttribute('aria-owns')].flatMap((value) => value?.split(/\s+/) ?? []),
   ).filter(Boolean);
-  const named = ids.map((id) => root.getElementById(id)).filter((node): node is HTMLElement => !!node);
+  const named = ids.map(resolveById).filter((node): node is HTMLElement => !!node);
   const listbox = named.find((n) => n.getAttribute('role') === 'listbox' || n.querySelector('[role="option"]'));
   if (listbox) return listbox;
   const ownerBox = owner?.querySelector('[role="listbox"]');
   if (ownerBox) return ownerBox;
   if (el.id) {
-    const reactSelectBox = root.getElementById(`react-select-${el.id}-listbox`);
+    const reactSelectBox = resolveById(`react-select-${el.id}-listbox`);
     if (reactSelectBox) return reactSelectBox;
   }
   for (let box = el.parentElement, depth = 0; box && depth < 4; box = box.parentElement, depth++) {
@@ -68,7 +78,16 @@ export function comboListbox(el: Element): Element | null {
   }
   const expanded = el.getAttribute('aria-expanded') === 'true' || owner?.getAttribute('aria-expanded') === 'true';
   if (expanded) {
-    const scopeRoot = root instanceof Document ? root.body ?? root.documentElement : root;
+    const otherExpanded = Array.from(doc.querySelectorAll('[aria-expanded="true"]')).some(
+      (candidate) =>
+        candidate !== el &&
+        candidate !== owner &&
+        !candidate.contains(el) &&
+        !el.contains(candidate) &&
+        candidate.matches(COMBO_WIDGET),
+    );
+    if (otherExpanded) return null;
+    const scopeRoot = root instanceof Document ? root.body ?? root.documentElement : doc.body ?? doc.documentElement;
     const visiblePortals = Array.from(scopeRoot?.querySelectorAll('[role="listbox"]') ?? []).filter((candidate) => {
       if (!isOnScreen(candidate)) return false;
       const candidateOwner = candidate.closest(COMBO_WIDGET);
@@ -78,6 +97,46 @@ export function comboListbox(el: Element): Element | null {
       return true;
     });
     if (visiblePortals.length === 1) return visiblePortals[0] ?? null;
+  }
+  return null;
+}
+
+/**
+ * Resolves an editable search `<input>` owned by an opened button-triggered
+ * dropdown popup (e.g., Workday, Ashby, Select2). Never selects an unrelated
+ * search input elsewhere on the page.
+ */
+export function comboSearchInput(el: Element): HTMLInputElement | null {
+  const owner = el.closest(COMBO_WIDGET);
+  const root = idRoot(el);
+  const doc = el.ownerDocument;
+  const resolveById = (id: string): HTMLElement | null => {
+    const local = root.getElementById(id);
+    if (local) return local;
+    return root !== doc ? doc.getElementById(id) : null;
+  };
+  const listbox = comboListbox(el);
+  const containers: Element[] = [];
+  if (listbox) {
+    const popup = listbox.closest('[role="dialog"], [data-automation-id*="popup" i], [class*="menu" i], [class*="dropdown" i], [class*="popover" i]');
+    if (popup && !popup.matches('form, body')) containers.push(popup);
+    containers.push(listbox);
+  }
+  const ids = [el, owner].flatMap((node) =>
+    [node?.getAttribute('aria-controls'), node?.getAttribute('aria-owns')].flatMap((value) => value?.split(/\s+/) ?? []),
+  ).filter(Boolean);
+  for (const id of ids) {
+    const controlled = resolveById(id);
+    if (controlled && !containers.includes(controlled)) containers.push(controlled);
+  }
+  for (const container of containers) {
+    if (!isOnScreen(container)) continue;
+    const inputs = Array.from(
+      container.querySelectorAll<HTMLInputElement>(
+        'input[type="search"], input[type="text"], input:not([type]), input[role="searchbox"], input[role="combobox"]',
+      ),
+    ).filter((input) => !input.disabled && !input.readOnly && isOnScreen(input) && input !== el);
+    if (inputs.length === 1) return inputs[0] ?? null;
   }
   return null;
 }
@@ -129,7 +188,7 @@ export const COMBO_TRIGGER = '[role="combobox"], [aria-haspopup="listbox"]';
 export const comboQueries = new WeakMap<HTMLInputElement, string>();
 
 export function isChoicePlaceholder(text: string): boolean {
-  return /^(?:(?:please\s+)?(?:select|choose)(?:\s+(?:one|an?\s+option|(?:a|your)\s+(?:country|state|location)))?|[-–—]+)\s*(?:\.{2,}|…)?$/i.test(text);
+  return /^(?:(?:please\s+)?(?:select|choose)(?:\s+(?:one|an?\s+option|(?:a|an|your)\s+[a-z][a-z\s]{1,24}|country|state|location|university|school|college|degree|major|employer|company|option|role))?|[-–—]+)\s*(?:\.{2,}|…)?$/i.test(text);
 }
 
 // react-select's rendered value and placeholder, by the emotion class names it

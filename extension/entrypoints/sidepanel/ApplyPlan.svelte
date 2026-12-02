@@ -206,6 +206,12 @@
       <div class="debug-body">
         <div class="debug-stats">
           <span>Run: <code>{autofillDebugReport.runId.slice(0, 8)}</code></span>
+          {#if autofillDebugReport.completionSummary}
+            <span>Req: {autofillDebugReport.completionSummary.requiredFilled}/{autofillDebugReport.completionSummary.requiredTotal} ({autofillDebugReport.completionSummary.requiredPercent}%)</span>
+            <span>New: {autofillDebugReport.completionSummary.newlyAutofilled}</span>
+            <span>Existing: {autofillDebugReport.completionSummary.preExistingFilled}</span>
+            <span>Review: {autofillDebugReport.completionSummary.requiresReview + autofillDebugReport.completionSummary.missingInformation}</span>
+          {/if}
           <span>Plan: {autofillDebugReport.metrics.planningCoverage}%</span>
           <span>Complete: {autofillDebugReport.metrics.overallFieldCompletionRate}%</span>
           <span>Resume: {autofillDebugReport.resumeStatus.status}</span>

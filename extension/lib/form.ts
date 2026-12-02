@@ -21,23 +21,41 @@ import { demographicKey, isCommunitySelfIdQuestion } from '../../src/lib/profile
 import { asksVisaSponsorship, binaryChoice, formatAuthorizedCountries, matchChoice, matchFieldKey, normalizeLabel, workAuthorizationCountry } from './fieldKeys';
 
 const userEditedControls = new WeakSet<Element>();
+const userEditedFingerprints = new WeakMap<Document, Set<string>>();
+const elementFingerprints = new WeakMap<Element, string>();
 const confirmedUnchecked = new WeakSet<Element>();
 let snapshotSeq = 0;
 
-/** Marks a DOM control as edited by the user so autofill will not overwrite it. */
+function recordFingerprintEdited(el: Element): void {
+  const fp = elementFingerprints.get(el);
+  if (!fp) return;
+  let set = userEditedFingerprints.get(el.ownerDocument);
+  if (!set) {
+    set = new Set<string>();
+    userEditedFingerprints.set(el.ownerDocument, set);
+  }
+  set.add(fp);
+}
+
+/** Marks a DOM control as edited or deliberately cleared by the user so autofill will not overwrite it. */
 export function markUserEdited(el: Element): void {
   userEditedControls.add(el);
+  recordFingerprintEdited(el);
   confirmedUnchecked.delete(el);
 }
 
-/** Clears the user-edited flag on a DOM control (e.g. when emptied by the user). */
+/** Clears the user-edited flag on a DOM control (for explicit test or session resets). */
 export function clearUserEdited(el: Element): void {
   userEditedControls.delete(el);
+  const fp = elementFingerprints.get(el);
+  if (fp) userEditedFingerprints.get(el.ownerDocument)?.delete(fp);
 }
 
-/** Returns true when a DOM control was marked as user-edited. */
-export function isUserEdited(el: Element): boolean {
-  return userEditedControls.has(el);
+/** Returns true when a DOM control (or its stable fingerprint across re-renders) was manually edited or cleared. */
+export function isUserEdited(el: Element, fingerprint?: string): boolean {
+  if (userEditedControls.has(el)) return true;
+  const fp = fingerprint ?? elementFingerprints.get(el);
+  return Boolean(fp && userEditedFingerprints.get(el.ownerDocument)?.has(fp));
 }
 
 export type Fillable = HTMLElement;
@@ -56,17 +74,22 @@ function buttonOptionLabel(btn: HTMLButtonElement): string {
   return collapse(btn.textContent) || collapse(btn.getAttribute('aria-label'));
 }
 
+const ACTION_BUTTON_LABELS =
+  /^(?:next|previous|prev|back|continue|save(?:\s*(?:&|and)\s*continue)?|submit|apply(?:\s+now)?|cancel|close|dismiss|add(?:\s+another)?|remove|delete|upload|attach|browse|choose file|reset|clear|edit|done|skip|sign in|log in|login|register)$/i;
+
 function isSafeSegmentedButton(btn: HTMLButtonElement): boolean {
   if (btn.matches(':disabled') || btn.closest('[aria-disabled="true"]')) return false;
   if (isHidden(btn)) return false;
   if (isComboWidget(btn) || choiceType(btn)) return false;
   if (!isSafeChoiceButton(btn)) return false;
-  const norm = normalizeLabel(buttonOptionLabel(btn));
-  return norm === 'yes' || norm === 'no';
+  const label = buttonOptionLabel(btn);
+  const norm = normalizeLabel(label);
+  if (!norm || norm.length > 60 || ACTION_BUTTON_LABELS.test(norm)) return false;
+  return true;
 }
 
 function isBooleanButtonsQuestion(controls: Fillable[]): boolean {
-  return controls.length === 2 &&
+  return controls.length >= 2 &&
     controls.every((el) => el instanceof HTMLButtonElement && !isComboWidget(el) && !choiceType(el));
 }
 
@@ -111,6 +134,15 @@ function fillableExclusionReason(el: Fillable, includeUnavailable: boolean, easy
   if (el instanceof HTMLButtonElement && choiceType(el) && !isSafeChoiceButton(el)) return 'unsafe_choice_button';
   if (easyApply && isStoredResumeChoice(el)) return 'stored_resume_choice';
   if (el instanceof HTMLInputElement && SKIP_TYPES.has(el.type)) return 'non_fillable_type';
+  if (el.getAttribute('aria-hidden') === 'true' || el.closest('[aria-hidden="true"]')) return 'hidden';
+  if (
+    el instanceof HTMLInputElement &&
+    el.tabIndex < 0 &&
+    !isComboWidget(el) &&
+    el.closest('[class*="select" i]')?.querySelector('[role="combobox"], [aria-autocomplete]')
+  ) {
+    return 'hidden';
+  }
   if (isHidden(el)) return 'hidden';
   if (el instanceof HTMLButtonElement && !el.matches(COMBO_TRIGGER) && !choiceType(el) && booleanButtonGroup(el) === null) {
     return 'non_boolean_button';
@@ -121,7 +153,7 @@ function fillableExclusionReason(el: Fillable, includeUnavailable: boolean, easy
 /** Collects fillable controls together with raw/excluded control diagnostics. */
 export function collectFillableWithStats(doc: Document, includeUnavailable = false): { fillable: Fillable[]; stats: DomScanStats } {
   const easyApply = easyApplyDialog(doc);
-  const all = queryFormDom<Fillable>(easyApply ?? doc, `input, select, textarea, button, ${EDITOR}, ${COMBO_TRIGGER}, ${CHOICES}`);
+  const all = queryFormDom<Fillable>(easyApply ?? doc, `input, select, textarea, button, [role="spinbutton"], ${EDITOR}, ${COMBO_TRIGGER}, ${CHOICES}`);
   const excluded: Partial<Record<DomExclusionReason, number>> = {};
   const fillable: Fillable[] = [];
   for (const el of all) {
@@ -270,7 +302,7 @@ function groupOf(el: Fillable): { container: Element; question: string; key: str
   return group ? { ...group, key: `${type} ${name}` } : null;
 }
 
-/** Segmented [Yes] / [No] button pair beneath a question prompt or labelled container. */
+/** Segmented choice pill or button group ([Yes]/[No] or multi-option selection pills with positive group evidence). */
 function booleanButtonGroup(el: HTMLButtonElement): { container: Element; question: string } | null {
   if (!isSafeSegmentedButton(el)) return null;
   for (let container = el.parentElement; container && !container.matches('form, body, [role="dialog"]'); container = container.parentElement) {
@@ -279,10 +311,21 @@ function booleanButtonGroup(el: HTMLButtonElement): { container: Element; questi
       (btn) => !btn.matches(':disabled') && !btn.closest('[aria-disabled="true"]') && !isHidden(btn),
     );
     if (buttons.length < 2) continue;
-    if (buttons.length !== 2) break;
+    if (buttons.length > 12) break;
     if (!buttons.every(isSafeSegmentedButton)) break;
     const norms = new Set(buttons.map((btn) => normalizeLabel(buttonOptionLabel(btn))));
-    if (!norms.has('yes') || !norms.has('no')) break;
+    if (norms.size !== buttons.length) break;
+    const isBinaryYesNo = buttons.length === 2 && norms.has('yes') && norms.has('no');
+    const hasChoiceContainerSemantics =
+      container.matches('fieldset, [role="radiogroup"], [role="group"]') ||
+      buttons.some(
+        (btn) =>
+          btn.hasAttribute('aria-pressed') ||
+          btn.hasAttribute('aria-checked') ||
+          btn.hasAttribute('data-selected') ||
+          btn.hasAttribute('data-active') ||
+          btn.hasAttribute('data-checked'),
+      );
 
     const first = buttons[0];
     if (!first) break;
@@ -295,6 +338,7 @@ function booleanButtonGroup(el: HTMLButtonElement): { container: Element; questi
       collapse(Array.from(container.children).find((c) => c.tagName === 'LEGEND')?.textContent);
 
     let question = ariaQuestion;
+    let explicitPromptHeading = Boolean(ariaQuestion);
     if (!question) {
       const beforeBranch: Element[] = [];
       for (const child of Array.from(container.children)) {
@@ -308,8 +352,9 @@ function booleanButtonGroup(el: HTMLButtonElement): { container: Element; questi
           return Boolean(text) && !norms.has(normalizeLabel(text));
         });
       question = collapse(heading?.textContent);
+      explicitPromptHeading = Boolean(heading && (heading.matches('label, legend, h1, h2, h3, h4, h5, h6') || /\?\s*\*?$/.test(question)));
     }
-    if (!question) {
+    if (!question && isBinaryYesNo) {
       const prefix: string[] = [];
       for (const node of container.childNodes) {
         if (node === branch || node.contains(first)) break;
@@ -322,11 +367,13 @@ function booleanButtonGroup(el: HTMLButtonElement): { container: Element; questi
       const parent = container.parentElement;
       const canWalkUp = Boolean(parent && !parent.matches('form, body, [role="dialog"]') &&
         !parent.querySelector('input:not([type="hidden"]), select, textarea, [role="combobox"], [role="radio"], [role="checkbox"]') &&
-        parent.querySelectorAll('button').length === 2);
+        parent.querySelectorAll('button').length === buttons.length);
       if (!canWalkUp) {
-        question = precedingPrompt(container, (text) => /\?\s*\*?$/.test(text));
+        question = precedingPrompt(container, (text) => /\?\s*\*?$/.test(text) || hasChoiceContainerSemantics);
+        if (question && /\?\s*\*?$/.test(question)) explicitPromptHeading = true;
       }
     }
+    if (!isBinaryYesNo && !hasChoiceContainerSemantics && !explicitPromptHeading) continue;
     if (question && question.length <= 2000 && !norms.has(normalizeLabel(question))) {
       return { container, question };
     }
@@ -374,8 +421,8 @@ function questionBeforeOptions(el: Fillable): { container: Element; question: st
       /\?\s*(?:\*\s*)?(?:please select all that apply\.?\s*)?$/i.test(text) ||
       (checkboxList && isDemographicPrompt(text)) ||
       ((sameName || checkboxList) &&
-        sibling.matches('label, legend, h1, h2, h3, h4, h5, h6, [role="heading"]') &&
-        text.length <= 300 &&
+        sibling.matches('label, legend, h1, h2, h3, h4, h5, h6, [role="heading"], .application-label') &&
+        text.length <= 400 &&
         !labels.has(normalizeLabel(text)) &&
         !/^(?:(?:please\s+)?select\s+all\s+that\s+apply\.?|error|invalid|required|loading|optional)$/i.test(text));
     const prefix: string[] = [];
@@ -472,6 +519,12 @@ export function extractForm(doc: Document): FormField[] {
     if (applicationForms[field.form]) field.applicationForm = true;
     field.snapshotId = snapshotId;
     field.fieldId = assignUniqueFieldId(q, field, seenFieldIds);
+    const fingerprint = computeControlFingerprint(q.controls[0], field);
+    field.fieldFingerprint = fingerprint;
+    for (const c of q.controls) elementFingerprints.set(c, fingerprint);
+    if (!field.userEdited && q.controls.some((c) => isUserEdited(c, fingerprint))) {
+      field.userEdited = true;
+    }
     return field;
   });
   // Upload-free screening steps often expose only their questions as application evidence.
@@ -484,6 +537,22 @@ export function extractForm(doc: Document): FormField[] {
   }
   annotateParentFieldIds(questions, fields);
   return fields;
+}
+
+function computeControlFingerprint(el: Fillable, field: FormField): string {
+  const autoId = el.getAttribute('data-automation-id')?.trim() ?? '';
+  const nameAttr = el.getAttribute('name')?.trim() ?? '';
+  const idAttr = el.id?.trim() ?? '';
+  // Omit pure numeric/hash suffixes that shift across renders.
+  const stableId = idAttr && !/^(?:react-select-\d+|:\w+:|ember\d+|\d+)$/.test(idAttr) ? idAttr : '';
+  return [
+    `f${field.form}`,
+    normalizeLabel(field.section ?? ''),
+    field.sectionIndex !== undefined ? `s${field.sectionIndex}` : 's0',
+    normalizeLabel(field.label).slice(0, 80),
+    field.widgetType ?? field.tag,
+    autoId || nameAttr || stableId || 'anon',
+  ].join('|');
 }
 
 function assignUniqueFieldId(
@@ -583,7 +652,13 @@ function uploadInputs(doc: Document) {
     .map((input) => {
       const label = [extractLabel(input), input.name, input.id].join(' ')
         .normalize('NFD').replace(/\p{M}/gu, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ');
-      const resume = /\b(?:resume|curriculum vitae|cv|lebenslauf)\b/i.test(label) &&
+      const isAutofillDropzone =
+        !input.required &&
+        !input.id &&
+        !input.name &&
+        Boolean(input.closest('[class*="autofill-pane" i], [class*="autofillPane" i]'));
+      const resume = !isAutofillDropzone &&
+        /\b(?:resume|curriculum vitae|cv|lebenslauf)\b/i.test(label) &&
         !/\b(?:cover letter|coverletter|references?|transcript|portfolio)\b/i.test(label);
       return { input, form: formIndex(input, forms), resume };
     })
@@ -616,28 +691,79 @@ export interface ResumeAttachmentOutcome {
   reason?: string;
 }
 
-/**
- * Attaches the caller's saved file to the one résumé input in the named form
- * with explicit verification and granular failure diagnostics.
- */
-export function attachSavedResumeDetailed(
+function collectResumeUploadAncestors(input: HTMLInputElement): Element[] {
+  const container =
+    input.closest('.field, [class*="upload" i], [class*="resume" i], [class*="file" i]') ?? input.parentElement;
+  const ancestors: Element[] = [];
+  for (let box: Element | null = container; box && !box.matches('form, body'); box = box.parentElement) {
+    if (box.querySelectorAll('input[type="file"]').length > 1) break;
+    ancestors.push(box);
+  }
+  return ancestors;
+}
+
+function evaluateResumeUploadState(
+  input: HTMLInputElement,
+  ancestors: Element[],
+  fileName: string,
+  fileSize: number,
+): ResumeAttachmentOutcome | null {
+  if (input.getAttribute('aria-invalid') === 'true') {
+    return { status: 'failed', reasonCode: 'portal_upload_rejected', reason: 'Portal marked resume input invalid.' };
+  }
+  const connectedBoxes = ancestors.filter((box) => box.isConnected && box.querySelectorAll('input[type="file"]').length <= 1);
+  for (const box of connectedBoxes) {
+    const alertEl = box.querySelector('[role="alert"], [class*="error" i]:not(input)');
+    const text = collapse(alertEl?.textContent);
+    if (
+      alertEl &&
+      (!(alertEl instanceof HTMLElement) || !isHidden(alertEl)) &&
+      text &&
+      /\b(?:invalid|unsupported|failed|error|rejected|too large)\b/i.test(text)
+    ) {
+      return { status: 'failed', reasonCode: 'portal_upload_rejected', reason: text };
+    }
+  }
+
+  const observed = input.files?.[0];
+  if (input.isConnected && observed?.name === fileName && observed.size === fileSize) {
+    return { status: 'attached' };
+  }
+
+  for (const box of connectedBoxes) {
+    if (
+      (box.textContent ?? '').includes(fileName) ||
+      Array.from(box.querySelectorAll('button')).some(
+        (b) => !isHidden(b) && /\b(?:remove|delete|clear)\b/i.test(`${b.textContent ?? ''} ${b.getAttribute('aria-label') ?? ''}`),
+      )
+    ) {
+      return { status: 'attached' };
+    }
+  }
+
+  return null;
+}
+
+function dispatchSavedResumeUpload(
   doc: Document,
   form: number,
   resume: SavedResumeFile,
-): ResumeAttachmentOutcome {
+):
+  | { immediate: ResumeAttachmentOutcome }
+  | { input: HTMLInputElement; ancestors: Element[]; file: File } {
   const matches = uploadInputs(doc).filter((entry) => entry.form === form && entry.resume);
   if (matches.length === 0) {
-    return { status: 'unavailable', reasonCode: 'missing_file_input', reason: 'No matching resume file input found.' };
+    return { immediate: { status: 'unavailable', reasonCode: 'missing_file_input', reason: 'No matching resume file input found.' } };
   }
   const visible = matches.filter((entry) => !isHidden(entry.input));
   const input = matches.length === 1 ? matches[0]?.input : visible.length === 1 ? visible[0]?.input : undefined;
   if (!input) {
-    return { status: 'unavailable', reasonCode: 'ambiguous_upload_target', reason: 'Multiple resume inputs found in form.' };
+    return { immediate: { status: 'unavailable', reasonCode: 'ambiguous_upload_target', reason: 'Multiple resume inputs found in form.' } };
   }
   if (!input.isConnected) {
-    return { status: 'unavailable', reasonCode: 'missing_file_input', reason: 'Resume input detached before upload.' };
+    return { immediate: { status: 'unavailable', reasonCode: 'missing_file_input', reason: 'Resume input detached before upload.' } };
   }
-  if (input.files?.length) return { status: 'already_attached' };
+  if (input.files?.length) return { immediate: { status: 'already_attached' } };
 
   const accepted = input.accept.toLowerCase().split(',').map((entry) => entry.trim()).filter(Boolean);
   const mime = resume.mimeType.toLowerCase();
@@ -647,24 +773,25 @@ export function attachSavedResumeDetailed(
       entry.endsWith('/*') ? mime.startsWith(entry.slice(0, -1)) : entry === mime,
   )) {
     return {
-      status: 'incompatible',
-      reasonCode: 'incompatible_file_type',
-      reason: `Portal accepts ${input.accept || 'other file types'}, not ${resume.filename}.`,
+      immediate: {
+        status: 'incompatible',
+        reasonCode: 'incompatible_file_type',
+        reason: `Portal accepts ${input.accept || 'other file types'}, not ${resume.filename}.`,
+      },
     };
   }
-
-  const container =
-    input.closest('.field, [class*="upload" i], [class*="resume" i], [class*="file" i]') ?? input.parentElement;
 
   let bytes: Uint8Array<ArrayBuffer>;
   try {
     bytes = Uint8Array.from(atob(resume.base64), (char) => char.charCodeAt(0));
   } catch {
-    return { status: 'failed', reasonCode: 'invalid_document_data', reason: 'Saved resume payload is corrupt base64.' };
+    return { immediate: { status: 'failed', reasonCode: 'invalid_document_data', reason: 'Saved resume payload is corrupt base64.' } };
   }
   if (!bytes.length) {
-    return { status: 'failed', reasonCode: 'invalid_document_data', reason: 'Saved resume file is empty.' };
+    return { immediate: { status: 'failed', reasonCode: 'invalid_document_data', reason: 'Saved resume file is empty.' } };
   }
+
+  const ancestors = collectResumeUploadAncestors(input);
 
   try {
     const file = new File([bytes], resume.filename, { type: mime });
@@ -673,50 +800,69 @@ export function attachSavedResumeDetailed(
     input.files = transfer.files;
     input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
-
-    const uploadAlert = (() => {
-      if (input.getAttribute('aria-invalid') === 'true') return 'Portal marked resume input invalid.';
-      for (let box: Element | null = container; box && !box.matches('form, body'); box = box.parentElement) {
-        if (box.querySelectorAll('input[type="file"]').length > 1) break;
-        const alertEl = box.querySelector('[role="alert"], [class*="error" i]:not(input)');
-        const text = collapse(alertEl?.textContent);
-        if (alertEl && (!(alertEl instanceof HTMLElement) || !isHidden(alertEl)) && text && /\b(?:invalid|unsupported|failed|error|rejected|too large)\b/i.test(text)) {
-          return text;
-        }
-      }
-      return '';
-    })();
-    if (uploadAlert) {
-      return { status: 'failed', reasonCode: 'portal_upload_rejected', reason: uploadAlert };
-    }
-
-    const observed = input.files?.[0];
-    if (input.isConnected && observed?.name === file.name && observed.size === file.size) {
-      return { status: 'attached' };
-    }
-    for (let box: Element | null = container; box && !box.matches('form, body'); box = box.parentElement) {
-      if (box.querySelectorAll('input[type="file"]').length > 1) break;
-      if (
-        (box.textContent ?? '').includes(file.name) ||
-        Array.from(box.querySelectorAll('button')).some(
-          (b) => !isHidden(b) && /\b(?:remove|delete|clear)\b/i.test(b.textContent ?? b.getAttribute('aria-label') ?? ''),
-        )
-      ) {
-        return { status: 'attached' };
-      }
-    }
+    return { input, ancestors, file };
+  } catch {
     return {
+      immediate: {
+        status: 'failed',
+        reasonCode: 'file_assignment_failed',
+        reason: 'Browser blocked programmatic DataTransfer assignment.',
+      },
+    };
+  }
+}
+
+/**
+ * Attaches the caller's saved file to the one résumé input in the named form
+ * with explicit verification and granular failure diagnostics.
+ */
+export function attachSavedResumeDetailed(
+  doc: Document,
+  form: number,
+  resume: SavedResumeFile,
+): ResumeAttachmentOutcome {
+  const prepared = dispatchSavedResumeUpload(doc, form, resume);
+  if ('immediate' in prepared) return prepared.immediate;
+  return (
+    evaluateResumeUploadState(prepared.input, prepared.ancestors, prepared.file.name, prepared.file.size) ?? {
       status: 'failed',
       reasonCode: 'file_assignment_failed',
       reason: 'Portal cleared or ignored programmatic file assignment.',
-    };
-  } catch {
-    return {
-      status: 'failed',
-      reasonCode: 'file_assignment_failed',
-      reason: 'Browser blocked programmatic DataTransfer assignment.',
-    };
+    }
+  );
+}
+
+/**
+ * Async variant for live portals (such as Greenhouse) that unmount the `<input type="file">`
+ * on `change` and asynchronously render the attached filename chip after upload completes.
+ */
+export async function attachSavedResumeVerified(
+  doc: Document,
+  form: number,
+  resume: SavedResumeFile,
+  timeoutMs = 2500,
+): Promise<ResumeAttachmentOutcome> {
+  const prepared = dispatchSavedResumeUpload(doc, form, resume);
+  if ('immediate' in prepared) return prepared.immediate;
+
+  const { input, ancestors, file } = prepared;
+  const check = () => evaluateResumeUploadState(input, ancestors, file.name, file.size);
+  const initial = check();
+  if (initial) return initial;
+
+  const budget = input.isConnected ? Math.min(timeoutMs, 450) : timeoutMs;
+  const deadline = Date.now() + budget;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const current = check();
+    if (current) return current;
   }
+
+  return {
+    status: 'failed',
+    reasonCode: 'file_assignment_failed',
+    reason: 'Portal cleared or ignored programmatic file assignment.',
+  };
 }
 
 /** Writes the caller's saved file to the one résumé input in the named form. */
@@ -788,9 +934,10 @@ function describeQuestion({ label, controls, helperText, widgetType }: Question,
     // asterisk in the question's text.
     required: controls.some((c) => ('required' in c && c.required) || c.getAttribute('aria-required') === 'true') || /\*\s*$/.test(label),
     value: 'value' in el && typeof el.value === 'string' && !booleanButtons ? el.value :
-      el.matches(EDITOR) ? el.textContent ?? '' : '',
+      el.matches(EDITOR) ? el.textContent ?? '' :
+      el.getAttribute('role') === 'spinbutton' ? (el.getAttribute('aria-valuenow') ?? collapse(el.textContent)) : '',
     combo: isComboWidget(el),
-    userEdited: controls.some(isUserEdited),
+    userEdited: controls.some((c) => isUserEdited(c)),
   };
   const resolvedHelper = helperText ?? extractHelperText(el, label);
   if (resolvedHelper) field.helperText = resolvedHelper;
@@ -850,6 +997,9 @@ function isSelectableOption(option: HTMLOptionElement): boolean {
     !isChoicePlaceholder(collapse(option.textContent));
 }
 
+const DATE_FORMAT_HINT_PATTERN =
+  /\b(?:MM\s*\/\s*DD\s*\/\s*YYYY|DD\s*\/\s*MM\s*\/\s*YYYY|YYYY\s*-\s*MM\s*-\s*DD|MM\s*\/\s*YYYY|YYYY\s*-\s*MM)\b/i;
+
 function verifyWrittenValue(
   after: FormField,
   expectedAnswer: string,
@@ -881,7 +1031,7 @@ function verifyWrittenValue(
     return { ok: false, verifiedValue: observed, error: 'Control value remained empty after write' };
   }
   if (after.widgetType === 'date') {
-    const expectedNorm = normalizeDateForInput(expectedAnswer, after.type);
+    const expectedNorm = normalizeDateForInput(expectedAnswer, after.type, `${after.placeholder ?? ''} ${after.helperText ?? ''}`) ?? expectedAnswer.trim();
     if (observed.trim() !== expectedNorm && observed.trim() !== expectedAnswer.trim()) {
       return {
         ok: false,
@@ -903,11 +1053,22 @@ function verifyWrittenValue(
     }
   }
   if (after.widgetType === 'text' || after.widgetType === 'textarea') {
-    if (observed.trim() !== expectedAnswer.trim()) {
+    const formatHint = `${after.placeholder ?? ''} ${after.helperText ?? ''}`.trim();
+    const expectedText =
+      after.widgetType === 'text' && DATE_FORMAT_HINT_PATTERN.test(formatHint)
+        ? (normalizeDateForInput(expectedAnswer, 'text', formatHint) ?? expectedAnswer.trim())
+        : expectedAnswer.trim();
+    const isPhone = after.widgetType === 'text' && (after.type === 'tel' || matchFieldKey(after.label) === 'phone');
+    const matchesPhone = isPhone && (() => {
+      const obsDigits = observed.replace(/[^\d+]/g, '');
+      const expDigits = expectedText.replace(/[^\d+]/g, '');
+      return Boolean(obsDigits) && (obsDigits === expDigits || obsDigits.replace(/^\+/, '') === expDigits.replace(/^\+/, ''));
+    })();
+    if (observed.trim() !== expectedText && !matchesPhone) {
       return {
         ok: false,
         verifiedValue: observed,
-        error: `DOM value mismatch: expected "${expectedAnswer.trim()}", got "${observed.trim()}"`,
+        error: `DOM value mismatch: expected "${expectedText}", got "${observed.trim()}"`,
       };
     }
   }
@@ -936,7 +1097,7 @@ export function fillByLabel(doc: Document, fills: LabelFill[]): FillOutcome[] {
   const unfillable = unfillableLabels(doc);
   const questionByFieldId = questionsById(doc, questions, forms);
 
-  return fills.map(({ fieldId, label, value, form, onlyEmpty, choices, requiresReview }) => {
+  return fills.map(({ fieldId, fieldFingerprint, label, value, form, onlyEmpty, choices, requiresReview }) => {
     const withId = fieldId ? { fieldId } : {};
     if (requiresReview) {
       return { ...withId, label, status: 'not_fillable' as const, verificationError: 'Requires manual review' };
@@ -956,7 +1117,11 @@ export function fillByLabel(doc: Document, fills: LabelFill[]): FillOutcome[] {
     }
 
     const before = describeQuestion(question, 0, forms);
-    if (before.userEdited || (onlyEmpty && before.value.trim())) {
+    const liveFingerprint = computeControlFingerprint(question.controls[0], before);
+    if (fieldFingerprint && liveFingerprint !== fieldFingerprint) {
+      return { ...withId, label, status: 'not_found' as const, verificationError: 'Control fingerprint changed after planning' };
+    }
+    if (isUserEdited(question.controls[0], liveFingerprint) || before.userEdited || (onlyEmpty && before.value.trim())) {
       return { ...withId, label, status: 'not_fillable' as const };
     }
     if (question.controls.length === 1 && isComboWidget(question.controls[0])) {
@@ -1247,53 +1412,92 @@ const MONTH_NAMES = new Map(
   ]),
 );
 
-function normalizeDateForInput(raw: string, type: string): string {
+type ParsedDateParts = { year: string; month?: string; day?: string };
+
+function parseDateParts(raw: string): ParsedDateParts | null {
   const trimmed = raw.trim();
-  if (!trimmed) return trimmed;
-  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
-    return type === 'month' ? trimmed.slice(0, 7) : trimmed.slice(0, 10);
-  }
-  if (/^\d{4}-\d{2}$/.test(trimmed)) {
-    return type === 'date' ? `${trimmed}-01` : trimmed;
-  }
+  if (!trimmed) return null;
+  const isoFull = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})(?:T.*)?$/);
+  if (isoFull) return { year: isoFull[1]!, month: isoFull[2]!, day: isoFull[3]! };
+  const isoMonth = trimmed.match(/^(\d{4})-(\d{2})$/);
+  if (isoMonth) return { year: isoMonth[1]!, month: isoMonth[2]! };
+  const yearOnly = trimmed.match(/^(\d{4})$/);
+  if (yearOnly) return { year: yearOnly[1]! };
   const slashFull = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
   if (slashFull) {
-    const [, mm = '', dd = '', yyyy = ''] = slashFull;
-    const ym = `${yyyy}-${mm.padStart(2, '0')}`;
-    return type === 'month' ? ym : `${ym}-${dd.padStart(2, '0')}`;
+    const [, first = '', second = '', yyyy = ''] = slashFull;
+    const f = Number(first);
+    const s = Number(second);
+    // Preserve DMY when first > 12, otherwise interpret standard MM/DD/YYYY.
+    const month = f > 12 ? second.padStart(2, '0') : first.padStart(2, '0');
+    const day = f > 12 ? first.padStart(2, '0') : second.padStart(2, '0');
+    if (Number(month) >= 1 && Number(month) <= 12 && Number(day) >= 1 && Number(day) <= 31 && s >= 1) {
+      return { year: yyyy, month, day };
+    }
   }
   const slashMonth = trimmed.match(/^(\d{1,2})\/(\d{4})$/);
   if (slashMonth) {
     const [, mm = '', yyyy = ''] = slashMonth;
-    const ym = `${yyyy}-${mm.padStart(2, '0')}`;
-    return type === 'date' ? `${ym}-01` : ym;
+    if (Number(mm) >= 1 && Number(mm) <= 12) return { year: yyyy, month: mm.padStart(2, '0') };
   }
   const monthDayYear = trimmed.match(/^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$/);
   if (monthDayYear) {
     const [, mon = '', dd = '', yyyy = ''] = monthDayYear;
     const mm = MONTH_NAMES.get(mon.slice(0, 3).toLowerCase());
-    if (mm) {
-      const ym = `${yyyy}-${mm}`;
-      return type === 'month' ? ym : `${ym}-${dd.padStart(2, '0')}`;
-    }
+    if (mm) return { year: yyyy, month: mm, day: dd.padStart(2, '0') };
   }
   const dayMonthYear = trimmed.match(/^(\d{1,2})\s+([A-Za-z]+),?\s+(\d{4})$/);
   if (dayMonthYear) {
     const [, dd = '', mon = '', yyyy = ''] = dayMonthYear;
     const mm = MONTH_NAMES.get(mon.slice(0, 3).toLowerCase());
-    if (mm) {
-      const ym = `${yyyy}-${mm}`;
-      return type === 'month' ? ym : `${ym}-${dd.padStart(2, '0')}`;
-    }
+    if (mm) return { year: yyyy, month: mm, day: dd.padStart(2, '0') };
   }
   const monthText = trimmed.match(/^([A-Za-z]+)\s+(\d{4})$/);
   if (monthText) {
     const [, mon = '', yyyy = ''] = monthText;
     const mm = MONTH_NAMES.get(mon.slice(0, 3).toLowerCase());
-    if (mm) {
-      const ym = `${yyyy}-${mm}`;
-      return type === 'date' ? `${ym}-01` : ym;
-    }
+    if (mm) return { year: yyyy, month: mm };
+  }
+  return null;
+}
+
+/**
+ * Formats a confirmed date string for native or masked date inputs strictly using
+ * components actually present in `raw`. Never synthesizes a missing month or day.
+ */
+export function normalizeDateForInput(raw: string, type: string, formatHint = ''): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return trimmed;
+  const parts = parseDateParts(trimmed);
+  if (!parts) return type === 'date' || type === 'month' ? null : trimmed;
+
+  if (type === 'date') {
+    if (!parts.month || !parts.day) return null;
+    return `${parts.year}-${parts.month}-${parts.day}`;
+  }
+  if (type === 'month') {
+    if (!parts.month) return null;
+    return `${parts.year}-${parts.month}`;
+  }
+
+  const hint = formatHint.toUpperCase();
+  if (/\bDD\s*\/\s*MM\s*\/\s*YYYY\b/.test(hint)) {
+    return parts.month && parts.day ? `${parts.day}/${parts.month}/${parts.year}` : null;
+  }
+  if (/\bMM\s*\/\s*DD\s*\/\s*YYYY\b/.test(hint)) {
+    return parts.month && parts.day ? `${parts.month}/${parts.day}/${parts.year}` : null;
+  }
+  if (/\bYYYY\s*-\s*MM\s*-\s*DD\b/.test(hint)) {
+    return parts.month && parts.day ? `${parts.year}-${parts.month}-${parts.day}` : null;
+  }
+  if (/\bMM\s*\/\s*YYYY\b/.test(hint)) {
+    return parts.month ? `${parts.month}/${parts.year}` : null;
+  }
+  if (/\bYYYY\s*-\s*MM\b/.test(hint)) {
+    return parts.month ? `${parts.year}-${parts.month}` : null;
+  }
+  if (/\bYYYY\b/.test(hint) && !/\bM{2}\b|\bD{2}\b/.test(hint)) {
+    return parts.year;
   }
   return trimmed;
 }
@@ -1352,11 +1556,28 @@ function fillField(el: Fillable, value: string, label = ''): boolean {
     el.dispatchEvent(new Event('change', { bubbles: true }));
     return el.isConnected;
   }
+  if (el.getAttribute('role') === 'spinbutton' && !(el instanceof HTMLInputElement)) {
+    const digits = value.trim();
+    if (!digits) return false;
+    el.setAttribute('aria-valuenow', digits);
+    el.setAttribute('aria-valuetext', digits);
+    el.textContent = digits;
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: digits }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return el.isConnected;
+  }
   if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return false;
-  const finalValue =
-    el instanceof HTMLInputElement && (el.type === 'date' || el.type === 'month')
-      ? normalizeDateForInput(value, el.type)
-      : value;
+  let finalValue: string | null = value;
+  if (el instanceof HTMLInputElement && (el.type === 'date' || el.type === 'month')) {
+    finalValue = normalizeDateForInput(value, el.type);
+    if (finalValue === null) return false;
+  } else if (el instanceof HTMLInputElement && (el.type === 'text' || !el.type)) {
+    const formatHint = `${el.placeholder || ''} ${el.getAttribute('aria-placeholder') || ''} ${extractHelperText(el, label)}`.trim();
+    if (DATE_FORMAT_HINT_PATTERN.test(formatHint)) {
+      finalValue = normalizeDateForInput(value, 'text', formatHint);
+      if (finalValue === null) return false;
+    }
+  }
   setNativeValue(el, finalValue);
   return true;
 }
@@ -1382,10 +1603,17 @@ function dispatchNative(el: Fillable): void {
 
 /** The autofill profile as the label-keyed values `planLabelFills` fills from. */
 export function profileToValues(p: AutofillProfile): Record<string, string> {
+  const prefName = p.preferred_name?.trim() ?? '';
+  const prefTokens = prefName ? prefName.split(/\s+/).filter(Boolean) : [];
+  const prefFirst = p.preferred_first_name?.trim() || (prefTokens.length >= 1 ? prefTokens[0] ?? '' : '');
+  const prefLast = p.preferred_last_name?.trim() || (prefTokens.length > 1 ? prefTokens.slice(1).join(' ') : '');
   return {
     fullName: p.full_name,
     firstName: p.first_name,
     lastName: p.last_name,
+    preferredName: prefName,
+    preferredFirstName: prefFirst,
+    preferredLastName: prefLast,
     email: p.email,
     phone: p.phone,
     city: p.location,

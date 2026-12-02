@@ -268,11 +268,12 @@ export function matchChoice(answer: string, option: string, question = ''): bool
   const value = binaryChoice(answer);
   const optionLabel = normalizeLabel(option);
   if (normalizeLabel(answer) === optionLabel) return true;
-  const optionWithoutDialCode = optionLabel.replace(/\s*\(\+\d[\d -]*\)$/, '');
+  const optionWithoutDialCode = optionLabel.replace(/\s*(?:\(\+\d[\d -]*\)|[–—-]?\s*\+\d[\d -]*)$/, '');
   if (normalizeLabel(answer) === optionWithoutDialCode) return true;
   if (optionWithoutDialCode !== optionLabel && /^[A-Z]{2}$/.test(answer.trim()) &&
       matchesCountry(optionWithoutDialCode, answer)) return true;
   const fieldKey = matchFieldKey(question);
+  if (fieldKey === 'state' && statesEquivalent(answer, option)) return true;
   if ((fieldKey === 'country' || fieldKey === 'intendedWorkCountry') &&
       (matchesCountry(optionLabel, answer) || matchesCountry(normalizeLabel(answer), option.trim()))) return true;
   if ((fieldKey === 'country' || fieldKey === 'intendedWorkCountry') &&
@@ -380,6 +381,32 @@ export function matchFieldKey(label: string, context?: FieldMatchContext): strin
   for (const [key, synonyms] of entries) {
     if (!ANYWHERE_KEYS.has(key)) continue;
     if (synonyms.some((s) => s.length >= ANYWHERE_MIN_LEN && clauses.some((c) => opensWith(c, s)))) return key;
+  }
+
+  return matchLocationQuestionSemantic(normalized);
+}
+
+const LOCATION_NON_RESIDENCE_GUARD =
+  /\b(?:citizenship|citizen|phone|dial(?:ing)?\s*code|country\s+code|duration|how\s+long|authori[sz]|sponsor|visa|relocat|prefer|office|manager|studi(?:ed|es)|postal|zip|city)\b/i;
+
+function matchLocationQuestionSemantic(normalized: string): string | null {
+  if (LOCATION_NON_RESIDENCE_GUARD.test(normalized)) return null;
+  if (
+    /\b(?:state\s*(?:\/|or)\s*(?:canadian\s+)?province|province\s*(?:\/|or)\s*state)\b/i.test(normalized) ||
+    /^(?:which|what|in\s+which)\b[^?]*(?:\bu\.?s\.?\s+)?\b(?:state|province|region|territory)\b[^?]*(?:\b(?:reside|live|located|based)\b|$)/i.test(
+      normalized,
+    )
+  ) {
+    return 'state';
+  }
+  if (
+    /\bcountry\s+of\s+(?:current\s+)?residence\b/i.test(normalized) ||
+    (/^(?:which|in\s+which|what)\s+country\s+(?:do|are)\s+you\b[^?]*\b(?:reside|live|located|based)\b/i.test(
+      normalized,
+    ) &&
+      !/\bintend(?:ed)?\b/i.test(normalized))
+  ) {
+    return 'country';
   }
   return null;
 }

@@ -58,6 +58,16 @@ export function resolveCanonicalCandidateRecord<T extends Record<string, any>>(
   if (isCleared('linkedin_url', 'contacts.links')) {
     normalized.linkedin_url = null;
   }
+  if (isCleared('preferred_name', 'contacts.preferredName') || isCleared('preferred_full_name')) {
+    normalized.preferred_name = null;
+    normalized.preferred_full_name = null;
+  }
+  if (isCleared('preferred_first_name', 'contacts.preferredName')) {
+    normalized.preferred_first_name = null;
+  }
+  if (isCleared('preferred_last_name', 'contacts.preferredName')) {
+    normalized.preferred_last_name = null;
+  }
   if (isCleared('current_city', 'location.whereBased')) {
     normalized.current_city = null;
   }
@@ -70,16 +80,69 @@ export function resolveCanonicalCandidateRecord<T extends Record<string, any>>(
   if (clearedSet.has('skills') || (Object.hasOwn(facts, 'skills') && Array.isArray(facts.skills) && facts.skills.length === 0)) {
     normalized.primary_skills = null;
   }
-  if (clearedSet.has('workHistory') || (Object.hasOwn(facts, 'workHistory') && Array.isArray(facts.workHistory) && facts.workHistory.length === 0)) {
+  const hasOwnArray = (obj: Record<string, any>, key: string) =>
+    Object.hasOwn(obj, key) && Array.isArray(obj[key]);
+
+  if (clearedSet.has('workHistory') || (hasOwnArray(facts, 'workHistory') && facts.workHistory.length === 0)) {
     normalized.employment_history = [];
     normalized.current_employer = null;
     normalized.current_job_title = null;
+  } else if (
+    hasOwnArray(facts, 'workHistory') &&
+    facts.workHistory.length > 0 &&
+    (!Array.isArray(normalized.employment_history) || normalized.employment_history.length === 0)
+  ) {
+    normalized.employment_history = facts.workHistory.map((item: any) => ({
+      employer: typeof item?.employer === 'string' ? item.employer : typeof item?.company === 'string' ? item.company : '',
+      title: typeof item?.role === 'string' ? item.role : typeof item?.title === 'string' ? item.title : '',
+      location: typeof item?.location === 'string' ? item.location : '',
+      start: typeof item?.start === 'string' ? item.start : '',
+      end: item?.current ? 'Present' : typeof item?.end === 'string' ? item.end : '',
+    }));
   }
-  if (clearedSet.has('education') || (Object.hasOwn(facts, 'education') && Array.isArray(facts.education) && facts.education.length === 0)) {
+
+  if (clearedSet.has('education') || (hasOwnArray(facts, 'education') && facts.education.length === 0)) {
     normalized.education_history = [];
     normalized.highest_qualification = null;
     normalized.university_name = null;
     normalized.graduation_year = null;
+  } else if (
+    hasOwnArray(facts, 'education') &&
+    facts.education.length > 0 &&
+    (!Array.isArray(normalized.education_history) || normalized.education_history.length === 0)
+  ) {
+    normalized.education_history = facts.education.map((ed: any) => {
+      const start = typeof ed?.start === 'string' ? ed.start : '';
+      const end = typeof ed?.end === 'string' ? ed.end : '';
+      const yearStr =
+        typeof ed?.year === 'string' || typeof ed?.year === 'number'
+          ? String(ed.year).trim()
+          : (end || start).match(/^\d{4}/)?.[0] ?? '';
+      return {
+        institution: typeof ed?.institution === 'string' ? ed.institution : typeof ed?.school === 'string' ? ed.school : '',
+        degree: typeof ed?.degree === 'string' ? ed.degree : '',
+        ...(typeof ed?.major === 'string' && ed.major.trim() ? { major: ed.major.trim() } : {}),
+        ...(typeof ed?.field_of_study === 'string' && ed.field_of_study.trim() ? { field_of_study: ed.field_of_study.trim() } : {}),
+        ...(start ? { start } : {}),
+        ...(end ? { end } : {}),
+        ...(yearStr ? { year: yearStr } : {}),
+        ...(typeof ed?.completion_status === 'string' && ed.completion_status.trim()
+          ? { completion_status: ed.completion_status.trim() }
+          : typeof ed?.status === 'string' && ed.status.trim()
+            ? { status: ed.status.trim() }
+            : {}),
+      };
+    });
+  }
+
+  if (clearedSet.has('certifications') || (hasOwnArray(facts, 'certifications') && facts.certifications.length === 0)) {
+    normalized.certifications = null;
+  } else if (
+    hasOwnArray(facts, 'certifications') &&
+    facts.certifications.length > 0 &&
+    (!normalized.certifications || (Array.isArray(normalized.certifications) && normalized.certifications.length === 0))
+  ) {
+    normalized.certifications = facts.certifications;
   }
   if (clearedSet.has('screeningAnswers.notice_period_days')) {
     normalized.notice_period = null;
@@ -111,14 +174,37 @@ export function enforceClearedFactsBoundary(
 
   const removals: Record<string, string[]> = {
     'contacts.fullName': ['profile.name', 'profile.legal_name', 'profile.first_name', 'profile.last_name'],
+    'contacts.preferredName': ['profile.preferred_name', 'profile.preferred_first_name', 'profile.preferred_last_name'],
+    preferred_name: ['profile.preferred_name'],
+    preferred_first_name: ['profile.preferred_first_name'],
+    preferred_last_name: ['profile.preferred_last_name'],
     'contacts.email': ['profile.contact.email'],
     'contacts.phone': ['profile.contact.phone'],
     'contacts.location': ['profile.location.full_address'],
     'location.whereBased': ['profile.location.city', 'profile.location.formatted'],
     'contacts.links': ['profile.contact.linkedin', 'profile.contact.github', 'profile.contact.website'],
-    skills: ['experience.skills'],
-    workHistory: ['experience.history', 'profile.experience.current_employer', 'profile.experience.current_title'],
-    education: ['education.history', 'education.highest_degree', 'education.university', 'education.graduation_year'],
+    skills: ['experience.skills', 'experience_bank.skills'],
+    workHistory: [
+      'experience.history',
+      'profile.experience.employment_history',
+      'profile.experience.current_employer',
+      'profile.experience.current_title',
+    ],
+    education: [
+      'education.history',
+      'education.highest_degree',
+      'education.university',
+      'education.graduation_year',
+      'profile.education.history',
+      'profile.education.degree',
+      'profile.education.highest_qualification',
+      'profile.education.major',
+      'profile.education.university',
+      'profile.education.university_name',
+      'profile.education.graduation_year',
+      'profile.education.completion_status',
+    ],
+    certifications: ['profile.certifications'],
     'location.openToRelocation': ['screening.willing_to_relocate'],
     'screeningAnswers.notice_period_days': ['screening.notice_period_days'],
     'screeningAnswers.desired_salary_amount': ['screening.desired_salary_amount'],
@@ -127,6 +213,15 @@ export function enforceClearedFactsBoundary(
   for (const path of clearedSet) {
     for (const factId of removals[path] ?? []) {
       facts.delete(factId);
+    }
+    if (path === 'certifications') {
+      for (const id of Array.from(facts.keys())) {
+        if (id.startsWith('profile.certifications.')) facts.delete(id);
+      }
+    } else if (path === 'skills') {
+      for (const id of Array.from(facts.keys())) {
+        if (id.startsWith('profile.skills.')) facts.delete(id);
+      }
     }
   }
   return facts;

@@ -204,7 +204,7 @@ async function loadVerifiedFacts(
   const needsExperienceBank =
     skillsAsked.size > 0 ||
     fields.some((field) =>
-      /\b(?:experience|work history|employment|career|background|summary|project|skill|tech|qualification|education|school|degree|university|college)\b/i.test(
+      /\b(?:experience|work history|employment|employer|company|job title|title|role|career|background|summary|project|skill|tech|qualification|education|school|degree|university|college|major|field of study|gpa|graduation|grad date|certif\w*|licen[cs]\w*|start date|end date|currently work|city|location)\b/i.test(
         field.label,
       ),
     );
@@ -228,7 +228,11 @@ async function loadVerifiedFacts(
     ? ((canonicalCandidate as Record<string, any>).employment_history as unknown[])
     : [];
   const formatPeriod = (p?: { year: number; month?: number | null } | null) =>
-    p?.year ? `${p.year}-${String(p.month ?? 1).padStart(2, '0')}` : '';
+    p?.year
+      ? p.month != null
+        ? `${p.year}-${String(p.month).padStart(2, '0')}`
+        : String(p.year)
+      : '';
   const hydratedCandidate: Parameters<typeof buildVerifiedFacts>[0] =
     !clearedSet.has('workHistory') && existingEmp.length === 0 && experience?.employments?.length
       ? ({
@@ -274,7 +278,7 @@ async function loadVerifiedFacts(
     if (!eligibleSkillProvenances.has(atom.provenance)) return [];
     return (atom.skills ?? []).map((skill) => skill.trim().toLowerCase()).filter((skill) => skillsAsked.has(skill));
   }));
-  if (skills.size) {
+  if (skills.size && !clearedSet.has('skills')) {
     const id = 'experience_bank.skills';
     facts.set(id, {
       id,
@@ -285,7 +289,7 @@ async function loadVerifiedFacts(
       provenance: 'user_confirmed',
     });
   }
-  return facts;
+  return enforceClearedFactsBoundary(facts, candidate.confirmed_facts);
 }
 
 /**

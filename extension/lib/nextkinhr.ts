@@ -277,6 +277,9 @@ export interface AutofillProfile {
   full_name: string;
   first_name: string;
   last_name: string;
+  preferred_name?: string;
+  preferred_first_name?: string;
+  preferred_last_name?: string;
   email: string;
   phone: string;
   location: string;
@@ -293,6 +296,28 @@ export interface AutofillProfile {
   notice_period: string;
   willing_to_relocate: string;
   age_18_or_older: string;
+  university?: string;
+  degree?: string;
+  major?: string;
+  graduation_year?: string;
+  current_employer?: string;
+  current_job_title?: string;
+  certifications?: string[];
+  education_history?: Array<{
+    institution?: string;
+    degree?: string;
+    major?: string;
+    year?: string;
+    start?: string;
+    end?: string;
+  }>;
+  employment_history?: Array<{
+    employer?: string;
+    title?: string;
+    location?: string;
+    start?: string;
+    end?: string;
+  }>;
 }
 
 export function getAutofillProfile(token: string): Promise<AutofillProfile> {

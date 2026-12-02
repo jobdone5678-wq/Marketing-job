@@ -113,6 +113,8 @@ export interface FormField {
   unavailable?: 'disabled' | 'read_only';
   /** Unique question identifier within the captured form snapshot. */
   fieldId?: string;
+  /** Stable verification fingerprint across minor DOM mutations within a step. */
+  fieldFingerprint?: string;
   /** Snapshot identifier produced by `extractForm` for staleness/recapture checks. */
   snapshotId?: string;
   /** Position in the page's question list — reported, not used to address it. */
@@ -224,6 +226,7 @@ export interface FramedUpload extends Upload {
  */
 export interface LabelFill {
   fieldId?: string;
+  fieldFingerprint?: string;
   label: string;
   value: string;
   frame?: number;
@@ -362,6 +365,8 @@ export type RuntimeMessage =
       closed?: boolean;
       applicationPage?: ApplicationPage;
       domStats?: DomScanStats;
+      hasNextStep?: boolean;
+      repeatableSections?: Array<{ kind: 'work_experience' | 'education'; existingCount: number; addAvailable: boolean }>;
     }
   // Reading a form and filling it both fan out across the tab's frames in the
   // background relay: an apply form is routinely served from an ATS iframe, and
@@ -379,6 +384,8 @@ export type RuntimeMessage =
       closed?: boolean;
       applicationPages?: (ApplicationPage & { frame: number })[];
       domStats?: DomScanStats;
+      hasNextStep?: boolean;
+      repeatableSections?: Array<{ frame: number; kind: 'work_experience' | 'education'; existingCount: number; addAvailable: boolean }>;
     }
   // `reveal` makes a fill visible: the page scrolls to the question and outlines
   // it as the value lands, which is how the panel's walk is watched. Absent for
@@ -447,7 +454,9 @@ export type RuntimeMessage =
   // rather than driving chrome.debugger itself.
   | { kind: 'ATTACH_TAILORED_CV'; jobSlug: string }
   | { kind: 'ATTACH_TAILORED_CV_RESULT'; ok: true }
-  | { kind: 'ATTACH_TAILORED_CV_RESULT'; ok: false; error: string };
+  | { kind: 'ATTACH_TAILORED_CV_RESULT'; ok: false; error: string }
+  | { kind: 'EXPAND_REPEATABLE_SECTION'; target: AutofillTarget; frame: number; sectionKind: 'work_experience' | 'education' }
+  | { kind: 'EXPAND_REPEATABLE_SECTION_RESULT'; added: boolean };
 
 /** An empty snapshot, used when no active tab can be read. */
 export function emptySnapshot(): PageSnapshot {

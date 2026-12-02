@@ -754,4 +754,98 @@ describe('combobox does not offer options the user cannot see', () => {
     expect(await combobox.runStep(document, { action: 'query', label: 'Location (City)*', value: 'Austin' })).toEqual({ status: 'queried' });
     expect(combobox.options(document, 'Location (City)*')).toEqual({ status: 'open', options: ['Austin, TX, United States'] });
   });
+
+  it('searches nested popup inputs on button-triggered dropdowns while protecting manual typing', async () => {
+    reset();
+    document.body.innerHTML = `
+      <form>
+        <label for="uni-btn">University</label>
+        <button id="uni-btn" type="button" role="combobox" aria-controls="uni-popup" aria-expanded="false">Select university</button>
+        <div id="uni-popup" role="dialog" hidden>
+          <input id="uni-search" type="search" placeholder="Search university" />
+          <div role="listbox"></div>
+        </div>
+      </form>
+    `;
+    const btn = document.getElementById('uni-btn') as HTMLButtonElement;
+    const popup = document.getElementById('uni-popup') as HTMLElement;
+    const search = document.getElementById('uni-search') as HTMLInputElement;
+    const list = popup.querySelector('[role="listbox"]') as HTMLElement;
+    btn.addEventListener('click', () => {
+      btn.setAttribute('aria-expanded', 'true');
+      popup.hidden = false;
+    });
+    search.addEventListener('input', () => {
+      list.innerHTML = /stanford/i.test(search.value)
+        ? '<div role="option">Stanford University</div>'
+        : '';
+      list.querySelector('[role="option"]')?.addEventListener('click', () => {
+        btn.textContent = 'Stanford University';
+        btn.setAttribute('aria-expanded', 'false');
+        popup.hidden = true;
+      });
+    });
+
+    expect(await combobox.runStep(document, { action: 'query', label: 'University', value: 'Stanford' })).toEqual({ status: 'queried' });
+    expect(combobox.options(document, 'University')).toEqual({ status: 'open', options: ['Stanford University'] });
+    expect(await combobox.runStep(document, { action: 'select', label: 'University', value: 'Stanford University' })).toEqual({ status: 'selected' });
+    expect(combobox.verify(document, 'University', 'Stanford University').status).toBe('verified');
+
+    // Manual text inside another button-triggered popup must NOT be overwritten or cleared.
+    search.value = 'Manual user filter';
+    btn.textContent = 'Select university';
+    expect(await combobox.runStep(document, { action: 'query', label: 'University', value: 'MIT' })).toEqual({ status: 'not_searchable' });
+    await combobox.runStep(document, { action: 'clear', label: 'University', value: '' });
+    expect(search.value).toBe('Manual user filter');
+  });
+
+  it('resolves Shadow DOM triggers whose listbox portal mounts on document.body and traverses 3-level hierarchies', async () => {
+    reset();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = `
+      <label for="src-trigger">How did you hear about this job?</label>
+      <button id="src-trigger" type="button" role="combobox" aria-controls="ext-src-listbox" aria-expanded="false">Select...</button>
+    `;
+    const trigger = shadow.getElementById('src-trigger') as HTMLButtonElement;
+    const portal = document.createElement('div');
+    portal.id = 'ext-src-listbox';
+    portal.setAttribute('role', 'listbox');
+    portal.hidden = true;
+    document.body.appendChild(portal);
+
+    const renderLevel = (items: string[], onPick: (item: string) => void) => {
+      portal.innerHTML = '';
+      for (const item of items) {
+        const opt = document.createElement('div');
+        opt.setAttribute('role', 'option');
+        opt.textContent = item;
+        opt.addEventListener('click', () => onPick(item));
+        portal.appendChild(opt);
+      }
+    };
+    trigger.addEventListener('click', () => {
+      trigger.setAttribute('aria-expanded', 'true');
+      portal.hidden = false;
+      renderLevel(['Job Boards', 'Referral'], () => {
+        renderLevel(['LinkedIn', 'Indeed'], () => {
+          renderLevel(['LinkedIn Feed', 'LinkedIn Jobs'], (leaf) => {
+            trigger.textContent = leaf;
+            trigger.setAttribute('aria-expanded', 'false');
+            portal.hidden = true;
+          });
+        });
+      });
+    });
+
+    expect(await combobox.open(document, 'How did you hear about this job?')).toEqual({ status: 'opened' });
+    const l1 = await combobox.select(document, 'How did you hear about this job?', 'Job Boards');
+    expect(l1).toEqual({ status: 'submenu_opened', options: ['LinkedIn', 'Indeed'] });
+    const l2 = await combobox.select(document, 'How did you hear about this job?', 'LinkedIn');
+    expect(l2).toEqual({ status: 'submenu_opened', options: ['LinkedIn Feed', 'LinkedIn Jobs'] });
+    const l3 = await combobox.select(document, 'How did you hear about this job?', 'LinkedIn Jobs');
+    expect(l3).toEqual({ status: 'selected' });
+    expect(combobox.verify(document, 'How did you hear about this job?', 'LinkedIn Jobs').status).toBe('verified');
+  });
 });

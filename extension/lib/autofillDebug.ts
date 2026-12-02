@@ -50,11 +50,26 @@ export interface ResumeDebugSummary {
   code?: string;
 }
 
+export interface CompletionSummary {
+  requiredTotal: number;
+  requiredFilled: number;
+  requiredPercent: number;
+  optionalTotal: number;
+  optionalFilled: number;
+  newlyAutofilled: number;
+  preExistingFilled: number;
+  requiresReview: number;
+  missingInformation: number;
+  failed: number;
+  resumeStatus: string;
+}
+
 export interface AutofillDebugReport {
   runId: string;
   timestamp: string;
   urlOriginPath: string;
   resumeStatus: ResumeDebugSummary;
+  completionSummary?: CompletionSummary;
   domSummary: {
     rawControls: number;
     excludedByReason: Record<string, number>;
@@ -98,6 +113,7 @@ export function sanitizeDebugReport(report: AutofillDebugReport): AutofillDebugR
       ...(report.resumeStatus.reason ? { reason: sanitizeText(report.resumeStatus.reason, 160) } : {}),
       ...(report.resumeStatus.code ? { code: report.resumeStatus.code } : {}),
     },
+    ...(report.completionSummary ? { completionSummary: { ...report.completionSummary } } : {}),
     domSummary: {
       rawControls: report.domSummary.rawControls,
       excludedByReason: { ...report.domSummary.excludedByReason },

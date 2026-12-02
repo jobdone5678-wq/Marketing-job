@@ -1,6 +1,7 @@
 import { startErrorTelemetry } from '../lib/telemetry';
 import { extractSnapshot, hasJobPostingMarkup } from '../lib/scraper';
-import { attachSavedResumeDetailed, collectFillableWithStats, clearUserEdited, extractForm, extractUploads, fillByLabel, markUserEdited } from '../lib/form';
+import { attachSavedResumeVerified, collectFillableWithStats, extractForm, extractUploads, fillByLabel, markUserEdited } from '../lib/form';
+import { clickAddSectionRow, detectRepeatableSections, hasWizardNextButton } from '../lib/portalAdapters';
 import { revealField } from '../lib/revealField';
 import { EDITOR } from '../lib/formLabel';
 import { formRoots, pageForms } from '../lib/formDom';
@@ -103,11 +104,17 @@ export default defineContentScript({
             sent: easyApplySent(document),
             applicationPage: observeApplicationPage(document),
             domStats,
+            hasNextStep: hasWizardNextButton(document),
+            repeatableSections: detectRepeatableSections(document),
             // Rides the form read: it already runs on every page change, and the panel
             // must know before it offers to tailor a CV for this job.
             closed: onLinkedIn && linkedInPostingClosed(document),
           });
         }
+        case 'EXPAND_REPEATABLE_SECTION':
+          return clickAddSectionRow(document, message.sectionKind).then(
+            (added): RuntimeMessage => ({ kind: 'EXPAND_REPEATABLE_SECTION_RESULT', added }),
+          );
         case 'FILL_BY_LABEL':
           // A revealed fill scrolls to each question and outlines it as the value
           // lands — the panel's walk, watched. The reveal runs first so the user
@@ -143,13 +150,14 @@ export default defineContentScript({
               reason: 'Target document changed before resume attachment.',
             });
           }
-          const detail = attachSavedResumeDetailed(document, message.form, message.resume);
-          return Promise.resolve<RuntimeMessage>({
-            kind: 'ATTACH_SAVED_RESUME_RESULT',
-            status: detail.status,
-            ...(detail.reasonCode ? { reasonCode: detail.reasonCode } : {}),
-            ...(detail.reason ? { reason: detail.reason } : {}),
-          });
+          return attachSavedResumeVerified(document, message.form, message.resume).then(
+            (detail): RuntimeMessage => ({
+              kind: 'ATTACH_SAVED_RESUME_RESULT',
+              status: detail.status,
+              ...(detail.reasonCode ? { reasonCode: detail.reasonCode } : {}),
+              ...(detail.reason ? { reason: detail.reason } : {}),
+            }),
+          );
         }
         default:
           return undefined;
@@ -163,8 +171,8 @@ export default defineContentScript({
         if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) {
           markUserEdited(el);
         } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
-          if (el.value.trim()) markUserEdited(el);
-          else clearUserEdited(el);
+          // Preserve both manual edits AND deliberate clears (`""`) so later autofill passes do not overwrite them.
+          markUserEdited(el);
         } else {
           markUserEdited(el);
         }

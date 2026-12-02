@@ -172,14 +172,16 @@ export function precedingPrompt(
   return '';
 }
 
+const QUESTION_CONTAINER_LABEL_SELECTOR =
+  `${headingTags}, [role="heading"], .application-label, [class*="question-label" i], [class*="field-label" i], [data-qa*="label" i]`;
+
 function nearbyPrompt(el: Fillable, isChoice = false): string {
-  for (let node: Element = el, depth = 0; depth < 3 && node.parentElement; depth++, node = node.parentElement) {
+  for (let node: Element = el, depth = 0; depth < 4 && node.parentElement; depth++, node = node.parentElement) {
     const text = precedingPrompt(node, (t, sibling) =>
       questionPrompt.test(t) ||
-      (isChoice && t.length <= 120 && (Boolean(demographicKey(t)) || isCommunitySelfIdQuestion(t))) ||
-      (!isChoice &&
-        sibling.matches(`${headingTags}, [role="heading"]`) &&
-        t.length <= 120 &&
+      (isChoice && t.length <= 400 && (Boolean(demographicKey(t)) || isCommunitySelfIdQuestion(t))) ||
+      (sibling.matches(QUESTION_CONTAINER_LABEL_SELECTOR) &&
+        t.length <= 400 &&
         !genericPrompt.test(t) &&
         !isChoicePlaceholder(t) &&
         !isLocationRejection(t) &&

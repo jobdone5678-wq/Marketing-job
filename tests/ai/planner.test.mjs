@@ -915,4 +915,36 @@ test('Planner: PL-01..PL-04, PC-06, CountryResolver, requiresReview, userEdited,
     assert.equal(byId.edu_2_school, undefined, 'Non-existent 3rd education card must NOT copy entry 0');
     assert.equal(byId.emp_1_co, 'Beta Systems');
   });
+
+  await t.test('synthesizes grounded compound auth+sponsorship text answers and isolates preferred name', async () => {
+    const facts = buildVerifiedFacts({
+      full_name: 'Bhargav Reddy',
+      authorized_in_usa: true,
+      need_sponsorship_now: false,
+      need_sponsorship_future: false,
+      confirmed_facts: {
+        preferred_first_name: 'Bharg',
+        preferred_last_name: 'R',
+      },
+    });
+
+    const fields = [
+      { id: 'pref_full', label: 'Preferred Name*', type: 'text' },
+      { id: 'pref_first', label: 'Preferred First Name', type: 'text' },
+      { id: 'compound', label: 'Do you require work sponsorship and authorization in the USA?', type: 'text' },
+    ];
+
+    let llmCalls = 0;
+    const result = await planFormBatch(fields, facts, {
+      async generateChatCompletion() {
+        llmCalls++;
+        return { text: '{}', rawJson: { fills: [] } };
+      },
+    });
+    assert.equal(llmCalls, 0);
+    const byId = Object.fromEntries(result.executableFills.map((f) => [f.fieldId, f.value]));
+    assert.equal(byId.pref_full, 'Bharg R');
+    assert.equal(byId.pref_first, 'Bharg');
+    assert.equal(byId.compound, 'I am authorized to work in United States and do not require work sponsorship.');
+  });
 });

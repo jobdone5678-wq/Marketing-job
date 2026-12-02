@@ -2021,4 +2021,181 @@ describe('deterministicAutofill job-alert guard', () => {
     expect(filled['US work auth']).toBe('Yes');
     expect(notices.some((n) => n.includes('Could not complete: Country*'))).toBe(false);
   });
+
+  it('expands zero-row repeatable work sections once per unmounted job, avoids duplicates, and scopes previouslyResolved by section', async () => {
+    vi.mocked(getAutofillSessionProfile).mockResolvedValueOnce({
+      meta: { candidateId: 'cand-repeat' },
+      data: {
+        full_name: 'Ada Lovelace', first_name: 'Ada', last_name: 'Lovelace', email: 'ada@example.com',
+        phone: '', location: '', linkedin: '', github: '', portfolio: '',
+        authorized_countries: 'US', visa_sponsorship_needed: '',
+        desired_salary: '', notice_period: '', willing_to_relocate: '', age_18_or_older: '',
+        employment_history: [
+          { employer: 'Acme', title: 'Engineer', start: '2020-01', end: '2022-05' },
+          { employer: 'Beta Corp', title: 'Staff Engineer', start: '2022-06', end: 'Present' },
+        ],
+      },
+    });
+    vi.mocked(getAutofillSettings).mockReset();
+    vi.mocked(getAutofillSettings).mockResolvedValueOnce({ mode: 'server', configVersion: 1 });
+    vi.mocked(requestAutofillPlan).mockReset();
+
+    let rowsMounted = 0;
+    const filledById: Record<string, string> = {};
+    const buildRows = () => {
+      const out = [];
+      for (let r = 0; r < rowsMounted; r++) {
+        out.push(
+          field(r * 2, 'Employer', { fieldId: `f0:emp_${r}`, section: 'Work Experience', sectionIndex: r, value: filledById[`f0:emp_${r}`] ?? '' }),
+          field(r * 2 + 1, 'Start Date', { fieldId: `f0:start_${r}`, section: 'Work Experience', sectionIndex: r, value: filledById[`f0:start_${r}`] ?? '' }),
+        );
+      }
+      out.push(field(10, 'Additional question', { fieldId: 'f0:extra', value: filledById['f0:extra'] ?? '' }));
+      return out;
+    };
+
+    vi.mocked(requestAutofillPlan).mockImplementation(async (input) => ({
+      ok: true,
+      executableFills: input.fields
+        .filter((f) => f.label === 'Employer' || f.label === 'Start Date' || f.label === 'Additional question')
+        .map((f) => ({
+          fieldId: f.id,
+          label: f.label,
+          value:
+            f.label === 'Employer'
+              ? (f.sectionIndex === 0 ? 'Acme' : 'Beta Corp')
+              : f.label === 'Start Date'
+                ? (f.sectionIndex === 0 ? '2020-01' : '2022-06')
+                : 'Done',
+          grounded: true,
+        })),
+    }));
+
+    let expandCount = 0;
+    sendMessage.mockImplementation(async (m: {
+      kind: string;
+      fills?: Array<{ fieldId?: string; label: string; value: string }>;
+    }) => {
+      if (m.kind === 'GET_FRAMED_FORM') {
+        return {
+          kind: 'FRAMED_FORM',
+          fields: buildRows(),
+          uploads: [{ frame: 0, form: 0 }],
+          repeatableSections: [{ frame: 0, kind: 'work_experience', existingCount: rowsMounted, addAvailable: true }],
+        };
+      }
+      if (m.kind === 'EXPAND_REPEATABLE_SECTION') {
+        expandCount += 1;
+        rowsMounted += 1;
+        return { kind: 'EXPAND_REPEATABLE_SECTION_RESULT', added: true };
+      }
+      if (m.kind === 'FILL_BY_LABEL') {
+        for (const f of m.fills ?? []) if (f.fieldId) filledById[f.fieldId] = f.value;
+        return { kind: 'FILL_OUTCOMES', outcomes: (m.fills ?? []).map((f) => ({ fieldId: f.fieldId, label: f.label, status: 'filled' })) };
+      }
+      return { kind: 'PAGE_SNAPSHOT', snapshot: { url: 'https://jobs.example.test/repeat', title: 'Engineer', headline: 'Engineer', text: '' } };
+    });
+
+    const { panel } = makePanel();
+    panel.walkDelayMs = 0;
+    await runWithTimers(panel);
+
+    expect(expandCount).toBe(2);
+    expect(filledById['f0:emp_0']).toBe('Acme');
+    expect(filledById['f0:emp_1']).toBe('Beta Corp');
+    expect(filledById['f0:start_0']).toBe('2020-01');
+    expect(filledById['f0:start_1']).toBe('2022-06');
+  });
+
+  it('reconciles completionSummary against final DOM state when a portal clears a field and recovery fails', async () => {
+    vi.mocked(getAutofillSessionProfile).mockResolvedValueOnce({
+      meta: { candidateId: 'cand-reconcile' },
+      data: {
+        full_name: 'Ada Lovelace',
+        first_name: 'Ada',
+        last_name: 'Lovelace',
+        email: 'ada@example.test',
+        phone: '',
+        location: '',
+        linkedin: '',
+        github: '',
+        portfolio: '',
+        authorized_countries: '',
+        visa_sponsorship_needed: '',
+        desired_salary: '',
+        notice_period: '',
+        willing_to_relocate: '',
+        age_18_or_older: '',
+      },
+    });
+    vi.mocked(getAutofillSettings).mockResolvedValueOnce({ mode: 'server', configVersion: 1 });
+    vi.mocked(requestAutofillPlan).mockResolvedValueOnce({ ok: true, executableFills: [] });
+
+    let emailClearsOnFinalRead = false;
+    let fillAttemptsForEmail = 0;
+    const domValues: Record<string, string> = { 'f0:first': '', 'f0:email': '' };
+
+    sendMessage.mockImplementation(async (m: {
+      kind: string;
+      fills?: Array<{ fieldId?: string; label: string; value: string }>;
+    }) => {
+      if (m.kind === 'GET_FRAMED_FORM') {
+        if (emailClearsOnFinalRead) {
+          domValues['f0:email'] = '';
+        }
+        return {
+          kind: 'FRAMED_FORM',
+          uploads: [{ frame: 0, form: 0, resume: true, documentKey: 'doc-1' }],
+          fields: [
+            field(0, 'First Name', { fieldId: 'f0:first', required: true, value: domValues['f0:first'] }),
+            field(1, 'Email', { fieldId: 'f0:email', required: true, value: domValues['f0:email'] }),
+          ],
+        };
+      }
+      if (m.kind === 'ATTACH_SAVED_RESUME') {
+        return { kind: 'ATTACH_SAVED_RESUME_RESULT', status: 'attached' };
+      }
+      if (m.kind === 'FILL_BY_LABEL') {
+        return {
+          kind: 'FILL_OUTCOMES',
+          outcomes: (m.fills ?? []).map((f) => {
+            if (f.fieldId === 'f0:email') {
+              fillAttemptsForEmail += 1;
+              if (fillAttemptsForEmail === 1) {
+                domValues['f0:email'] = f.value;
+                emailClearsOnFinalRead = true;
+                return { fieldId: f.fieldId, label: f.label, status: 'filled', verifiedValue: f.value };
+              }
+              return { fieldId: f.fieldId, label: f.label, status: 'not_fillable', verificationError: 'Control rejected value' };
+            }
+            if (f.fieldId) domValues[f.fieldId] = f.value;
+            return { fieldId: f.fieldId, label: f.label, status: 'filled', verifiedValue: f.value };
+          }),
+        };
+      }
+      return { kind: 'PAGE_SNAPSHOT', snapshot: { url: 'https://jobs.example.test/apply', title: 'Apply', headline: 'Apply', text: '' } };
+    });
+
+    let capturedDebug: import('./autofillDebug').AutofillDebugReport | undefined;
+    const { panel } = makePanel();
+    panel.walkDelayMs = 0;
+    panel.debugReport = (r) => {
+      capturedDebug = r;
+    };
+    await runWithTimers(panel);
+
+    expect(capturedDebug?.completionSummary).toEqual({
+      requiredTotal: 2,
+      requiredFilled: 1,
+      requiredPercent: 50,
+      optionalTotal: 0,
+      optionalFilled: 0,
+      newlyAutofilled: 1,
+      preExistingFilled: 0,
+      requiresReview: 0,
+      missingInformation: 0,
+      failed: 1,
+      resumeStatus: 'attached',
+    });
+  });
 });

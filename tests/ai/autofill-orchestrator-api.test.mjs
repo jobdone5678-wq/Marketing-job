@@ -1353,4 +1353,78 @@ test('autofill orchestrator: server-enforced endpoints, feature flag, ownership 
       process.env = savedEnv;
     }
   });
+
+  await t.test('hydrates education & certifications from canonical confirmed_facts, preserves cleared boundaries, and avoids inventing January months', async () => {
+    const db = createMockDb(
+      {},
+      {},
+      {
+        [CANDIDATE_OWNED]: {
+          user_id: USER_OWNER,
+          full_name: 'Ada Lovelace',
+          education_history: [],
+          certifications: [],
+          confirmed_facts: {
+            education: [
+              { institution: 'Oxford University', degree: 'Bachelor of Science', major: 'Mathematics', year: '2020' },
+            ],
+            certifications: ['AWS Solutions Architect'],
+          },
+        },
+      },
+      {},
+      [],
+      [],
+    );
+    const result = await executePlan(
+      {
+        candidateId: CANDIDATE_OWNED,
+        fields: [
+          { id: 'school', label: 'University' },
+          { id: 'degree', label: 'Degree' },
+          { id: 'major', label: 'Major' },
+          { id: 'cert', label: 'Do you hold an AWS Solutions Architect certification?', type: 'radio', options: ['Yes', 'No'] },
+        ],
+      },
+      USER_OWNER,
+      { db, fetchFn: async () => assert.fail('Canonical education & certification facts should resolve deterministically') },
+    );
+    assert.equal(result.executableFills?.find((f) => f.fieldId === 'school')?.value, 'Oxford University');
+    assert.equal(result.executableFills?.find((f) => f.fieldId === 'degree')?.value, 'Bachelor of Science');
+    assert.equal(result.executableFills?.find((f) => f.fieldId === 'major')?.value, 'Mathematics');
+    assert.equal(result.executableFills?.find((f) => f.fieldId === 'cert')?.value, 'Yes');
+
+    // Explicitly cleared education/certifications must never resurrect from legacy columns or Experience Bank.
+    const clearedDb = createMockDb(
+      {},
+      {},
+      {
+        [CANDIDATE_OWNED]: {
+          user_id: USER_OWNER,
+          full_name: 'Ada Lovelace',
+          university_name: 'Legacy University',
+          education_history: [{ institution: 'Legacy University', degree: 'BSc', year: '2018' }],
+          certifications: ['Legacy Cert'],
+          confirmed_facts: {
+            explicitlyClearedFields: ['education', 'certifications'],
+          },
+        },
+      },
+    );
+    const clearedRes = await executePlan(
+      {
+        candidateId: CANDIDATE_OWNED,
+        fields: [
+          { id: 'school', label: 'University' },
+          { id: 'cert', label: 'Certifications' },
+        ],
+      },
+      USER_OWNER,
+      {
+        db: clearedDb,
+        fetchFn: async () => Response.json({ choices: [{ message: { content: '{"fills":[]}' } }] }),
+      },
+    );
+    assert.equal(clearedRes.executableFills?.length ?? 0, 0);
+  });
 });

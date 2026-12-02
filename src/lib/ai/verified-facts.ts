@@ -85,6 +85,7 @@ export interface CandidateInput {
   last_name?: string | null;
   preferred_name?: string | null;
   preferred_first_name?: string | null;
+  preferred_last_name?: string | null;
   preferred_full_name?: string | null;
   phone?: string | null;
   email?: string | null;
@@ -618,18 +619,43 @@ export function buildVerifiedFacts(
       }
     }
 
-    for (const prefKey of ['preferred_full_name', 'preferred_name', 'preferred_first_name'] as const) {
-      if (isNonEmptyString(rec[prefKey])) {
-        setFact(
-          'profile.preferred_name',
-          'string',
-          String(rec[prefKey]).trim(),
-          'personal',
-          source,
-          provenance,
-          'preferred_name',
-        );
-      }
+    const rawPrefName = isNonEmptyString(rec.preferred_full_name)
+      ? rec.preferred_full_name.trim()
+      : isNonEmptyString(rec.preferred_name)
+        ? rec.preferred_name.trim()
+        : isNonEmptyString(contacts?.preferredName)
+          ? contacts.preferredName.trim()
+          : isNonEmptyString(contacts?.preferred_name)
+            ? contacts.preferred_name.trim()
+            : undefined;
+    const rawPrefFirst = isNonEmptyString(rec.preferred_first_name)
+      ? rec.preferred_first_name.trim()
+      : isNonEmptyString(contacts?.preferredFirstName)
+        ? contacts.preferredFirstName.trim()
+        : isNonEmptyString(contacts?.preferred_first_name)
+          ? contacts.preferred_first_name.trim()
+          : undefined;
+    const rawPrefLast = isNonEmptyString(rec.preferred_last_name)
+      ? rec.preferred_last_name.trim()
+      : isNonEmptyString(contacts?.preferredLastName)
+        ? contacts.preferredLastName.trim()
+        : isNonEmptyString(contacts?.preferred_last_name)
+          ? contacts.preferred_last_name.trim()
+          : undefined;
+
+    const prefTokens = rawPrefName ? rawPrefName.split(/\s+/).filter(Boolean) : [];
+    const resolvedPrefFirst = rawPrefFirst ?? (prefTokens.length >= 1 ? prefTokens[0] : undefined);
+    const resolvedPrefLast = rawPrefLast ?? (prefTokens.length > 1 ? prefTokens.slice(1).join(' ') : undefined);
+    const resolvedPrefFull = rawPrefName ?? ([resolvedPrefFirst, resolvedPrefLast].filter(Boolean).join(' ') || undefined);
+
+    if (isNonEmptyString(resolvedPrefFull)) {
+      setFact('profile.preferred_name', 'string', resolvedPrefFull, 'personal', source, provenance, 'preferred_name');
+    }
+    if (isNonEmptyString(resolvedPrefFirst)) {
+      setFact('profile.preferred_first_name', 'string', resolvedPrefFirst, 'personal', source, provenance, 'preferred_first_name');
+    }
+    if (isNonEmptyString(resolvedPrefLast)) {
+      setFact('profile.preferred_last_name', 'string', resolvedPrefLast, 'personal', source, provenance, 'preferred_last_name');
     }
 
     // 2. Contact Information

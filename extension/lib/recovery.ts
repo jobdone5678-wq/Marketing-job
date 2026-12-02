@@ -227,7 +227,13 @@ export function computeRunMetrics(input: MetricsInput): AutofillRunMetrics {
   const accessible = Math.max(total, input.accessibleControlsCount ?? total);
   const verifiedFilled = records.filter((r) => r.state === 'verified_filled').length;
   const preservedExisting = records.filter((r) => r.state === 'preserved_existing').length;
-  const failedAfterRecovery = records.filter((r) => r.state === 'failed_after_recovery').length;
+  const failedAfterRecovery = records.filter(
+    (r) =>
+      r.state === 'failed_after_recovery' ||
+      r.state === 'provider_timeout' ||
+      r.state === 'option_not_available' ||
+      r.state === 'stale_field',
+  ).length;
   const recoverableLeft = records.filter(
     (r) =>
       r.state === 'recovering' ||
@@ -235,7 +241,7 @@ export function computeRunMetrics(input: MetricsInput): AutofillRunMetrics {
       r.state === 'deferred' ||
       r.state === 'executing',
   ).length;
-  const unsupported = records.filter((r) => r.state === 'unsupported').length;
+  const unsupported = records.filter((r) => r.state === 'unsupported' || r.state === 'blocked').length;
 
   const eligibleDenom = verifiedFilled + failedAfterRecovery + recoverableLeft;
 

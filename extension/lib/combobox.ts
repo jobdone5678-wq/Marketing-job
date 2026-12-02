@@ -13,7 +13,7 @@ import { pageForms } from './formDom';
 
 import type { ComboboxReply, ComboboxStep } from './protocol';
 import { collectQuestions, formIndex, questionsById, setNativeValue } from './form';
-import { comboListbox, comboOptionNodes, comboQueries, displayedValues, isComboWidget, isLocationRejection, isOnScreen, shownText } from './comboWidget';
+import { comboListbox, comboOptionNodes, comboQueries, comboSearchInput, displayedValues, isComboWidget, isLocationRejection, isOnScreen, shownText } from './comboWidget';
 import { normalizeLabel } from './fieldKeys';
 import { assertNever } from './utils';
 
@@ -25,17 +25,18 @@ import { assertNever } from './utils';
  */
 export type OpenStatus = 'opened' | 'did_not_open' | 'not_found' | 'ambiguous';
 export type OptionsStatus = 'open' | 'not_open' | 'not_found' | 'ambiguous';
-export type SelectStatus = 'selected' | 'did_not_commit' | 'no_option' | 'not_open' | 'not_found' | 'ambiguous';
+export type SelectStatus = 'selected' | 'submenu_opened' | 'did_not_commit' | 'no_option' | 'not_open' | 'not_found' | 'ambiguous';
 export type VerifyStatus = 'verified' | 'mismatch' | 'empty' | 'not_found' | 'ambiguous';
 
 /** How long a widget gets to re-render before it counts as unresponsive. */
 const SETTLE_MS = 1000;
-const OPEN_PROBE_MS = 150;
+const OPEN_PROBE_MS = 250;
 const QUERY_WAIT_MS = 2000;
 const POLL_MS = 25;
 
 /** The option texts each widget offered when `select` last read it, normalised. */
 const offered = new WeakMap<Element, string[]>();
+const nestedSearchInputs = new WeakMap<Element, HTMLInputElement>();
 
 /**
  * Reveals the widget's listbox. Reports `did_not_open` rather than assuming, so
@@ -84,7 +85,7 @@ export function options(doc: Document, label: string, form?: number, fieldId?: s
  * does not offer commits nothing: approximating it is how a question wanting
  * "No" ends up holding "Norfolk Island".
  */
-export async function select(doc: Document, label: string, value: string, form?: number, onlyEmpty?: boolean, expectedSelections?: string[], fieldId?: string): Promise<{ status: SelectStatus }> {
+export async function select(doc: Document, label: string, value: string, form?: number, onlyEmpty?: boolean, expectedSelections?: string[], fieldId?: string): Promise<{ status: SelectStatus; options?: string[] }> {
   const found = findWidget(doc, label, form, fieldId);
   if (!found.widget) return { status: found.status };
   const widget = found.widget;
@@ -98,10 +99,8 @@ export async function select(doc: Document, label: string, value: string, form?:
   }
 
   const nodes = comboOptionNodes(widget);
-  offered.set(
-    widget,
-    nodes.map((o) => normalizeLabel(shownText(o))),
-  );
+  const previousNormalized = nodes.map((o) => normalizeLabel(shownText(o)));
+  offered.set(widget, previousNormalized);
   const matches = nodes.filter((o) => normalizeLabel(shownText(o)) === normalizeLabel(value));
   const option = matches.length === 1 ? matches[0] : undefined;
   if (!option) return { status: 'no_option' };
@@ -109,14 +108,27 @@ export async function select(doc: Document, label: string, value: string, form?:
   if (typeof (option as HTMLElement).scrollIntoView === 'function') {
     (option as HTMLElement).scrollIntoView({ block: 'nearest' });
   }
+  const previousSignature = previousNormalized.join('\u0001');
   press(option);
   // Waiting for the widget to settle is what makes a following `verify` read the
   // committed value rather than the state before the commit landed.
-  const closed = await settle(() => !isOpen(widget) || displayedValues(widget).includes(value));
+  const settled = await settle(() => {
+    if (!isOpen(widget) || displayedValues(widget).includes(value)) return true;
+    const nextSig = comboOptionNodes(widget).map((o) => normalizeLabel(shownText(o))).join('\u0001');
+    return Boolean(nextSig) && nextSig !== previousSignature;
+  });
+  if (!isOpen(widget) || displayedValues(widget).includes(value)) return { status: 'selected' };
+  if (!displayedValues(widget).length && isOpen(widget)) {
+    const nextOptions = comboOptionNodes(widget).map(shownText).filter(Boolean);
+    const nextSignature = nextOptions.map(normalizeLabel).join('\u0001');
+    if (nextOptions.length > 0 && nextSignature !== previousSignature) {
+      return { status: 'submenu_opened', options: nextOptions };
+    }
+  }
   // A widget still open and displaying nothing did not take the click — most
   // likely it wants trusted input. Saying `selected` would hand the caller a
   // commit that never happened; *which* value arrived is still `verify`'s call.
-  if (!closed && !displayedValues(widget).length) return { status: 'did_not_commit' };
+  if (!settled || !displayedValues(widget).length) return { status: 'did_not_commit' };
   return { status: 'selected' };
 }
 
@@ -174,21 +186,32 @@ export async function runStep(doc: Document, step: ComboboxStep): Promise<Combob
       return verify(doc, step.label, step.value, step.form, step.exact, step.fieldId);
     case 'query': {
       const { widget } = findWidget(doc, step.label, step.form, step.fieldId);
-      const ownedQuery = widget instanceof HTMLInputElement ? comboQueries.get(widget) : undefined;
+      if (!widget) return { status: 'not_searchable' };
+      const isDirectInput = widget instanceof HTMLInputElement;
+      if (!isDirectInput) {
+        if (!isOpen(widget)) {
+          press(widget);
+          await settle(() => isOpen(widget), OPEN_PROBE_MS);
+        }
+      }
+      const searchInput = isDirectInput ? widget : comboSearchInput(widget);
+      const ownedQuery = searchInput ? comboQueries.get(searchInput) : undefined;
       if (
-        !(widget instanceof HTMLInputElement) ||
-        widget.readOnly ||
-        (widget.value && ownedQuery !== widget.value) ||
+        !searchInput ||
+        searchInput.readOnly ||
+        searchInput.disabled ||
+        (searchInput.value && ownedQuery !== searchInput.value) ||
         displayedValues(widget).length
       ) {
         return { status: 'not_searchable' };
       }
-      comboQueries.set(widget, step.value);
-      widget.focus({ preventScroll: true });
-      if (!isOpen(widget)) press(widget);
-      setNativeValue(widget, step.value);
+      if (!isDirectInput) nestedSearchInputs.set(widget, searchInput);
+      comboQueries.set(searchInput, step.value);
+      searchInput.focus({ preventScroll: true });
+      if (isDirectInput && !isOpen(widget)) press(widget);
+      setNativeValue(searchInput, step.value);
       if (typeof KeyboardEvent === 'function') {
-        widget.dispatchEvent(
+        searchInput.dispatchEvent(
           new KeyboardEvent('keyup', {
             bubbles: true,
             cancelable: true,
@@ -197,7 +220,7 @@ export async function runStep(doc: Document, step: ComboboxStep): Promise<Combob
           }),
         );
         if (!isOpen(widget) && comboOptionNodes(widget).length === 0) {
-          widget.dispatchEvent(
+          searchInput.dispatchEvent(
             new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', bubbles: true, cancelable: true, composed: true }),
           );
         }
@@ -208,12 +231,18 @@ export async function runStep(doc: Document, step: ComboboxStep): Promise<Combob
     }
     case 'clear': {
       const { widget } = findWidget(doc, step.label, step.form, step.fieldId);
-      if (widget instanceof HTMLInputElement) {
-        const query = comboQueries.get(widget);
-        if (query !== undefined && widget.value === query && !displayedValues(widget).length) {
-          setNativeValue(widget, '');
+      const targetInput =
+        widget instanceof HTMLInputElement
+          ? widget
+          : widget
+            ? nestedSearchInputs.get(widget)
+            : undefined;
+      if (widget && targetInput) {
+        const query = comboQueries.get(targetInput);
+        if (query !== undefined && targetInput.value === query && !displayedValues(widget).length) {
+          setNativeValue(targetInput, '');
         }
-        if (query !== widget.value) comboQueries.delete(widget);
+        if (query !== targetInput.value) comboQueries.delete(targetInput);
       }
       return { status: 'cleared' };
     }

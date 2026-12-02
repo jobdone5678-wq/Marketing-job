@@ -1250,4 +1250,159 @@ describe('control naming', () => {
       }),
     ).toMatchObject({ status: 'failed', reasonCode: 'portal_upload_rejected' });
   });
+
+  it('verifies formatted phone read-back and excludes React-Select aria-hidden/dummy validator inputs', () => {
+    document.body.innerHTML = `
+      <form>
+        <label for="phone">Phone*</label>
+        <input id="phone" type="tel" required />
+        <label for="country">Country*</label>
+        <div class="select__control">
+          <input id="country" role="combobox" aria-expanded="false" />
+          <input class="required-dummy" tabindex="-1" aria-hidden="true" required />
+        </div>
+      </form>
+    `;
+    const phone = document.getElementById('phone') as HTMLInputElement;
+    phone.addEventListener('change', () => {
+      phone.value = '+1 415-555-0199';
+    });
+
+    const extracted = extractForm(document);
+    expect(extracted.map((f) => f.label)).toEqual(['Phone*', 'Country*']);
+
+    const outcomes = fillByLabel(document, [{ fieldId: extracted[0]?.fieldId, label: 'Phone*', value: '+1 415 555 0199' }]);
+    expect(outcomes).toEqual([{ fieldId: extracted[0]?.fieldId, label: 'Phone*', status: 'filled', verifiedValue: '+1 415-555-0199' }]);
+  });
+
+  it('verifies async Greenhouse-style file upload after input unmounts and renders filename in outer .file-upload container', async () => {
+    document.body.innerHTML = `
+      <form>
+        <div class="file-upload">
+          <div class="file-upload__wrapper">
+            <div class="button-container">
+              <div class="secondary-button">
+                <div>
+                  <button type="button" class="btn">Attach</button>
+                  <label for="resume">Resume/CV*</label>
+                  <input id="resume" type="file" accept=".pdf,.docx" />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </form>
+    `;
+    const input = document.getElementById('resume') as HTMLInputElement;
+    const wrapper = document.querySelector('.file-upload__wrapper')!;
+    input.addEventListener('change', () => {
+      wrapper.innerHTML = '';
+      setTimeout(() => {
+        wrapper.innerHTML = '<span>Ada_Lovelace_Resume.pdf</span><button type="button" aria-label="Remove file"></button>';
+      }, 120);
+    });
+
+    const { attachSavedResumeVerified } = await import('./form');
+    const result = await attachSavedResumeVerified(document, 0, {
+      filename: 'Ada_Lovelace_Resume.pdf',
+      mimeType: 'application/pdf',
+      base64: btoa('%PDF-1.4\n'),
+    }, 1000);
+    expect(result).toEqual({ status: 'attached' });
+  });
+
+  it('extracts human-readable labels for Lever custom select, checkbox, and radio cards instead of raw cards[UUID] names', () => {
+    document.body.innerHTML = `
+      <form id="application-form">
+        <ul>
+          <li class="application-question custom-question">
+            <div>
+              <div class="application-label full-width multiple-select">
+                <div class="text">Language Skill(s) (Check all that apply)<span class="required">✱</span></div>
+              </div>
+              <div class="application-field full-width required-field">
+                <ul data-qa="checkboxes">
+                  <li><label><input type="checkbox" name="cards[a69a985a][field0]" value="English (ENG)" required><span>English (ENG)</span></label></li>
+                  <li><label><input type="checkbox" name="cards[a69a985a][field0]" value="Hindi (HIN)" required><span>Hindi (HIN)</span></label></li>
+                </ul>
+              </div>
+            </div>
+          </li>
+          <li class="application-question custom-question">
+            <div>
+              <div class="application-label full-width dropdown">
+                <div class="text">Which university are you currently attending or did you last attend? Please select "Other (School Not Listed)" if your school is not listed.<span class="required">✱</span></div>
+              </div>
+              <div class="application-field full-width required-field">
+                <div class="application-dropdown">
+                  <select name="cards[3da58b41-acf5-40a1-945e-c7f047ef8050][field0]" required>
+                    <option value="">Select...</option>
+                    <option value="MIT">MIT</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </li>
+          <li class="application-question custom-question">
+            <div>
+              <div class="application-label full-width dropdown">
+                <div class="text">Please tell us how you heard about this opportunity.<span class="required">✱</span></div>
+              </div>
+              <div class="application-field full-width required-field">
+                <div class="application-dropdown">
+                  <select name="cards[a6197d84-549e-4a91-8bb0-6af972510013][field0]" required>
+                    <option value="">Select...</option>
+                    <option value="LinkedIn">LinkedIn</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </li>
+          <li class="application-question custom-question">
+            <div>
+              <div class="application-label full-width multiple-choice">
+                <div class="text">As part of our interview process, we may use AI notetakers to transcribe conversations for accuracy and efficiency. Your decision to opt in or out of this tooling will not impact your candidacy.<span class="required">✱</span></div>
+              </div>
+              <div class="application-field full-width required-field">
+                <ul data-qa="multiple-choice">
+                  <li><label><input type="radio" name="cards[73796cde][field0]" value="Yes, I consent" required><span>Yes, I consent</span></label></li>
+                  <li><label><input type="radio" name="cards[73796cde][field0]" value="No, I do not consent" required><span>No, I do not consent</span></label></li>
+                </ul>
+              </div>
+            </div>
+          </li>
+        </ul>
+      </form>
+    `;
+
+    const fields = extractForm(document);
+    expect(fields.map((f) => f.label)).toEqual([
+      'Language Skill(s) (Check all that apply)✱',
+      'Which university are you currently attending or did you last attend? Please select "Other (School Not Listed)" if your school is not listed.✱',
+      'Please tell us how you heard about this opportunity.✱',
+      'As part of our interview process, we may use AI notetakers to transcribe conversations for accuracy and efficiency. Your decision to opt in or out of this tooling will not impact your candidacy.✱',
+    ]);
+    expect(fields.some((f) => f.label.startsWith('cards['))).toBe(false);
+  });
+
+  it('ignores Ashby autofill-pane dropzones so extractUploads finds a single application resume input', () => {
+    document.body.innerHTML = `
+      <form>
+        <div class="_autofillPane_1dcj3_450 ashby-application-form-autofill-pane">
+          <div role="presentation" class="_root_xd2v0_1">
+            <input type="file" accept=".pdf,.docx" tabindex="-1">
+            <div>Autofill from resume<button type="button">Upload file</button></div>
+          </div>
+        </div>
+        <label for="_systemfield_resume">Resume</label>
+        <div role="presentation">
+          <input type="file" id="_systemfield_resume" required accept=".pdf,.docx">
+          <button type="button">Upload File</button>
+        </div>
+      </form>
+    `;
+
+    const uploads = extractUploads(document);
+    expect(uploads.filter((u) => u.resume)).toEqual([{ form: 0, resume: true }]);
+  });
 });

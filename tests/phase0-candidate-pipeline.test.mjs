@@ -646,6 +646,17 @@ test('Phase 0.8: autofill-profile returns profileRevision + respects cleared fie
   assert.equal(profileBody.data.phone, '');
   assert.equal(profileBody.data.state, '');
   assert.equal(profileBody.data.linkedin, '');
+  assert.equal(profileBody.data.preferred_name, '');
+  assert.equal(profileBody.data.preferred_first_name, '');
+  assert.equal(profileBody.data.preferred_last_name, '');
+
+  // When confirmed preferred_name IS present, expose preferred_name/first/last consistently.
+  candidateRow.confirmed_facts.preferred_name = 'Ada L';
+  const withPrefRes = await routeMod.GET(new Request('https://example.test/api/v1/me/autofill-profile'));
+  const withPrefBody = await withPrefRes.json();
+  assert.equal(withPrefBody.data.preferred_name, 'Ada L');
+  assert.equal(withPrefBody.data.preferred_first_name, 'Ada');
+  assert.equal(withPrefBody.data.preferred_last_name, 'L');
 
   // Passing stale candidateVersion=4 must reject with 409 PROFILE_REVISION_STALE
   await assert.rejects(
