@@ -290,13 +290,7 @@ export async function POST(request: Request, options?: RouteDbOptions) {
   }
 }
 
-export async function PUT(request: Request, options?: RouteDbOptions) {
-  try {
-    return await handleResumeUpload(request, options);
-  } catch (error) {
-    return v1ErrorResponse(error);
-  }
-}
+export const PUT = POST;
 
 export async function DELETE(request: Request, options?: RouteDbOptions) {
   try {

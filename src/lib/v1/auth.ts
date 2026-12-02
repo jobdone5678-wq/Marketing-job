@@ -75,7 +75,7 @@ export async function resolveV1UserId(
   if (bearerOnly) return null;
 
   try {
-    const { createClient } = await import('../server');
+    const { createClient } = await import('../supabase/server');
     const supabase = await createClient();
     const {
       data: { user },

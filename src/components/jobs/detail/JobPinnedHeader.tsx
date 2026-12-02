@@ -1,7 +1,7 @@
 'use client';
 
 import { ArrowRight, Bookmark } from 'lucide-react';
-import { CompanyLogo } from '@/components/company-logo';
+import { CompanyLogo } from '@/components/layout/company-logo';
 
 interface JobPinnedHeaderProps {
   isSticky: boolean;

@@ -1,7 +1,7 @@
 'use client';
 
 import { Search, X, ChevronDown, Sparkles } from 'lucide-react';
-import { TechBadgeIcon } from '@/components/tech-icons';
+import { TechBadgeIcon } from '@/components/layout/tech-icons';
 import {
   CATEGORY_LABELS,
   getCountryFlag,

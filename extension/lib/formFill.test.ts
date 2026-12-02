@@ -20,6 +20,7 @@ vi.mock('./nextkinhr', async () => {
     requestAutofillChoice: vi.fn(),
     generateAutofillAnswer: vi.fn(),
     saveBankAnswer: vi.fn(),
+    saveDemographicAnswer: vi.fn(),
     saveProfileScreeningAnswer: vi.fn(),
     saveProfileContactPatch: vi.fn(),
   };
@@ -43,6 +44,7 @@ import {
   requestAutofillChoice,
   generateAutofillAnswer,
   saveBankAnswer,
+  saveDemographicAnswer,
   saveProfileScreeningAnswer,
   saveProfileContactPatch,
 } from './nextkinhr';
@@ -374,7 +376,7 @@ describe('deterministicAutofill job-alert guard', () => {
     vi.mocked(generateAutofillAnswer).mockResolvedValueOnce({ ok: true, answer: 'I led a migration.' });
     sendMessage.mockImplementation(async (m) => {
       if (m.kind === 'GET_FRAMED_FORM') return { kind: 'FRAMED_FORM', uploads: [],
-        fields: extractForm(document).map((f) => ({ ...f, frame: 0 })) };
+        fields: extractForm(document).map((f) => Object.assign({}, f, { frame: 0 })) };
       if (m.kind === 'FILL_BY_LABEL') return { kind: 'FILL_OUTCOMES', outcomes: fillByLabel(document, m.fills) };
       return undefined;
     });
@@ -1679,7 +1681,7 @@ describe('deterministicAutofill job-alert guard', () => {
         if (m.kind === 'GET_FRAMED_FORM') {
           return {
             kind: 'FRAMED_FORM',
-            fields: pageFields.map((f) => ({ ...f, value: filled[f.label] ?? '' })),
+            fields: pageFields.map((f) => Object.assign({}, f, { value: filled[f.label] ?? '' })),
             uploads: [{ frame: 0, form: 0, resume: false }],
           };
         }
@@ -1762,7 +1764,7 @@ describe('deterministicAutofill job-alert guard', () => {
         if (filled[steps[3]!.label]) visible.push(steps[4]!);
         return {
           kind: 'FRAMED_FORM',
-          fields: visible.map((f) => ({ ...f, value: filled[f.label] ?? '' })),
+          fields: visible.map((f) => Object.assign({}, f, { value: filled[f.label] ?? '' })),
           uploads: [{ frame: 0, form: 0, resume: false }],
         };
       }
@@ -1834,7 +1836,7 @@ describe('deterministicAutofill job-alert guard', () => {
         }
         return {
           kind: 'FRAMED_FORM',
-          fields: pageFields.map((f) => ({ ...f, value: filled[f.label] ?? '' })),
+          fields: pageFields.map((f) => Object.assign({}, f, { value: filled[f.label] ?? '' })),
           uploads: [{ frame: 0, form: 0, resume: false }],
         };
       }
@@ -1920,6 +1922,7 @@ describe('deterministicAutofill job-alert guard', () => {
         { key: '0:0:noticePeriod', question: 'Notice period', answer: '2 weeks', target: 'screening', profileKey: 'noticePeriod' },
         { key: '0:1:phone', question: 'Phone', answer: '+1 555-0199', target: 'profile', profileKey: 'phone' },
         { key: '0:2', question: 'Why Acme?', answer: 'Open-source tooling mission', target: 'answer_bank' },
+        { key: '0:3', question: 'What is your current age?', answer: '25–39 years old', target: 'demographics', profileKey: 'ageRange' },
       ],
       'tok-rev',
       { notice: () => {}, saved: (q) => savedQuestions.push(q) },
@@ -1928,7 +1931,8 @@ describe('deterministicAutofill job-alert guard', () => {
     expect(saveProfileScreeningAnswer).toHaveBeenCalledWith({ notice_period_days: 14 }, 'tok-rev');
     expect(saveProfileContactPatch).toHaveBeenCalledWith({ phone: '+1 555-0199' }, 'tok-rev');
     expect(saveBankAnswer).toHaveBeenCalledWith('Why Acme?', 'Open-source tooling mission', 'tok-rev');
-    expect(savedQuestions).toEqual(['Notice period', 'Phone', 'Why Acme?']);
+    expect(saveDemographicAnswer).toHaveBeenCalledWith('ageRange', '25–39 years old', 'tok-rev');
+    expect(savedQuestions).toEqual(['Notice period', 'Phone', 'Why Acme?', 'What is your current age?']);
   });
 
   it('splits a timed-out large /plan batch into smaller recovery sub-batches so missing-DB fields never stall remaining answerable fields', async () => {

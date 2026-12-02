@@ -73,7 +73,7 @@ import type {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { AiProviderSettings } from '@/components/ai-provider-settings';
+import { AiProviderSettings } from '@/components/candidate/ai-provider-settings';
 import { DemographicPreferencesSection } from '@/components/profile/DemographicPreferencesSection';
 import type { DemographicPreferences } from '@/lib/profile/demographic-preferences';
 

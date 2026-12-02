@@ -59,7 +59,7 @@ test('Submission Tracking Safety & AI Settings UI Verification', async (t) => {
 
   await t.test('2. Portal settings component exists with all modes, providers, and test connection', () => {
     const componentSource = readFileSync(
-      new URL('../../src/components/ai-provider-settings.tsx', import.meta.url),
+      new URL('../../src/components/candidate/ai-provider-settings.tsx', import.meta.url),
       'utf8'
     );
 

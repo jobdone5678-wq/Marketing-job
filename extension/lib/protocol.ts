@@ -6,6 +6,71 @@
 import type { ApplicationAnswer, ApplicationPage, CapturedPosting } from './applicationCapture';
 import type { DomScanStats } from './autofillDebug';
 
+export type CaptureLifecycleState =
+  | 'DISCOVERED'
+  | 'APPLICATION_STARTED'
+  | 'SUBMIT_ATTEMPTED'
+  | 'SUCCESS_OBSERVED'
+  | 'PENDING_CONFIRMATION'
+  | 'RECEIPT_QUEUED'
+  | 'SENDING'
+  | 'DATABASE_COMMITTED'
+  | 'RETRY_PENDING'
+  | 'REQUIRES_REVIEW'
+  | 'FAILED';
+
+export type CaptureDiagnosticStage =
+  | 'POSTING_DETECTED'
+  | 'APPLICATION_STARTED'
+  | 'SUBMIT_OBSERVED'
+  | 'SUCCESS_DETECTED'
+  | 'RECEIPT_MATCHED'
+  | 'RECEIPT_QUEUED'
+  | 'WEBHOOK_REQUEST_SENT'
+  | 'WEBHOOK_RESPONSE_RECEIVED'
+  | 'AUTHENTICATION_VALIDATED'
+  | 'RECEIPT_VALIDATED'
+  | 'DATABASE_TRANSACTION_COMMITTED'
+  | 'DATABASE_TRANSACTION_FAILED';
+
+export interface CaptureDiagnosticEvent {
+  timestamp: string;
+  eventKey: string;
+  tabId: number;
+  stage: CaptureDiagnosticStage;
+  state: CaptureLifecycleState;
+  jobTitle?: string;
+  companyName?: string;
+  portalSource?: string;
+  detail?: string;
+}
+
+export interface CaptureAppliedJob {
+  eventKey: string;
+  tabId: number;
+  jobUrl: string;
+  title: string;
+  company: string;
+  portalSource?: string;
+  state: CaptureLifecycleState;
+  evidence?: string;
+  lastError?: string;
+  retryCount: number;
+  nextRetryAt?: number;
+  needsPrompt: boolean;
+  needsMetadata: boolean;
+  updatedAt: number;
+}
+
+export interface CaptureStatusSnapshot {
+  pendingForTab: CaptureAppliedJob | null;
+  activeForTab: CaptureAppliedJob | null;
+  queue: CaptureAppliedJob[];
+  diagnostics: CaptureDiagnosticEvent[];
+  saving: boolean;
+  notices: string[];
+}
+
 /** A read of whatever page the user is currently looking at. */
 export interface PageSnapshot {
   url: string;
@@ -330,7 +395,34 @@ export type RuntimeMessage =
   // account that cannot drift.
   | { kind: 'FORM_CHANGED' }
   | { kind: 'PROFILE_UPDATED'; candidateId?: string | null; version?: number | null }
-  | { kind: 'APPLICATION_SUBMITTING'; answers: ApplicationAnswer[]; form: number; page: ApplicationPage }
+  | {
+      kind: 'APPLICATION_OBSERVATION';
+      page: ApplicationPage;
+      form: number;
+      hasForm: boolean;
+      hasApplicationForm: boolean;
+      hasResumeUpload: boolean;
+      easyApply: boolean;
+      sent: boolean;
+      leftFormEmpty?: boolean;
+      answers: ApplicationAnswer[];
+      manualFields?: FramedField[];
+    }
+  | {
+      kind: 'APPLICATION_SUBMITTING';
+      answers: ApplicationAnswer[];
+      form: number;
+      page: ApplicationPage;
+      manualFields?: FramedField[];
+    }
+  | { kind: 'CAPTURE_GET_STATE'; tabId?: number | null }
+  | { kind: 'CAPTURE_STATE_SNAPSHOT'; snapshot: CaptureStatusSnapshot }
+  | { kind: 'CAPTURE_STATE_CHANGED'; tabId?: number | null }
+  | { kind: 'CAPTURE_CONFIRM'; tabId: number; eventKey: string; title: string; company: string }
+  | { kind: 'CAPTURE_DISMISS'; tabId: number; eventKey: string }
+  | { kind: 'CAPTURE_RETRY'; eventKey: string }
+  | { kind: 'CAPTURE_AUTH_CHANGED' }
+  | { kind: 'CAPTURE_CONSUME_NOTICES' }
   // Driving a custom-widget combobox: one step, offered to every frame, since
   // only the frame holding the widget can answer for it.
   | { kind: 'COMBOBOX_STEP'; step: ComboboxStep; target?: AutofillTarget }

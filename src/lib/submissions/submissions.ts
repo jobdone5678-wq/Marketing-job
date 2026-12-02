@@ -1,5 +1,5 @@
-import { createClient } from '@/lib/client';
-import { submissionStore } from '@/lib/submission-store';
+import { createClient } from '@/lib/supabase/client';
+import { submissionStore } from '@/lib/submissions/submission-store';
 import type { JobSubmissionFormData, SubmissionStatus } from '@/types/database';
 
 export const getSubmissions = (candidateId?: string) =>

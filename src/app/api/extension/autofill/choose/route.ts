@@ -1,6 +1,6 @@
 import { cors } from '@/lib/capture/server';
 import { extensionResumeActor } from '@/lib/extension-answers/candidate-context';
-import { checkRateLimit } from '@/lib/rate-limit';
+import { checkRateLimit } from '@/lib/shared/rate-limit';
 import {
   executeChoose,
   OrchestratorError,

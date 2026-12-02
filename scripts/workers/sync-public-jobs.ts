@@ -4,7 +4,7 @@ import { database, checkDb } from '../../src/lib/db/admin';
 import { fetchSnapshot } from '../../src/lib/jobs/adapters/native';
 import { persistLiveJobs } from '../../src/lib/jobs/live-persistence';
 import { isSoftwareJob } from '../../src/lib/jobs/normalize';
-import { PUBLIC_JOB_BOARDS } from '../../src/lib/public-directory';
+import { PUBLIC_JOB_BOARDS } from '../../src/lib/jobs/public-directory';
 import { syncSource } from '../../src/lib/jobs/sync';
 import { canClaimPublicJobTask } from '../../src/lib/jobs/sync-policy';
 import type { BackgroundTask } from '../../src/lib/tasks/types';

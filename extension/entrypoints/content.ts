@@ -37,6 +37,20 @@ function holdsControl(node: Node): boolean {
   return node.matches(stepControls) || node.querySelector(stepControls) !== null;
 }
 
+const stepSignature = () =>
+  JSON.stringify([
+    extractForm(document).map((f) => [
+      f.fieldId,
+      f.label,
+      f.type,
+      f.widgetType,
+      f.required,
+      f.applicationForm,
+      f.options,
+    ]),
+    extractUploads(document),
+  ]);
+
 /**
  * Injected into every page, and into every frame of it — apply forms are
  * routinely served from an ATS iframe, so a top-document-only script would see
@@ -155,10 +169,50 @@ export default defineContentScript({
           markUserEdited(el);
         }
       }
+      scheduleObservation();
       announce();
     };
     document.addEventListener('input', onUserControlEvent, true);
     document.addEventListener('change', onUserControlEvent, true);
+    const emitObservation = (triggerReceiptImmediate = false) => {
+      if (isNextkinhrOrigin(location.origin)) return;
+      const extracted = extractForm(document);
+      const uploads = extractUploads(document);
+      const page = observeApplicationPage(document);
+      const firstForm =
+        uploads[0]?.form ??
+        extracted.find((f) => f.applicationForm)?.form ??
+        extracted[0]?.form ??
+        -1;
+      const scoped = firstForm >= 0 ? extracted.filter((f) => f.form === firstForm) : extracted;
+      const hasApplicationForm =
+        uploads.length > 0 ||
+        extracted.some((f) => f.applicationForm) ||
+        easyApplyDialog(document) !== null;
+      const manualFields = scoped
+        .filter((f) => f.userEdited && !f.invalid && f.value.trim())
+        .map((f) => Object.assign({}, f, { frame: 0 }));
+      void browser.runtime
+        .sendMessage({
+          kind: 'APPLICATION_OBSERVATION',
+          page,
+          form: firstForm,
+          hasForm: extracted.length > 0 || uploads.length > 0,
+          hasApplicationForm,
+          hasResumeUpload: uploads.some((u) => u.resume || u.hasFile),
+          easyApply: easyApplyDialog(document) !== null,
+          sent: easyApplySent(document),
+          leftFormEmpty: extracted.some((f) => f.required && !f.value.trim()),
+          answers: collectApplicationAnswers(scoped, true),
+          ...(manualFields.length ? { manualFields } : {}),
+        } satisfies RuntimeMessage)
+        .catch(() => {});
+      if (triggerReceiptImmediate) {
+        notifyPanel();
+      }
+    };
+    const scheduleObservation = debounce(() => emitObservation(false), 180);
+
     let lastSubmitCaptureAt = 0;
     const emitSubmitting = (formEl: HTMLFormElement | null) => {
       if (isNextkinhrOrigin(location.origin)) return;
@@ -171,11 +225,19 @@ export default defineContentScript({
       if (!scoped.length && form < 0) return;
       lastSubmitCaptureAt = now;
       const answers = collectApplicationAnswers(scoped, true);
+      const manualFields = scoped
+        .filter((f) => f.userEdited && !f.invalid && f.value.trim())
+        .map((f) => Object.assign({}, f, { frame: 0 }));
       void browser.runtime.sendMessage({
-        kind: 'APPLICATION_SUBMITTING', form, answers, page: observeApplicationPage(document),
+        kind: 'APPLICATION_SUBMITTING',
+        form,
+        answers,
+        page: observeApplicationPage(document),
+        ...(manualFields.length ? { manualFields } : {}),
       } satisfies RuntimeMessage).catch(() => {});
-      setTimeout(() => announceIfReceiptChanged(), 450);
-      setTimeout(() => announceIfReceiptChanged(), 1500);
+      setTimeout(() => checkReceiptNow(), 250);
+      setTimeout(() => checkReceiptNow(), 900);
+      setTimeout(() => checkReceiptNow(), 1800);
     };
     const onFormSubmit = (event: Event) => {
       if (!(event.target instanceof HTMLFormElement) || event.target.getRootNode() !== event.currentTarget) return;
@@ -201,28 +263,30 @@ export default defineContentScript({
     // typing, so neither the panel's tab listeners nor the two above would ever
     // notice it.
     //
-    // A wizard can replace one question with another without changing the control count.
-    const stepSignature = () => JSON.stringify([
-      extractForm(document).map((f) => [f.fieldId, f.label, f.type, f.widgetType, f.required, f.applicationForm, f.options]),
-      extractUploads(document),
-    ]);
     let previousStep: string | undefined;
     const announceIfStepChanged = debounce(() => {
       const current = stepSignature();
       if (current === previousStep) return;
       previousStep = current;
+      emitObservation(false);
       notifyPanel();
     }, FORM_CHANGE_QUIET_MS);
     // LinkedIn closing the posting (its apply button disabled, a notice added) adds no control,
     // yet the panel must stop offering to tailor; so that state is announced on its own.
     let postingClosed = onLinkedIn && linkedInPostingClosed(document);
     let receiptEvidence = applicationReceiptEvidence(document);
-    const announceIfReceiptChanged = debounce(() => {
+    const checkReceiptNow = () => {
       const evidence = applicationReceiptEvidence(document);
       if (evidence === receiptEvidence) return;
       receiptEvidence = evidence;
-      notifyPanel();
-    }, FORM_CHANGE_QUIET_MS);
+      emitObservation(true);
+    };
+    const announceIfReceiptChanged = debounce(checkReceiptNow, 120);
+    const confirmationNodeSelector =
+      '[role="dialog"], dialog[open], [role="alert"], [role="status"], [aria-live], .artdeco-modal, [class*="confirm" i], [id*="confirm" i], [class*="toast" i], [class*="snackbar" i]';
+    const maybeConfirmationMutation = (node: Node) =>
+      node instanceof Element &&
+      (node.matches(confirmationNodeSelector) || node.querySelector(confirmationNodeSelector) !== null);
     const announceIfClosedChanged = debounce(() => {
       const closed = linkedInPostingClosed(document);
       if (closed === postingClosed) return;
@@ -231,20 +295,24 @@ export default defineContentScript({
     }, FORM_CHANGE_QUIET_MS);
     const observer = new MutationObserver((records) => {
       if (onLinkedIn) announceIfClosedChanged();
-      announceIfReceiptChanged();
+      let urgentReceiptCheck = false;
       for (const record of records) {
         for (const node of record.addedNodes) {
+          if (maybeConfirmationMutation(node)) urgentReceiptCheck = true;
           if (node instanceof Element && (node.shadowRoot || node.childElementCount)) {
             if (observeFormRoots(node.shadowRoot ?? node)) announceIfStepChanged();
           }
         }
         const element = record.target instanceof Element ? record.target : record.target.parentElement;
+        if (element && element.matches(confirmationNodeSelector)) urgentReceiptCheck = true;
         if ((record.type === 'attributes' && holdsControl(record.target)) ||
             element?.closest('label, legend, [role="heading"], option') ||
             [...record.addedNodes, ...record.removedNodes].some(holdsControl)) {
           announceIfStepChanged();
         }
       }
+      if (urgentReceiptCheck) checkReceiptNow();
+      else announceIfReceiptChanged();
     });
     const options: MutationObserverInit = {
       childList: true,
@@ -279,7 +347,17 @@ export default defineContentScript({
         }
       });
     }
+    window.addEventListener('popstate', () => {
+      emitObservation(false);
+    });
+    window.addEventListener('hashchange', () => {
+      emitObservation(false);
+    });
+    window.addEventListener('pagehide', () => {
+      emitObservation(false);
+    });
     // A full navigation can finish before the new frame's message listener is ready.
+    emitObservation(false);
     notifyPanel();
   },
 });

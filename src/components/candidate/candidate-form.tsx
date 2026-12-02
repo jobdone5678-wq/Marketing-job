@@ -7,10 +7,10 @@ import { CandidateHistoryEditor } from './candidate-history-editor';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { emptyCandidateFields } from '@/lib/ai/schemas';
-import { candidatePayload } from '@/lib/candidate-input';
+import { candidatePayload } from '@/lib/candidate/candidate-input';
 import { ResumeUploadReview } from './resume-upload-review';
-import { api } from '@/lib/api-client';
-import { getCandidateById, getCandidates } from '@/lib/candidates';
+import { api } from '@/lib/shared/api-client';
+import { getCandidateById, getCandidates } from '@/lib/candidate/candidates';
 import type { Candidate } from '@/types/database';
 import {
   ArrowLeft,

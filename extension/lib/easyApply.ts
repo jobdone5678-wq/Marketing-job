@@ -2,10 +2,44 @@
 // server-driven UI. Its class names are generated hashes, so everything here keys on
 // the test ids and the SDUI screen name, which describe what the screen is.
 
+const SENT_RE = /application was sent(?:\s+to\s+([^.!?\n]+))?|candidatura foi enviada|solicitud (?:fue|ha sido) enviada|bewerbung wurde gesendet|candidature a [ée]t[ée] envoy[ée]e/i;
+
+function visibleDialogs(doc: Document): Element[] {
+  const selector =
+    'dialog[open], [role="dialog"]:not([aria-hidden="true"]):not([hidden]), .artdeco-modal[role="dialog"]:not([aria-hidden="true"]):not([hidden])';
+  const results = Array.from(doc.querySelectorAll(selector));
+  const seen = new Set<Element>(results);
+  const scanShadow = (root: Document | ShadowRoot, depth = 0) => {
+    if (depth > 6) return;
+    for (const el of Array.from(root.querySelectorAll('*')).slice(0, 1500)) {
+      if (el.shadowRoot) {
+        for (const hit of el.shadowRoot.querySelectorAll(selector)) {
+          if (!seen.has(hit)) {
+            seen.add(hit);
+            results.push(hit);
+          }
+        }
+        scanShadow(el.shadowRoot, depth + 1);
+      }
+    }
+  };
+  scanShadow(doc);
+  return results.filter((d) => !(typeof d.closest === 'function' && d.closest('[hidden], [aria-hidden="true"]')));
+}
+
 /** The open Easy Apply dialog, or null when the page is not showing one. */
-export function easyApplyDialog(doc: Document): HTMLDialogElement | null {
+export function easyApplyDialog(doc: Document): Element | null {
   for (const dialog of doc.querySelectorAll<HTMLDialogElement>('dialog[data-testid="dialog"][open]')) {
     if (dialog.querySelector('[data-sdui-screen$=".easyapply.EasyApply"]')) return dialog;
+  }
+  for (const dialog of visibleDialogs(doc)) {
+    if (
+      dialog.matches('.jobs-easy-apply-modal') ||
+      dialog.querySelector('[data-sdui-screen*="easyapply" i], .jobs-easy-apply-content, [data-test-modal-id="easy-apply-modal"]') !== null ||
+      SENT_RE.test(dialog.textContent ?? '')
+    ) {
+      return dialog;
+    }
   }
   return null;
 }
@@ -91,6 +125,15 @@ export function easyApplyOnResumeStep(doc: Document): boolean {
  * not count.
  */
 export function easyApplySent(doc: Document): boolean {
-  const SENT = /application was sent|candidatura foi enviada|solicitud (fue|ha sido) enviada|bewerbung wurde gesendet/i;
-  return Array.from(doc.querySelectorAll('dialog[open]')).some((d) => SENT.test(d.textContent ?? ''));
+  return visibleDialogs(doc).some((d) => SENT_RE.test(d.textContent ?? ''));
+}
+
+/** Extracts the employer name from a LinkedIn Easy Apply confirmation dialog (e.g. "Your application was sent to CORA!"). */
+export function easyApplySentCompany(doc: Document): string | undefined {
+  for (const d of visibleDialogs(doc)) {
+    const match = (d.textContent ?? '').match(SENT_RE);
+    const company = match?.[1]?.replace(/\s+/g, ' ').trim();
+    if (company) return company;
+  }
+  return undefined;
 }

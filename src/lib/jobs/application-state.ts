@@ -51,7 +51,7 @@ export function applicationLaunchUrl(applicationUrl: string, intentId: string) {
 // Match a posting, not a company or title. Tracking and application routes do not
 // identify a different vacancy, while host, board and posting path still do.
 export const applicationConfirmationPath =
-  /\/(?:application\/(?:confirmation|received|complete|thank[-_]?you)|confirmation|thank[-_]?you(?:[-_]for[-_]applying)?|thanks|applied|application[-_](?:submitted|success|received|complete)|submission[-_]success|success|submitted)\/?$/i;
+  /\/(?:application\/(?:confirmation|received|complete|submitted|thank[-_]?you)|confirmation|thank[-_]?you(?:[-_]for[-_]applying)?|thanks|applied|application[-_](?:submitted|success|received|complete)|submission[-_](?:success|received|complete)|success|submitted)\/?$/i;
 
 export const PRESERVED_JOB_PARAMS = new Set([
   'gh_jid',
@@ -92,11 +92,20 @@ export function applicationUrlKey(value: string | null | undefined): string | nu
     const rawUrl = new URL(value);
     if (!['https:', 'http:'].includes(rawUrl.protocol)) return null;
     const fragment = rawUrl.hash.slice(1);
-    const [route, query] = fragment.split(/\?([\s\S]*)/, 2);
+    const [route = '', query = ''] = fragment.split(/\?([\s\S]*)/, 2);
     const hasHashRoute = /^!?\//.test(route);
 
     const canonical = canonicalJobUrl(value);
     const url = new URL(canonical);
+
+    if (/(^|\.)linkedin\.com$/i.test(url.hostname)) {
+      const linkedInId =
+        url.pathname.match(/\/jobs\/view\/(?:[^/]*-)?(\d+)\/?$/)?.[1] ??
+        rawUrl.searchParams.get('currentJobId');
+      if (linkedInId && /^\d+$/.test(linkedInId)) {
+        return `${url.origin}/jobs/view/${linkedInId}`;
+      }
+    }
 
     const greenhouse = url.hostname === 'greenhouse.io' || url.hostname.endsWith('.greenhouse.io');
     const identify = (params: URLSearchParams) => {

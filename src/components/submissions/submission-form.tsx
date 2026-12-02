@@ -3,8 +3,8 @@
 import { useEffect, useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { getCandidates } from '@/lib/candidates';
-import { createSubmission, updateSubmission, checkDuplicate } from '@/lib/submissions';
+import { getCandidates } from '@/lib/candidate/candidates';
+import { createSubmission, updateSubmission, checkDuplicate } from '@/lib/submissions/submissions';
 import type {
   Candidate,
   JobSubmission,
@@ -16,8 +16,8 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Wand2, CheckCircle2, Loader2, Building2 } from 'lucide-react';
 import { toast } from 'sonner';
-import { findCandidateMatch } from '@/components/rtr-submission-dialog';
-import { buildRtrMetadataTag, stripRtrMetadata } from '@/lib/rtr-metadata';
+import { findCandidateMatch } from '@/lib/submissions/candidate-match';
+import { buildRtrMetadataTag, stripRtrMetadata } from '@/lib/submissions/rtr-metadata';
 
 const fields = [
   'company_name',

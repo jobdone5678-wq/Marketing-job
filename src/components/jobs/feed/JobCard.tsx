@@ -4,8 +4,8 @@ import React from 'react';
 import Link from 'next/link';
 import { Bookmark, MapPin } from 'lucide-react';
 import type { Job } from '@/lib/jobs/nextkinhr-types';
-import { CompanyLogo } from '@/components/company-logo';
-import { LinkedInIcon } from '@/components/tech-icons';
+import { CompanyLogo } from '@/components/layout/company-logo';
+import { LinkedInIcon } from '@/components/layout/tech-icons';
 import {
   getCountryFlag,
   getCountryName,

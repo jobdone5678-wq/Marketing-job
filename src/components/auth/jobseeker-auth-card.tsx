@@ -2,9 +2,9 @@
 
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { createClient } from '@/lib/client';
+import { createClient } from '@/lib/supabase/client';
 import { Loader2 } from 'lucide-react';
-import { VerifiedStamp } from '@/components/brand-mark';
+import { VerifiedStamp } from '@/components/layout/brand-mark';
 import { ensureSessionProfile } from '@/lib/auth/session-profile';
 
 export function JobseekerAuthCard() {

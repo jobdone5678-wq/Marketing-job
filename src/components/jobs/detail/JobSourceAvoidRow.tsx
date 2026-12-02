@@ -1,7 +1,7 @@
 'use client';
 
 import { Ban, RotateCcw, ThumbsUp, ThumbsDown } from 'lucide-react';
-import { LinkedInIcon } from '@/components/tech-icons';
+import { LinkedInIcon } from '@/components/layout/tech-icons';
 
 interface JobSourceAvoidRowProps {
   sourceName: string;

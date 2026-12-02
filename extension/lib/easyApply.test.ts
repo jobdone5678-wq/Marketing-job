@@ -201,4 +201,18 @@ describe('easyApplySent', () => {
     load('step1-contact');
     expect(easyApplySent(document)).toBe(false);
   });
+
+  it('recognizes classic role="dialog" / .artdeco-modal Easy Apply sent screens and extracts company name without leaking search filters', async () => {
+    const { easyApplySentCompany } = await import('./easyApply');
+    document.body.innerHTML = `
+      <input type="text" aria-label="Search jobs" />
+      <div class="artdeco-modal jobs-easy-apply-modal" role="dialog">
+        <h2>Your application was sent to CORA!</h2>
+      </div>
+    `;
+    expect(easyApplySent(document)).toBe(true);
+    expect(easyApplySentCompany(document)).toBe('CORA');
+    expect(easyApplyDialog(document)).not.toBeNull();
+    expect(extractForm(document)).toEqual([]);
+  });
 });

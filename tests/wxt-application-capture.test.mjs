@@ -39,8 +39,15 @@ function fixture({ failOnce = false, webhook = false } = {}) {
     sent: false,
   };
   const cache = new Map();
+  const storageData = new Map();
+
   function load(file) {
     if (cache.has(file)) return cache.get(file);
+    if (file.endsWith('.json')) {
+      const parsed = JSON.parse(readFileSync(file, 'utf8'));
+      cache.set(file, parsed);
+      return parsed;
+    }
     const exports = {};
     cache.set(file, exports);
     const code = ts.transpileModule(readFileSync(file, 'utf8'), {
@@ -52,7 +59,6 @@ function fixture({ failOnce = false, webhook = false } = {}) {
       URLSearchParams,
       AbortController,
       crypto: webcrypto,
-      $state: (value) => value,
       async fetch(url, request) {
         assert.equal(request.credentials, 'omit');
         assert.equal(request.headers.Authorization, 'Bearer fixture-token');
@@ -74,30 +80,93 @@ function fixture({ failOnce = false, webhook = false } = {}) {
             APPLICATION_RECEIPT_WEBHOOK: webhook ? webhookUrl : undefined,
           };
         if (/(?:^|\/)analytics$/.test(name)) return { track() {} };
+        if (name === 'wxt/browser') return { browser: {} };
+        if (name.endsWith('.json'))
+          return JSON.parse(readFileSync(resolve(dirname(file), name), 'utf8'));
         return load(resolve(dirname(file), name + '.ts'));
       },
     });
     return exports;
   }
+
   const capture = load(resolve(root, 'extension/lib/applicationCapture.ts'));
   const validation = load(resolve(root, 'src/lib/capture/validation.ts'));
-  const { AppliedTracker } = load(
-    resolve(root, 'extension/entrypoints/sidepanel/applied.svelte.ts')
+  const { BackgroundCaptureService } = load(resolve(root, 'extension/lib/captureService.ts'));
+  const { getAutofillSessionProfile, saveApplicationReceipt } = load(
+    resolve(root, 'extension/lib/nextkinhr.ts')
   );
-  const tracker = new AppliedTracker(
-    form,
-    () => tab,
-    (notice) => notices.push(notice)
-  );
-  function leave(page) {
+
+  const service = new BackgroundCaptureService({
+    origin: 'https://portal.example.test',
+    storage: {
+      async get(key) {
+        return storageData.has(key) ? { [key]: structuredClone(storageData.get(key)) } : {};
+      },
+      async set(items) {
+        for (const [k, v] of Object.entries(items)) {
+          storageData.set(k, structuredClone(v));
+        }
+      },
+    },
+    scheduleRetry() {},
+    getToken: async () => 'fixture-token',
+    fetchMe: async () => ({ id: 'actor-1' }),
+    getSessionProfile: getAutofillSessionProfile,
+    saveReceipt: saveApplicationReceipt,
+  });
+
+  async function note() {
+    const page = form.applicationPages[0];
+    if (!page) return;
+    await service.handleObservation(tab.id, page.frame ?? 0, {
+      page,
+      form: form.uploads[0]?.form ?? 0,
+      hasForm: form.formFields.length > 0 || form.uploads.length > 0,
+      hasApplicationForm: form.uploads.length > 0 || form.easyApply || form.formFilled,
+      hasResumeUpload: form.uploads.length > 0,
+      easyApply: form.easyApply,
+      sent: form.sent,
+      answers: capture.collectApplicationAnswers(form.formFields, true),
+    });
+  }
+
+  async function noteSubmitting(tabId, frame, formIdx, page, answers) {
+    await service.handleSubmitting(tabId, frame, { form: formIdx, page, answers });
+  }
+
+  async function leave(page) {
     tab.url = page.url;
     form.plan = { items: [] };
     form.formFields = [];
     form.uploads = [];
     form.applicationPages = [{ frame: 0, ...page }];
-    tracker.note();
+    await note();
   }
-  return { tracker, form, tab, leave, posts, notices, capture, validation, endpoints, webhookUrl };
+
+  async function confirm(title, company) {
+    const snap = await service.getSnapshot(tab.id);
+    if (!snap.pendingForTab) return;
+    await service.confirmApplication(tab.id, snap.pendingForTab.eventKey, title, company);
+  }
+
+  async function asks() {
+    const snap = await service.getSnapshot(tab.id);
+    return snap.pendingForTab?.needsPrompt === true;
+  }
+
+  return {
+    service,
+    tracker: { note, noteSubmitting, confirm, asks },
+    form,
+    tab,
+    leave,
+    posts,
+    notices,
+    capture,
+    validation,
+    endpoints,
+    webhookUrl,
+  };
 }
 
 test('captures Lever’s visible non-heading confirmation and sends the posting to the Supabase webhook', async () => {
@@ -119,7 +188,7 @@ test('captures Lever’s visible non-heading confirmation and sends the posting 
   };
   const receipt = app.capture.observeApplicationPage(doc);
   assert.match(receipt.evidence ?? '', /application submitted/i);
-  app.leave(receipt);
+  await app.leave(receipt);
   await tick();
   assert.deepEqual(app.endpoints, [app.webhookUrl]);
   const [posted] = app.posts;
@@ -132,28 +201,48 @@ test('captures Lever’s visible non-heading confirmation and sends the posting 
   assert.equal(app.validation.allowedCaptureUrl(posted.confirmationUrl, posted.jobUrl, 'submitted', posted.evidence), true);
 });
 
-test('Supabase webhook requires a pairing token and preserves the authenticated save response', async () => {
+test('Supabase webhook requires a pairing token, supports explicit endpoint config, and fails closed when unconfigured in non-prod', async () => {
   const url = 'https://project.supabase.co/functions/v1/application-receipt';
   const body = { eventKey: 'fixture', jobTitle: 'Engineer' };
   const authorization = 'Bearer this-is-a-paired-token-fixture';
   let forwards = 0;
   const forward = async (target, request) => {
     forwards++;
-    assert.equal(target, 'https://www.nextkinhr.com/api/webhooks/application-submitted');
+    assert.equal(target, 'https://staging.nextkinhr.example/api/webhooks/application-submitted');
     assert.equal(request.headers.Authorization, authorization);
     assert.equal(request.redirect, 'error');
     assert.deepEqual(JSON.parse(new TextDecoder().decode(request.body)), body);
     return Response.json({ error: 'Receipt could not be matched.' }, { status: 422 });
   };
-  const denied = await handleApplicationReceipt(new Request(url, { method: 'POST' }), forward);
+  const denied = await handleApplicationReceipt(
+    new Request(url, { method: 'POST' }),
+    forward,
+    'https://staging.nextkinhr.example/api/webhooks/application-submitted'
+  );
   assert.equal(denied.status, 401);
   assert.equal(forwards, 0);
 
-  const response = await handleApplicationReceipt(new Request(url, {
-    method: 'POST',
-    headers: { Authorization: authorization, 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  }), forward);
+  const missingEndpoint = await handleApplicationReceipt(
+    new Request(url, {
+      method: 'POST',
+      headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+    forward,
+    null
+  );
+  assert.equal(missingEndpoint.status, 500);
+  assert.equal(forwards, 0);
+
+  const response = await handleApplicationReceipt(
+    new Request(url, {
+      method: 'POST',
+      headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+    forward,
+    'https://staging.nextkinhr.example/api/webhooks/application-submitted'
+  );
   assert.equal(forwards, 1);
   assert.equal(response.status, 422);
   assert.deepEqual(await response.json(), { error: 'Receipt could not be matched.' });
@@ -161,9 +250,9 @@ test('Supabase webhook requires a pairing token and preserves the authenticated 
 
 test('captures an external ATS receipt once with its scoped answers and explicit candidate ID', async () => {
   const app = fixture();
-  app.tracker.note();
+  await app.tracker.note();
   const page = app.form.applicationPages[0];
-  app.tracker.noteSubmitting(
+  await app.tracker.noteSubmitting(
     4,
     0,
     0,
@@ -174,14 +263,13 @@ test('captures an external ATS receipt once with its scoped answers and explicit
     )
   );
   const confirmationUrl = 'https://careers.example.test/thank-you';
-  app.leave({
+  await app.leave({
     url: confirmationUrl,
     jobUrl: 'https://careers.example.test/',
     evidence: 'Thank you for applying',
   });
-  app.tracker.note();
   await tick();
-  app.tracker.note();
+  await app.tracker.note();
   assert.equal(app.posts.length, 1);
   const receipt = app.posts[0];
   assert.equal(receipt.jobUrl, jobUrl);
@@ -202,20 +290,20 @@ test('captures an external ATS receipt once with its scoped answers and explicit
 
 test('manual confirmation stays with the original posting and reuses its event after a failed save', async () => {
   const app = fixture({ failOnce: true });
-  app.tracker.note();
-  app.leave({ url: 'https://other.example.test/jobs/678' });
-  assert.equal(app.tracker.asks(false), true);
+  await app.tracker.note();
+  await app.leave({ url: 'https://other.example.test/jobs/678' });
+  assert.equal(await app.tracker.asks(), true);
   assert.equal(app.posts.length, 0);
-  app.tracker.confirm('Engineer', 'Example');
+  await app.tracker.confirm('Engineer', 'Example');
   await tick();
-  assert.equal(app.tracker.asks(false), true);
-  app.tracker.confirm('Engineer', 'Example');
+  assert.equal(app.posts.length, 1);
+  await app.service.retryReceipt(app.posts[0].eventKey);
   await tick();
   assert.equal(app.posts.length, 2);
-  assert.deepEqual(app.posts[0], app.posts[1]);
+  assert.equal(app.posts[0].eventKey, app.posts[1].eventKey);
   assert.equal(app.posts[0].manualAttestation, true);
   assert.equal(app.posts[0].confirmationUrl, jobUrl);
-  assert.equal(app.tracker.asks(false), false);
+  assert.equal(await app.tracker.asks(), false);
 });
 
 test('recognizes an external portal confirmation panel outside a form', () => {
@@ -253,16 +341,16 @@ test('rejects uncertain page text and keeps LinkedIn posting identity without se
 test('saves LinkedIn confirmation on a noncatalog posting and asks for missing receipt metadata', async () => {
   const linkedin = fixture();
   const job = 'https://www.linkedin.com/jobs/view/1234';
-  linkedin.leave({ url: job, jobUrl: job, jobTitle: 'Engineer', companyName: 'Example', evidence: 'Your application was sent' });
+  await linkedin.leave({ url: job, jobUrl: job, jobTitle: 'Engineer', companyName: 'Example', evidence: 'Your application was sent' });
   await tick();
   assert.equal(linkedin.posts[0].jobUrl, job);
   assert.equal(linkedin.posts[0].manualAttestation, false);
 
   const incomplete = fixture();
-  incomplete.leave({ url: jobUrl + '/confirmation', jobUrl, evidence: 'Thank you for applying' });
-  assert.equal(incomplete.tracker.asks(false), true);
+  await incomplete.leave({ url: jobUrl + '/confirmation', jobUrl, evidence: 'Thank you for applying' });
+  assert.equal(await incomplete.tracker.asks(), true);
   assert.equal(incomplete.posts.length, 0);
-  incomplete.tracker.confirm('Engineer', 'Example');
+  await incomplete.tracker.confirm('Engineer', 'Example');
   await tick();
   assert.equal(incomplete.posts[0].manualAttestation, true);
 });

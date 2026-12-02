@@ -1,7 +1,7 @@
 'use client';
 
 import { Check, TriangleAlert } from 'lucide-react';
-import { TechBadgeIcon } from '@/components/tech-icons';
+import { TechBadgeIcon } from '@/components/layout/tech-icons';
 import type { Requirement } from '@/lib/jobs/nextkinhr-types';
 
 interface JobMatchCardProps {

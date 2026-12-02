@@ -49,6 +49,7 @@ next-env.d.ts
 # isolated verification and sensitive review exports
 /.next-e2e/
 /.taste-skill/
+/.gstack/
 /test-results/
 /playwright-report/
 /jobright_crx_extracted/

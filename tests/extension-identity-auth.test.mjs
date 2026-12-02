@@ -112,14 +112,14 @@ function fixture({ candidates = [], screening = {}, account = profile } = {}) {
     },
     '@/lib/db/admin': { CaptureError, database, checkDb: assert.ifError },
     '../db/admin': { database },
-    '../server': {
+    '../supabase/server': {
       createClient: async () => {
         cookieReads++;
         return { auth: { getUser: async () => ({ data: { user: profile } }) } };
       },
     },
     '@/lib/capture/server': { cors: (_, response) => response },
-    '@/lib/rate-limit': { checkRateLimit: () => ({ allowed: true }), getClientIp: () => 'local' },
+    '@/lib/shared/rate-limit': { checkRateLimit: () => ({ allowed: true }), getClientIp: () => 'local' },
   };
   function load(path) {
     const source = readFileSync(new URL(`../src/${path}.ts`, import.meta.url), 'utf8');

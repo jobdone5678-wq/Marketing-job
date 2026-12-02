@@ -426,7 +426,7 @@ test('Application Lifecycle: manual writes use the owned candidate and cannot se
     '@/lib/http/protected-route': { protectedRoute: (_request, work) => work({ id: actorId }) },
     '@/lib/db/admin': { database: () => ({ from: query }), checkDb: assert.ifError,
       CaptureError: class extends Error {} },
-    '@/lib/rtr-metadata': {}, '@/lib/capture/applied-resume': { appliedResumeSchema: z.unknown().optional() },
+    '@/lib/submissions/rtr-metadata': {}, '@/lib/capture/applied-resume': { appliedResumeSchema: z.unknown().optional() },
     zod: { z },
   });
   const endpoint = 'https://www.nextkinhr.com/api/submissions';

@@ -13,7 +13,7 @@ import { useJobProfileSkills } from '@/hooks/use-job-profile-skills';
 import { useJobBookmarks } from '@/hooks/use-job-bookmarks';
 import { getJobLink } from '@/lib/jobs/nextkinhr-display';
 import { computeUnifiedJobMatch } from '@/lib/resumes/job-match';
-import { CompanyLogo } from '@/components/company-logo';
+import { CompanyLogo } from '@/components/layout/company-logo';
 import {
   CATEGORY_LABELS,
   SOURCE_KINDS,

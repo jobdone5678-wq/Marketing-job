@@ -2,7 +2,7 @@
 import 'server-only';
 import { timedDatabaseFetch } from '@/lib/db/timing';
 import { createClient as createSupabaseClient, type SupabaseClient } from '@supabase/supabase-js';
-import { createClient } from '@/lib/server';
+import { createClient } from '@/lib/supabase/server';
 import type { UserProfile } from '@/types/database';
 
 export class CaptureError extends Error {

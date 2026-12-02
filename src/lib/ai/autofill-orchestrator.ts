@@ -101,17 +101,6 @@ function isUpstreamTransientError(err: unknown): err is ProviderError {
   );
 }
 
-function isUpstreamRateLimitError(err: unknown): err is ProviderError {
-  return (
-    err instanceof ProviderError &&
-    (err.status === 429 || err.code === 'RATE_LIMIT' || err.statusCode === 'RATE_LIMITED')
-  );
-}
-
-function isUpstreamUnavailableError(err: unknown): err is ProviderError {
-  return err instanceof ProviderError && err.status === 503;
-}
-
 export async function withUpstreamTransientRetry<T>(
   run: () => Promise<T>,
   delaysMs: number[] = DEFAULT_RATE_LIMIT_RETRY_DELAYS_MS,

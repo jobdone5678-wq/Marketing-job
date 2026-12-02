@@ -1,30 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
-import ts from 'typescript';
 import { planFormBatch } from '../../src/lib/ai/planner.ts';
 import { ProviderClient, ProviderError } from '../../src/lib/ai/provider-client.ts';
 import { buildVerifiedFacts } from '../../src/lib/ai/verified-facts.ts';
-
-function loadRouteModule(relPath, dependencies) {
-  const fileUrl = new URL(`../../${relPath}.ts`, import.meta.url);
-  const source = readFileSync(fileUrl, 'utf8');
-  const transpiled = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  const exports = {};
-  runInNewContext(transpiled, {
-    exports,
-    Response,
-    Request,
-    URL,
-    console,
-    Buffer,
-    require: (name) => dependencies[name],
-  });
-  return exports;
-}
+import { loadRouteModule } from '../helpers/module-loader.mjs';
 
 function buildEchoClient(onBatch) {
   let calls = 0;
@@ -126,7 +105,7 @@ test('universal AI scale: route accepts 200 fields and 249-option selects (no HT
     '@/lib/extension-answers/candidate-context': {
       extensionResumeActor: async () => ({ id: 'user-1', candidateId: 'cand-1' }),
     },
-    '@/lib/rate-limit': {
+    '@/lib/shared/rate-limit': {
       checkRateLimit: () => ({ allowed: true }),
     },
     '@/lib/ai/provider-client': {
@@ -170,7 +149,7 @@ test('universal AI scale: choose route accepts 249-option country dropdown and r
     '@/lib/extension-answers/candidate-context': {
       extensionResumeActor: async () => ({ id: 'user-1', candidateId: 'cand-1' }),
     },
-    '@/lib/rate-limit': {
+    '@/lib/shared/rate-limit': {
       checkRateLimit: () => ({ allowed: true }),
     },
     '@/lib/ai/provider-client': {

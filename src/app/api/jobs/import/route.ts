@@ -1,6 +1,6 @@
 import { protectedRoute } from '@/lib/http/protected-route';
 import { database, checkDb, CaptureError } from '@/lib/db/admin';
-import { PUBLIC_JOB_BOARDS } from '@/lib/public-directory';
+import { PUBLIC_JOB_BOARDS } from '@/lib/jobs/public-directory';
 import { fetchSnapshot } from '@/lib/jobs/adapters/native';
 import { isSoftwareJob } from '@/lib/jobs/normalize';
 import { persistLiveJobs } from '@/lib/jobs/live-persistence';

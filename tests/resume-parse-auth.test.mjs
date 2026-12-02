@@ -28,7 +28,7 @@ function fixture({ signedIn = true, allowed = true, readRealFile = false } = {})
       protectedRoute: (_, handler) =>
         signedIn ? handler({ id: 'test-account' }) : Response.json({}, { status: 401 }),
     },
-    '@/lib/rate-limit': {
+    '@/lib/shared/rate-limit': {
       checkRateLimit(key) {
         rateKeys.push(key);
         return { allowed, resetInMs: 1250 };

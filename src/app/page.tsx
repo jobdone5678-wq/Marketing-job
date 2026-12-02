@@ -1,8 +1,8 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
-import { AuthPanel } from '@/components/auth-panel';
-import { MotionHero } from '@/components/motion-hero';
-import { createClient } from '@/lib/client';
+import { AuthPanel } from '@/components/auth/auth-panel';
+import { MotionHero } from '@/components/layout/motion-hero';
+import { createClient } from '@/lib/supabase/client';
 
 export default function Page() {
   const [loading, setLoading] = useState(true);

@@ -7,12 +7,14 @@
   import type { AutofillDiagnostics } from '../../lib/formFill';
   import type { AutofillDebugReport } from '../../lib/autofillDebug';
   import type { AnswerOffer } from '../../lib/answerOffer';
+  import type { CaptureAppliedJob, CaptureDiagnosticEvent } from '../../lib/protocol';
   import type { FormPlan } from './formPlan.svelte';
   import type { PageMatch } from './pageMatch.svelte';
   import MatchStatusView from './MatchStatusView.svelte';
   import AutofillFooter from './AutofillFooter.svelte';
   import FormPlanView from './FormPlanView.svelte';
   import AppliedPrompt from './AppliedPrompt.svelte';
+  import CaptureStatusCard from './CaptureStatusCard.svelte';
   import PlanRefusalAlert from './PlanRefusalAlert.svelte';
   import SignedOutHero from './SignedOutHero.svelte';
   import NoticeBanner from './NoticeBanner.svelte';
@@ -32,6 +34,9 @@
     savingApplication,
     onConfirmApplication,
     onDismissApplication,
+    captureQueue = [],
+    captureDiagnostics = [],
+    onRetryCapture,
     autofilling,
     walkStop = $bindable(),
     answerOffers,
@@ -59,6 +64,9 @@
     savingApplication: boolean;
     onConfirmApplication: (title: string, company: string) => void;
     onDismissApplication: () => void;
+    captureQueue?: CaptureAppliedJob[];
+    captureDiagnostics?: CaptureDiagnosticEvent[];
+    onRetryCapture?: (eventKey: string) => void;
     autofilling: boolean;
     walkStop: boolean;
     answerOffers: AnswerOffer[];
@@ -169,6 +177,10 @@
 
       {#if hasOverrideFill}
         <button class="override" onclick={onOverrideFill} disabled={autofilling || settingsBusy}>Fill it anyway</button>
+      {/if}
+
+      {#if onRetryCapture && (captureQueue.length > 0 || captureDiagnostics.length > 0)}
+        <CaptureStatusCard queue={captureQueue} diagnostics={captureDiagnostics} onRetry={onRetryCapture} />
       {/if}
     {:else if authReady}
       <SignedOutHero busy={authBusy} {onSignIn} />

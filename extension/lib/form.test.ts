@@ -30,7 +30,7 @@ describe('extractForm', () => {
       document.body.innerHTML = `<h2 id="heading">Job application</h2>
         <form aria-label="Job alerts"><label>Email<input></label><button>Subscribe</button></form>
         <form ${attributes}><label>Phone<input></label><button type="submit">${attributes ? 'Continue' : 'Submit application'}</button></form>`;
-      const fields = extractForm(document).map((field) => ({ ...field, frame: 0 }));
+      const fields = extractForm(document).map((field) => Object.assign({}, field, { frame: 0 }));
       expect(scopeToApplication(fields, []).map((field) => field.label)).toEqual(['Phone']);
     },
   );

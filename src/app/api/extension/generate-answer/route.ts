@@ -7,7 +7,7 @@ import {
   resumeRequestBody,
 } from '@/lib/extension-answers/candidate-context';
 import { approvedSavedAnswers } from '@/lib/extension-answers/saved-answers';
-import { checkRateLimit } from '@/lib/rate-limit';
+import { checkRateLimit } from '@/lib/shared/rate-limit';
 import { z } from 'zod';
 import { isAutofillProse, isPrivateAutofillField, isUrlField } from '@/lib/ai/autofill-field-safety';
 import { isUnreviewedResume } from '@/lib/candidate/confirmed-facts';

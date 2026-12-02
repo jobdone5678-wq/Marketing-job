@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { JobSubmission, JobSubmissionFormData, SubmissionStatus } from '@/types/database';
-import { parseRtrMetadata } from '@/lib/rtr-metadata';
-import { api } from '@/lib/api-client';
+import { parseRtrMetadata } from '@/lib/submissions/rtr-metadata';
+import { api } from '@/lib/shared/api-client';
 
 const columns =
   '*,candidate:candidates(id,full_name,email,phone,visa_status,target_job_titles,primary_skills,current_city,current_state)';

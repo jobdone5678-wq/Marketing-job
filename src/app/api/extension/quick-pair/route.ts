@@ -3,7 +3,7 @@ import { createServerClient } from '@supabase/ssr';
 import { cookies as getNextCookies } from 'next/headers';
 import { database, checkDb, requireSameOrigin, CaptureError } from '@/lib/db/admin';
 import { cors } from '@/lib/capture/server';
-import { checkRateLimit, getClientIp } from '@/lib/rate-limit';
+import { checkRateLimit, getClientIp } from '@/lib/shared/rate-limit';
 
 const tokenHash = (value: string) => createHash('sha256').update(value).digest('hex');
 

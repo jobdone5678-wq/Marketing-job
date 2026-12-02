@@ -1,6 +1,6 @@
 import { protectedRoute } from '@/lib/http/protected-route';
 import { database, checkDb, CaptureError } from '@/lib/db/admin';
-import { parseRtrMetadata } from '@/lib/rtr-metadata';
+import { parseRtrMetadata } from '@/lib/submissions/rtr-metadata';
 import { appliedResumeSchema } from '@/lib/capture/applied-resume';
 import { z } from 'zod';
 

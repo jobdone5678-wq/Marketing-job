@@ -88,13 +88,14 @@ function readFills(args: Record<string, unknown> | undefined): LabelFill[] {
   return fills.map((f) => {
     const { label, value, frame, form, fieldId } = (f ?? {}) as Record<string, unknown>;
     if (typeof label !== 'string' || !label) throw new Error('every fill needs a non-empty label');
-    return {
-      ...(typeof fieldId === 'string' && fieldId ? { fieldId } : {}),
+    const out: LabelFill = {
       label,
       value: typeof value === 'string' ? value : String(value ?? ''),
       frame: readIndex(frame, 0),
       form: readIndex(form, -1),
     };
+    if (typeof fieldId === 'string' && fieldId) out.fieldId = fieldId;
+    return out;
   });
 }
 

@@ -2,9 +2,9 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { NavMain, type NavItem } from '@/components/nav-main';
-import { NavUser } from '@/components/nav-user';
-import { BrandMark } from '@/components/brand-mark';
+import { NavMain, type NavItem } from '@/components/layout/nav-main';
+import { NavUser } from '@/components/layout/nav-user';
+import { BrandMark } from '@/components/layout/brand-mark';
 import {
   Sidebar,
   SidebarContent,
@@ -21,7 +21,7 @@ import {
   CompassIcon,
   FileSignatureIcon,
 } from 'lucide-react';
-import { createClient } from '@/lib/client';
+import { createClient } from '@/lib/supabase/client';
 
 const ICON = 'size-4 stroke-[1.5]';
 

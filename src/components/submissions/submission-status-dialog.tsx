@@ -22,7 +22,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { toast } from 'sonner';
-import { updateSubmissionStatus } from '@/lib/submissions';
+import { updateSubmissionStatus } from '@/lib/submissions/submissions';
 import type { JobSubmission, SubmissionStatus } from '@/types/database';
 import { CalendarIcon } from 'lucide-react';
 

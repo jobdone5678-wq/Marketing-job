@@ -1,8 +1,8 @@
 'use client';
 
 import Link from 'next/link';
-import { BrandMark } from '@/components/brand-mark';
-import { SignupForm } from '@/components/signup-form';
+import { BrandMark } from '@/components/layout/brand-mark';
+import { SignupForm } from '@/components/auth/signup-form';
 
 export function AuthPanel() {
   return (

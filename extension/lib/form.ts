@@ -1361,14 +1361,6 @@ function fillField(el: Fillable, value: string, label = ''): boolean {
   return true;
 }
 
-/** Retries native setter with focus/beforeinput/input/change/blur cycle for controlled inputs that revert. */
-export function retryNativeSetterWithFocus(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
-  el.focus?.();
-  el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: value }));
-  setNativeValue(el, value);
-  el.dispatchEvent(new Event('blur', { bubbles: true }));
-}
-
 function choiceChecked(el: Fillable): boolean {
   return el instanceof HTMLInputElement ? el.checked : el.getAttribute('aria-checked') === 'true';
 }

@@ -4,7 +4,7 @@ import {
   resumeRequestBody,
 } from '@/lib/extension-answers/candidate-context';
 import { requestScreening, answerTaskStatus } from '@/lib/extension-answers/service';
-import { checkRateLimit } from '@/lib/rate-limit';
+import { checkRateLimit } from '@/lib/shared/rate-limit';
 import { CaptureError } from '@/lib/db/admin';
 
 function enforceRateLimit(actorId: string): void {

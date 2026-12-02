@@ -1,4 +1,4 @@
-import { CandidateProfileWorkspace } from '@/components/candidate-profile-workspace';
+import { CandidateProfileWorkspace } from '@/components/candidate/candidate-profile-workspace';
 export default async function CandidateProfilePage({
   params,
 }: {

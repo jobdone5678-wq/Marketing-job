@@ -41,44 +41,6 @@ export interface UserProfile {
   updated_at: string;
 }
 
-export interface UserSearchProfileRow {
-  user_id: string;
-  specializations: string[];
-  skills: string[];
-  seniorities: string[];
-  excluded_skills: string[];
-  excluded_sources: string[];
-  excluded_companies: string[];
-  job_languages: string[];
-  location_preferences: {
-    work_modes?: ('remote' | 'hybrid' | 'onsite')[];
-    remote: { regions?: string[]; countries?: string[] };
-    base: { country?: string; city?: string };
-    relocation: { open: boolean; regions?: string[]; countries?: string[]; cities?: string[] };
-  } | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface ExperienceEmploymentRow {
-  id: string;
-  user_id: string;
-  kind: 'job' | 'project';
-  company: string;
-  role: string;
-  location: string;
-  period_start_year: number | null;
-  period_start_month: number | null;
-  period_end_year: number | null;
-  period_end_month: number | null;
-  is_current: boolean;
-  summary: string;
-  link: string;
-  stack: string[];
-  created_at: string;
-  updated_at: string;
-}
-
 export interface ExperienceAtomRow {
   id: string;
   user_id: string;
@@ -90,41 +52,6 @@ export interface ExperienceAtomRow {
   skills: string[];
   provenance: 'cv_import' | 'stated_in_chat' | 'manual' | 'agent_inferred';
   source_ref: string;
-  created_at: string;
-  updated_at: string;
-}
-
-export type ExperienceEvidenceAtomRow = ExperienceAtomRow;
-
-export interface DemographicPreferencesRow {
-  user_id: string;
-  enabled: boolean;
-  answers: Record<string, string[]>;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface ScreeningAnswersRow {
-  user_id: string;
-  authorized_countries: string[] | null;
-  visa_sponsorship_needed: boolean | null;
-  desired_salary_amount: number | null;
-  desired_salary_currency: string | null;
-  desired_salary_period: 'year' | 'month' | 'day' | 'hour' | null;
-  notice_period_days: number | null;
-  willing_to_relocate: boolean | null;
-  age_18_or_older: boolean | null;
-  privacy_consent: boolean | null;
-  updated_at: string;
-}
-
-export interface ScreeningAnswerBankRow {
-  id: string;
-  user_id: string;
-  topic: string;
-  question: string;
-  answer: string;
-  provenance: 'candidate' | 'agent_inferred';
   created_at: string;
   updated_at: string;
 }
@@ -255,28 +182,6 @@ export interface AppliedResumeSnapshot {
 }
 
 export type CandidateFormData = Omit<Candidate, 'id' | 'created_at' | 'updated_at'>;
-export interface RTRDocument {
-  id: string;
-  submission_id: string;
-  candidate_id: string;
-  filename: string;
-  mime_type: string;
-  base64?: string | null;
-  document_url?: string | null;
-  vendor_id?: string | null;
-  vendor_name?: string | null;
-  vendor_contact_name?: string | null;
-  vendor_contact_email?: string | null;
-  vendor_contact_phone?: string | null;
-  rtr_type: 'vendor_rtr' | 'client_rtr' | 'direct_rtr';
-  rtr_status: 'received' | 'signed' | 'expired' | 'rejected';
-  rtr_date: string;
-  expiration_date?: string | null;
-  notes?: string | null;
-  uploaded_by?: string | null;
-  created_at: string;
-  updated_at: string;
-}
 
 export interface RTRDocumentReference {
   id: string;

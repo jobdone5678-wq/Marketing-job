@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { cors, extensionProfile, extensionRoute } from '@/lib/capture/server';
 import { CaptureError, checkDb, database } from '@/lib/db/admin';
-import { sanitizeJobHtml } from '@/lib/html-sanitizer';
+import { sanitizeJobHtml } from '@/lib/shared/html-sanitizer';
 import { analyzeCandidateFit } from '@/lib/jobs/skills-extractor';
 import { applicationUrlKey } from '@/lib/jobs/application-state';
 import type { Candidate } from '@/types/database';

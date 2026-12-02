@@ -5,7 +5,7 @@ import { isSoftwareJob } from '@/lib/jobs/normalize';
 import type { NormalizedJob } from '@/lib/jobs/types';
 import { recommendationContext } from '@/lib/jobs/recommendations';
 import { rankResumeJobs } from '@/lib/jobs/relevance';
-import { PUBLIC_JOB_BOARDS } from '@/lib/public-directory';
+import { PUBLIC_JOB_BOARDS } from '@/lib/jobs/public-directory';
 import { persistLiveJobs } from '@/lib/jobs/live-persistence';
 import {
   publicationWindow,
@@ -15,7 +15,7 @@ import {
 import { candidateJobApplications } from '@/lib/jobs/applications';
 import { withoutAppliedJobs } from '@/lib/jobs/application-state';
 
-import type { SupportedJobProvider } from '@/lib/public-directory';
+import type { SupportedJobProvider } from '@/lib/jobs/public-directory';
 
 interface LiveJobItem extends NormalizedJob {
   provider: SupportedJobProvider;

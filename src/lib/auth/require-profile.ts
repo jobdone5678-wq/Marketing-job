@@ -1,6 +1,6 @@
 import 'server-only';
 import { cookies } from 'next/headers';
-import { createClient } from '@/lib/server';
+import { createClient } from '@/lib/supabase/server';
 import { database } from '@/lib/db/admin';
 import { CaptureError } from '@/lib/email-confirmations/server';
 import { profileAccess } from './profile-access';

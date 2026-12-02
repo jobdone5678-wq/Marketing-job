@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useEffectEvent } from 'react';
-import { createClient } from '@/lib/client';
+import { createClient } from '@/lib/supabase/client';
 
 export function useApplicationRealtime(
   refresh: () => void,

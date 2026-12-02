@@ -11,6 +11,7 @@
 import { matchFieldKey, normalizeLabel } from './fieldKeys';
 import type { FramedField } from './protocol';
 import { isBlockedAutofillField } from './autofillSafety';
+import { demographicKey } from '../../src/lib/profile/demographic-preferences';
 
 /** One answer the panel offers to save. */
 export interface AnswerOffer {
@@ -19,8 +20,8 @@ export interface AnswerOffer {
   question: string;
   answer: string;
   /** Where the confirmed value belongs in Supabase when saved. Defaults to `'answer_bank'`. */
-  target?: 'answer_bank' | 'screening' | 'profile';
-  /** Normalized field key (`noticePeriod`, `desiredSalary`, `phone`, etc.) when target is `'screening' | 'profile'`. */
+  target?: 'answer_bank' | 'screening' | 'profile' | 'demographics';
+  /** Normalized field key (`noticePeriod`, `desiredSalary`, `phone`, etc.) when target is `'screening' | 'profile' | 'demographics'`. */
   profileKey?: string;
   /** The value was already on the page when the panel first read it (LinkedIn's own prefill),
    *  not typed by the candidate. */
@@ -69,12 +70,20 @@ export function answersToOffer(
       if (!f.label.trim() || matchFieldKey(f.label)) return false;
       return !autofilled.has(normalizeLabel(f.label));
     })
-    .map((f) => ({
-      key: `${f.frame}:${f.index}`,
-      question: f.label.trim(),
-      answer: f.value.trim(),
-      prefilled: prefilled.has(normalizeLabel(f.label)) || undefined,
-    }));
+    .map((f) => {
+      const demoKey = demographicKey(f.label);
+      const offer: AnswerOffer = {
+        key: `${f.frame}:${f.index}`,
+        question: f.label.trim(),
+        answer: f.value.trim(),
+        prefilled: prefilled.has(normalizeLabel(f.label)) || undefined,
+      };
+      if (demoKey) {
+        offer.target = 'demographics';
+        offer.profileKey = demoKey;
+      }
+      return offer;
+    });
 }
 
 /**

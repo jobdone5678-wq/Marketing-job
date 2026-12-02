@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useId, useState } from 'react';
-import { api } from '@/lib/api-client';
+import { api } from '@/lib/shared/api-client';
 import { Button } from '@/components/ui/button';
 import type { ResumeExtraction } from '@/lib/ai/schemas';
 

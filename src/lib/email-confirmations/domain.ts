@@ -139,22 +139,3 @@ export function analyzeReceipt(
       'Authenticated approved sender, exact candidate address and application details matched.',
   };
 }
-
-export function advanceCaptureStatus(
-  current: CaptureStatus,
-  observed: CaptureStatus
-): CaptureStatus {
-  if (current === 'confirmed') return current;
-  if (observed === 'confirmed') return observed;
-  if (current === 'submitted') return current;
-  if (observed === 'failed' || current === 'failed') return observed;
-  const rank: Record<CaptureStatus, number> = {
-    started: 0,
-    in_progress: 1,
-    submit_attempted: 2,
-    submitted: 3,
-    confirmed: 4,
-    failed: -1,
-  };
-  return rank[observed] >= rank[current] ? observed : current;
-}

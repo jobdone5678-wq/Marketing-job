@@ -441,6 +441,29 @@ export async function saveProfileContactPatch(
   await extensionApi<{ success?: boolean }>('/api/jobseeker/resume', token, 'POST', patch);
 }
 
+/**
+ * Merges and persists one opted-in demographic preference (`gender`, `ageRange`, etc.)
+ * via `/api/v1/me/demographic-preferences`.
+ */
+export async function saveDemographicAnswer(
+  key: string,
+  answer: string,
+  token: string,
+): Promise<void> {
+  const controller = new AbortController();
+  const current = await getDemographicPreferences(token, controller.signal).catch(() => ({
+    enabled: false,
+    answers: {} as Record<string, string[]>,
+  }));
+  const clean = answer.trim();
+  if (!clean) return;
+  const nextAnswers = { ...current.answers, [key]: [clean] };
+  await extensionApi<{ ok?: boolean }>('/api/v1/me/demographic-preferences', token, 'PUT', {
+    enabled: true,
+    answers: nextAnswers,
+  });
+}
+
 /** Saves an observed or manually confirmed application in the NextKinHR Applied list. */
 export async function saveApplicationReceipt(receipt: ApplicationReceipt, token: string, signal?: AbortSignal) {
   const webhook = !receipt.manualAttestation && APPLICATION_RECEIPT_WEBHOOK

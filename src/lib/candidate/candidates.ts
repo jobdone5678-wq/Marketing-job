@@ -1,5 +1,5 @@
-import { api } from './api-client';
-import type { Candidate, CandidateFormData } from '@/types/database';
+import { api } from '@/lib/shared/api-client';
+import type { Candidate } from '@/types/database';
 
 let candidatesCache: { data: Candidate[]; timestamp: number } | null = null;
 let inFlightRequest: Promise<Candidate[]> | null = null;
@@ -41,31 +41,4 @@ export async function getCandidates(forceRefresh = false): Promise<Candidate[]> 
 
 export async function getCandidateById(id: string) {
   return (await api<{ candidate: Candidate }>(`/api/candidates/${id}`)).candidate;
-}
-
-export async function createCandidate(fields: Partial<CandidateFormData>) {
-  try {
-    const res = await api<{ candidate: Candidate }>('/api/candidates', {
-      method: 'POST',
-      body: JSON.stringify(fields),
-    });
-    invalidateCandidatesCache();
-    return { data: res.candidate, error: null };
-  } catch (e) {
-    return { data: null, error: e instanceof Error ? e.message : 'Save failed' };
-  }
-}
-
-export async function updateCandidate(id: string, fields: Partial<CandidateFormData>) {
-  try {
-    const version = fields.version ?? (await getCandidateById(id)).version;
-    const res = await api<{ candidate: Candidate }>(`/api/candidates/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ version, fields }),
-    });
-    invalidateCandidatesCache();
-    return { data: res.candidate, error: null };
-  } catch (e) {
-    return { data: null, error: e instanceof Error ? e.message : 'Save failed' };
-  }
 }

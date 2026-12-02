@@ -20,7 +20,4 @@ export const ChooseContractSchema = z.object({
   reason: z.string().optional(),
 });
 
-export type PlanFillOutput = z.infer<typeof PlanFillSchema>;
-export type PlanContract = z.infer<typeof PlanContractSchema>;
 export type ChooseOutput = z.infer<typeof ChooseContractSchema>;
-export type ChooseContract = ChooseOutput;

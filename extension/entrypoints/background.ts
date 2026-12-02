@@ -13,9 +13,18 @@ import {
 } from '../lib/protocol';
 import { mergeComboboxReplies, mergeFrameOutcomes } from '../lib/tools/executor';
 import { fillsForFrame } from '../lib/fillPlan';
-import { getToken } from '../lib/auth';
+import { HIRE_ORIGIN, fetchMe, getToken } from '../lib/auth';
 import { mergeDomStats, type DomScanStats } from '../lib/autofillDebug';
-import { getTailoredCVForJob, getCVPdfBytes, getAutofillProfile } from '../lib/nextkinhr';
+import {
+  getTailoredCVForJob,
+  getCVPdfBytes,
+  getAutofillProfile,
+  getAutofillSessionProfile,
+  saveApplicationReceipt,
+} from '../lib/nextkinhr';
+import { saveChosenAnswers } from '../lib/saveAnswers';
+import { BackgroundCaptureService, CAPTURE_RETRY_ALARM } from '../lib/captureService';
+import { track } from '../lib/analytics';
 import {
   uploadInputExpression,
   easyApplyUploadButtonExpression,
@@ -50,8 +59,87 @@ export default defineBackground(() => {
       .catch((err) => console.error('setPanelBehavior failed', err));
   }
 
-  browser.runtime.onMessage.addListener((message: RuntimeMessage) => {
+  const captureService = new BackgroundCaptureService({
+    origin: HIRE_ORIGIN,
+    storage: browser.storage.local,
+    scheduleRetry: (delayMs) => {
+      browser.alarms?.create(CAPTURE_RETRY_ALARM, { when: Date.now() + delayMs });
+    },
+    clearRetrySchedule: () => {
+      void browser.alarms?.clear(CAPTURE_RETRY_ALARM).catch(() => {});
+    },
+    getToken,
+    fetchMe,
+    getSessionProfile: getAutofillSessionProfile,
+    saveReceipt: saveApplicationReceipt,
+    saveManualOffers: async (offers, token) => {
+      await saveChosenAnswers(offers, token, {
+        notice: () => {},
+        saved: () => {},
+      });
+    },
+    track,
+    onStateChange: (tabId) => {
+      void browser.runtime
+        .sendMessage({ kind: 'CAPTURE_STATE_CHANGED', tabId } satisfies RuntimeMessage)
+        .catch(() => {});
+    },
+  });
+
+  // Drain any persisted due retries whenever the service worker starts or wakes.
+  void captureService.flushQueue(false);
+
+  browser.alarms?.onAlarm.addListener((alarm) => {
+    if (alarm.name === CAPTURE_RETRY_ALARM) {
+      void captureService.flushQueue(false);
+    }
+  });
+
+  browser.runtime.onStartup?.addListener(() => {
+    void captureService.flushQueue(false);
+  });
+
+  browser.tabs.onUpdated.addListener((tabId, info) => {
+    if (info.url) {
+      void captureService.handleTabUpdated(tabId, info);
+    }
+  });
+
+  browser.runtime.onMessage.addListener((message: RuntimeMessage, sender) => {
+    const senderTabId = sender.tab?.id;
+    const senderFrameId = sender.frameId ?? TOP_FRAME;
     switch (message.kind) {
+      case 'APPLICATION_OBSERVATION':
+        if (typeof senderTabId === 'number') {
+          return captureService.handleObservation(senderTabId, senderFrameId, message);
+        }
+        return undefined;
+      case 'APPLICATION_SUBMITTING':
+        if (typeof senderTabId === 'number') {
+          return captureService.handleSubmitting(senderTabId, senderFrameId, message);
+        }
+        return undefined;
+      case 'CAPTURE_GET_STATE':
+        return captureService
+          .getSnapshot(message.tabId)
+          .then((snapshot): RuntimeMessage => ({ kind: 'CAPTURE_STATE_SNAPSHOT', snapshot }));
+      case 'CAPTURE_CONSUME_NOTICES':
+        return captureService
+          .consumeNotices()
+          .then((snapshot): RuntimeMessage => ({ kind: 'CAPTURE_STATE_SNAPSHOT', snapshot }));
+      case 'CAPTURE_CONFIRM':
+        return captureService.confirmApplication(
+          message.tabId,
+          message.eventKey,
+          message.title,
+          message.company
+        );
+      case 'CAPTURE_DISMISS':
+        return captureService.dismissApplication(message.tabId, message.eventKey);
+      case 'CAPTURE_RETRY':
+        return captureService.retryReceipt(message.eventKey);
+      case 'CAPTURE_AUTH_CHANGED':
+        return captureService.handleAuthChanged();
       case 'GET_POSTING_TO_SAVE':
         return activeTabId(message.target).then((id) => id == null ? undefined :
           browser.tabs.sendMessage(id, message, { frameId: TOP_FRAME })).catch(() => undefined);

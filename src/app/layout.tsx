@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { Toaster } from '@/components/ui/sonner';
 import './globals.css';
-import { ThemeProvider } from '@/components/theme-provider';
+import { ThemeProvider } from '@/components/layout/theme-provider';
 
 export const viewport: Viewport = {
   width: 'device-width',

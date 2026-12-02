@@ -5,7 +5,7 @@ import {
   educationEntry,
   textFields,
   booleanFields,
-} from './ai/schemas';
+} from '@/lib/ai/schemas';
 export const candidateInput = candidateFields
   .extend({
     is_active_bench: z.boolean(),

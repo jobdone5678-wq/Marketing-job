@@ -2,7 +2,7 @@ import { parseResumeFile } from '@/lib/profile/resume-parser';
 import { storeCandidateResumeBytes } from '@/lib/resumes/upload';
 import { MAX_RESUME_BYTES, ResumeReadError } from '@/lib/resumes/validation';
 import { protectedRoute } from '@/lib/http/protected-route';
-import { checkRateLimit } from '@/lib/rate-limit';
+import { checkRateLimit } from '@/lib/shared/rate-limit';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;

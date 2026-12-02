@@ -65,7 +65,7 @@ export async function exportCandidateResume(candidate: Candidate, format: 'docx'
   const content = candidateResumeMarkdown(candidate);
   const filename = `${candidate.full_name.replace(/[^\p{L}\p{N}_-]+/gu, '_')}_Profile.${format}`;
   if (format === 'docx') {
-    const { resumeDocx } = await import('./docx-export');
+    const { resumeDocx } = await import('../shared/docx-export');
     downloadBytes(
       resumeDocx(content),
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',

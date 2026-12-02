@@ -64,6 +64,16 @@ describe('answersToOffer', () => {
       new Set(),
     );
     expect(offers.map((o) => o.question)).toEqual(['Gender', 'Veteran status']);
+    expect(offers.map((o) => [o.target, o.profileKey])).toEqual([
+      ['demographics', 'gender'],
+      ['demographics', 'veteran'],
+    ]);
+    const ageOffers = answersToOffer([field('What is your current age?', '25–39 years old', { index: 4 })], new Set());
+    expect(ageOffers[0]).toMatchObject({
+      question: 'What is your current age?',
+      target: 'demographics',
+      profileKey: 'ageRange',
+    });
   });
 });
 

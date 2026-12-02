@@ -31,10 +31,6 @@ export function normalizeAnswerBankTopic(question: string): string {
   return topic;
 }
 
-export function isSendableAnswer(entry: Pick<ScreeningAnswerBankEntry, 'provenance'>): boolean {
-  return entry.provenance === AUTHOR_CANDIDATE;
-}
-
 function runeLength(str: string): number {
   return Array.from(str).length;
 }

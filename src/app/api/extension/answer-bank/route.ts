@@ -10,7 +10,7 @@ import {
   upsertScreeningAnswerBankEntry,
 } from '@/lib/candidate/answerbank';
 import { z } from 'zod';
-import { checkRateLimit } from '@/lib/rate-limit';
+import { checkRateLimit } from '@/lib/shared/rate-limit';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -22,14 +22,6 @@ export async function OPTIONS(request: Request) {
 function enforceRateLimit(actorId: string): void {
   const limit = checkRateLimit(`answer-bank:${actorId}`, { windowMs: 60000, max: 60 });
   if (!limit.allowed) throw new CaptureError('Rate limit exceeded. Please wait a moment.', 429);
-}
-
-function normalizeQuestion(text: string): string {
-  try {
-    return normalizeAnswerBankTopic(text);
-  } catch {
-    return '';
-  }
 }
 
 export async function GET(request: Request) {

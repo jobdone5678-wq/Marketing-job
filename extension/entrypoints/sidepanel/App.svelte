@@ -74,19 +74,21 @@
     };
     const onPageMessage = (message: RuntimeMessage, sender: { tab?: { id?: number }; frameId?: number }) => {
       if (!user) return;
+      if (message.kind === 'CAPTURE_STATE_CHANGED') {
+        void applied.sync();
+        return;
+      }
       if (message.kind === 'PROFILE_UPDATED') {
         void refreshPlan();
         return;
       }
       if (sender.tab?.id !== currentTab.id) return;
       if (message.kind === 'FORM_CHANGED') void refreshPlan();
-      if (message.kind === 'APPLICATION_SUBMITTING' && typeof sender.tab?.id === 'number') {
-        applied.noteSubmitting(sender.tab.id, sender.frameId ?? 0, message.form, message.page, message.answers);
-      }
     };
     const onFocus = () => {
       if (!user) return;
       void refreshPlan();
+      void applied.sync();
       if (!settingsBusy) void syncSettings();
     };
     browser.tabs.onActivated.addListener(refresh);
@@ -143,6 +145,7 @@
       const account = token ? await fetchMe(token) : null;
       if (auth !== authGeneration || !account) return;
       user = account;
+      applied.authChanged();
       reloadPage();
       void syncSettings();
     } catch (error) {
@@ -162,6 +165,7 @@
       if (!account) throw new Error('Signed in, but could not load your account.');
       user = account;
       track('sign_in');
+      applied.authChanged();
       reloadPage();
       void syncSettings();
     } catch (error) {
@@ -189,6 +193,7 @@
     authBusy = true;
     try {
       await signOut();
+      applied.authChanged();
     } finally {
       if (auth === authGeneration) authBusy = false;
     }
@@ -336,6 +341,9 @@
     savingApplication={applied.saving}
     onConfirmApplication={(title, company) => applied.confirm(title, company)}
     onDismissApplication={() => applied.dismiss()}
+    captureQueue={applied.queue}
+    captureDiagnostics={applied.diagnostics}
+    onRetryCapture={(eventKey) => applied.retry(eventKey)}
     {autofilling}
     bind:walkStop
     {answerOffers}

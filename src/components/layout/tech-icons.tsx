@@ -9,21 +9,6 @@ import {
   siAngular,
 } from 'simple-icons';
 
-export function TeoresiLogo({ className = 'size-8' }: { className?: string }) {
-  return (
-    <div
-      className={`relative flex items-center justify-center rounded-lg bg-card border border-border/80 shadow-2xs overflow-hidden shrink-0 ${className}`}
-    >
-      <svg viewBox="0 0 40 40" fill="none" className="size-full p-1" aria-hidden="true">
-        {/* Stylized T logo matching Teoresi Group */}
-        <rect x="8" y="8" width="10" height="10" rx="2" fill="#0284C7" />
-        <rect x="8" y="22" width="10" height="10" rx="2" fill="#EA580C" />
-        <rect x="22" y="8" width="10" height="10" rx="2" fill="#0284C7" />
-      </svg>
-    </div>
-  );
-}
-
 export function LinkedInIcon({ className = 'size-3.5' }: { className?: string }) {
   return (
     <span className="inline-flex items-center justify-center rounded-[3px] bg-[#0077b5] text-white p-0.5 shrink-0">

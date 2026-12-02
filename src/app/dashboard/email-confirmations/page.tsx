@@ -17,7 +17,7 @@ import {
   ShieldCheckIcon,
   XIcon,
 } from 'lucide-react';
-import { WorkspaceSkeleton } from '@/components/workspace-ui';
+import { WorkspaceSkeleton } from '@/components/layout/workspace-ui';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';

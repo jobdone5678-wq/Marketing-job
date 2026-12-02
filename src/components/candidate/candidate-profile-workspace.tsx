@@ -18,9 +18,9 @@ import {
   Copy,
   Check,
 } from 'lucide-react';
-import { api } from '@/lib/api-client';
-import { getCandidateById } from '@/lib/candidates';
-import { exportCandidateResume, candidateResumeMarkdown } from '@/lib/candidate-resume-export';
+import { api } from '@/lib/shared/api-client';
+import { getCandidateById } from '@/lib/candidate/candidates';
+import { exportCandidateResume, candidateResumeMarkdown } from '@/lib/candidate/candidate-resume-export';
 import type { Candidate } from '@/types/database';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
@@ -28,7 +28,7 @@ import {
   WorkspaceSkeleton,
   WorkspaceError,
   WorkspaceEmpty,
-} from '@/components/workspace-ui';
+} from '@/components/layout/workspace-ui';
 
 type Document = {
   id: string;
