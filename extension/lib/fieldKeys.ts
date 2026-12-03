@@ -43,6 +43,8 @@ const FIELD_SYNONYMS: Record<string, string[]> = {
   email: ['email', 'e-mail', 'e-mail address', 'email address'],
   phone: [
     'phone',
+    'mobile phone',
+    'cell phone',
     'mobile',
     'telephone',
     'contact number',
