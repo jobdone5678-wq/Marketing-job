@@ -33,6 +33,8 @@ export async function retrieveSemanticAnswers(
   if (process.env.SEMANTIC_ANSWER_RETRIEVAL === 'false' || !labels.length) return hits;
 
   try {
+    const timeout = AbortSignal.timeout(2000);
+    const signal = options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
     const db = options?.db ?? (await import('../db/admin')).database();
     const unique = [...new Set(labels.map((label) => String(label).trim()).filter(Boolean))].slice(
       0,
@@ -42,19 +44,20 @@ export async function retrieveSemanticAnswers(
 
     const vectors = await embedTexts(unique, {
       fetchFn: options?.fetchFn,
-      signal: options?.signal,
+      signal,
     });
     const threshold = options?.threshold ?? Number(process.env.SEMANTIC_SIMILARITY_THRESHOLD ?? 0.35);
     const limit = options?.limit ?? 2;
 
     await Promise.all(
       unique.map(async (label, index) => {
-        const { data, error } = await db.rpc('match_candidate_answers', {
+        const query = db.rpc('match_candidate_answers', {
           p_user_id: actorId,
           p_query_embedding: JSON.stringify(vectors[index]),
           p_threshold: threshold,
           p_limit: limit,
         });
+        const { data, error } = await (typeof query.abortSignal === 'function' ? query.abortSignal(signal) : query);
         if (error || !Array.isArray(data) || !data.length) return;
         const best = data[0] as {
           id?: string;

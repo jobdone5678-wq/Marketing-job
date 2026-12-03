@@ -14,6 +14,7 @@ import { APPROVED_DEFAULT_HOSTS, SafeHttpsAgent } from '../../src/lib/ai/ssrf-gu
 import { ProviderClient } from '../../src/lib/ai/provider-client.ts';
 import { ServerVercelProviderClient } from '../../src/lib/ai/server-provider-client.ts';
 import { findReusableAnswer } from '../../src/lib/ai/reusable-answers.ts';
+import { birthDateAge } from '../../src/lib/profile/birth-date.ts';
 
 const ENCRYPTION_KEY_HEX = crypto.randomBytes(32).toString('hex');
 const USER_OWNER = '11111111-1111-4000-8000-111111111111';
@@ -579,7 +580,7 @@ test('autofill orchestrator: server-enforced endpoints, feature flag, ownership 
     const planReq = new Request('http://localhost/api/extension/autofill/plan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ candidateId: CANDIDATE_OWNED, fields: [] }),
+      body: JSON.stringify({ candidateId: CANDIDATE_OWNED, fields: [{ label: 'Q'.repeat(600), helperText: 'H'.repeat(1200) }] }),
     });
     const planRes = await planRoute.POST(planReq);
     assert.equal(planRes.status, 200);
@@ -590,7 +591,7 @@ test('autofill orchestrator: server-enforced endpoints, feature flag, ownership 
     const chooseReq = new Request('http://localhost/api/extension/autofill/choose', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ candidateId: CANDIDATE_OWNED, question: { label: 'Q' }, options: ['A'] }),
+      body: JSON.stringify({ candidateId: CANDIDATE_OWNED, question: { label: 'Q'.repeat(600) }, options: ['A'] }),
     });
     const chooseRes = await chooseRoute.POST(chooseReq);
     assert.equal(chooseRes.status, 200);
@@ -1037,7 +1038,7 @@ test('autofill orchestrator: server-enforced endpoints, feature flag, ownership 
     assert.deepEqual(
       seenPlanPayload.fields.map((f) => f.label),
       ['Which of the following communities do you belong to?'],
-      'Ambiguous demographic field reaches Phase B while Race fast-paths and DOB/privacy/marketing are blocked',
+      'Ambiguous demographic field reaches Phase B without sending DOB/privacy/marketing fields',
     );
     assert.deepEqual(seenPlanPayload.profile['demographics.raceEthnicity'], ['Asian']);
     assert.deepEqual(seenPlanPayload.profile['demographics.veteran'], ['No']);
@@ -1084,7 +1085,7 @@ test('autofill orchestrator: server-enforced endpoints, feature flag, ownership 
 
     // executeChoose still rejects blocked PII/consent/marketing questions with 422
     for (const blockedLabel of [
-      'Date of birth',
+      'Social Security Number',
       'I agree to the privacy policy',
       'Contact me about future job opportunities',
     ]) {
@@ -1103,6 +1104,13 @@ test('autofill orchestrator: server-enforced endpoints, feature flag, ownership 
         `Expected 422 for blocked field: ${blockedLabel}`,
       );
     }
+
+    const noBirthDate = await executeChoose({
+      candidateId: CANDIDATE_OWNED,
+      question: { label: 'Birth Year' },
+      options: ['1996', '1997'],
+    }, USER_OWNER, { db, fetchFn: async () => assert.fail('Birth date questions must never reach the provider') });
+    assert.equal(noBirthDate.choice, null);
 
     // Disabled demographic preferences emit zero demographics.* facts
     const disabledDb = createMockDb({}, {}, candidates, {}, [], [], {
@@ -1426,5 +1434,344 @@ test('autofill orchestrator: server-enforced endpoints, feature flag, ownership 
       },
     );
     assert.equal(clearedRes.executableFills?.length ?? 0, 0);
+  });
+
+  await t.test('hydrates Supabase user_profiles, profiles.contacts, employment_types, languages, and experience stack across all field widget types', async () => {
+    const baseDb = createMockDb(
+      {},
+      {},
+      {
+        [CANDIDATE_OWNED]: {
+          user_id: USER_OWNER,
+          full_name: 'Ada Lovelace',
+          employment_types: ['Full-time', 'Contract'],
+          confirmed_facts: {
+            languages: ['English', 'German'],
+            workHistory: [
+              { employer: 'Analytical Engines', role: 'Lead Architect', location: 'London', start: '2021-03', end: 'Present', current: true },
+            ],
+          },
+        },
+      },
+      {
+        [USER_OWNER]: {
+          authorized_countries: ['us', 'gb'],
+          visa_sponsorship_needed: false,
+          age_18_or_older: true,
+        },
+      },
+      [],
+      [
+        { id: 'a1', user_id: USER_OWNER, claim: 'Built distributed systems in TypeScript', skills: ['typescript'], provenance: 'cv_import' },
+        { id: 'a2', user_id: USER_OWNER, claim: 'Draft Rust note', skills: ['rust'], provenance: 'agent_inferred' },
+      ],
+    );
+    const fullDb = {
+      from(table) {
+        if (table === 'profiles') {
+          return {
+            select: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({
+                  data: { full_name: 'Ada Lovelace', email: 'ada@example.com', phone: '+44 20 7946 0958', contacts: {} },
+                  error: null,
+                }),
+              }),
+            }),
+          };
+        }
+        if (table === 'user_profiles') {
+          return {
+            select: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({
+                  data: {
+                    skills: ['Python'],
+                    specializations: ['Staff Software Engineer'],
+                    job_languages: ['French'],
+                    location_preferences: {
+                      work_modes: ['remote', 'hybrid'],
+                      base: { country: 'gb', city: 'London' },
+                      relocation: { open: true, cities: ['London', 'Berlin'] },
+                    },
+                  },
+                  error: null,
+                }),
+              }),
+            }),
+          };
+        }
+        if (table === 'experience_employments') {
+          const query = {
+            select: () => query,
+            eq: () => query,
+            order: () => query,
+            then: (resolve) => resolve({
+              data: [
+                {
+                  id: 'emp-1',
+                  user_id: USER_OWNER,
+                  kind: 'job',
+                  company: 'Analytical Engines',
+                  role: 'Lead Architect',
+                  location: 'London',
+                  is_current: true,
+                  stack: ['GraphQL'],
+                  period_start_year: 2021,
+                  period_start_month: 3,
+                },
+              ],
+              error: null,
+            }),
+          };
+          return query;
+        }
+        return baseDb.from(table);
+      },
+    };
+
+    const result = await executePlan(
+      {
+        candidateId: CANDIDATE_OWNED,
+        fields: [
+          { id: 'f_phone', label: 'Phone', type: 'tel' },
+          { id: 'f_auth_countries', label: 'Which countries are you authorized to work in?', type: 'checkbox', widgetType: 'checkbox_group', multiple: true, options: ['United States', 'United Kingdom', 'Canada'] },
+          { id: 'f_emp_types', label: 'Employment Type', type: 'checkbox', widgetType: 'checkbox_group', multiple: true, options: ['Full-time', 'Part-time', 'Contract'] },
+          { id: 'f_work_mode', label: 'Work Mode', type: 'checkbox', widgetType: 'checkbox_group', multiple: true, options: ['Remote', 'Hybrid', 'On-site'] },
+          { id: 'f_langs', label: 'Spoken Languages', type: 'select', multiple: true, options: ['English', 'French', 'German'] },
+          { id: 'f_skills', label: 'Which technologies do you have experience with?', type: 'checkbox', widgetType: 'checkbox_group', multiple: true, options: ['TypeScript', 'GraphQL', 'Python', 'Rust'] },
+          { id: 'f_emp_start', label: 'Start Date', section: 'Work Experience', sectionIndex: 0, type: 'month', widgetType: 'date' },
+          { id: 'f_emp_current', label: 'I currently work here', section: 'Work Experience', sectionIndex: 0, type: 'checkbox', widgetType: 'checkbox' },
+          { id: 'f_emp_loc', label: 'Location', section: 'Work Experience', sectionIndex: 0, type: 'text' },
+        ],
+      },
+      USER_OWNER,
+      { db: fullDb, fetchFn: async () => assert.fail('All schema-backed fields should resolve deterministically') },
+    );
+
+    const byId = Object.fromEntries(result.executableFills.map((f) => [f.fieldId, f.value]));
+    assert.equal(byId.f_phone, '+44 20 7946 0958');
+    assert.equal(byId.f_auth_countries, 'United States, United Kingdom');
+    assert.equal(byId.f_emp_types, 'Full-time, Contract');
+    assert.equal(byId.f_work_mode, 'Remote, Hybrid');
+    assert.equal(byId.f_langs, 'English, German');
+    assert.equal(byId.f_skills, 'TypeScript, GraphQL, Python');
+    assert.equal(byId.f_emp_start, '2021-03');
+    assert.equal(byId.f_emp_current, 'Yes');
+    assert.equal(byId.f_emp_loc, 'London');
+  });
+
+  await t.test('keeps job_languages separate from spoken languages and leaves spoken-language questions unresolved when confirmed languages are missing', async () => {
+    const baseDb = createMockDb(
+      {},
+      {},
+      {
+        [CANDIDATE_OWNED]: {
+          user_id: USER_OWNER,
+          full_name: 'Ada Lovelace',
+          confirmed_facts: {
+            jobLanguages: ['English'],
+          },
+        },
+      },
+      {},
+      [],
+      [],
+    );
+    const prefOnlyDb = {
+      from(table) {
+        if (table === 'user_profiles') {
+          return {
+            select: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({
+                  data: {
+                    skills: [],
+                    specializations: [],
+                    job_languages: ['English', 'German'],
+                    location_preferences: {},
+                  },
+                  error: null,
+                }),
+              }),
+            }),
+          };
+        }
+        return baseDb.from(table);
+      },
+    };
+
+    const result = await executePlan(
+      {
+        candidateId: CANDIDATE_OWNED,
+        fields: [
+          {
+            id: 'f_spoken',
+            label: 'Which languages do you speak?',
+            type: 'checkbox',
+            widgetType: 'checkbox_group',
+            multiple: true,
+            options: ['English', 'French', 'German'],
+          },
+        ],
+      },
+      USER_OWNER,
+      {
+        db: prefOnlyDb,
+        fetchFn: async () =>
+          Response.json({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    fills: [
+                      {
+                        fieldId: 'f_spoken',
+                        label: 'Which languages do you speak?',
+                        value: 'English, German',
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+      },
+    );
+
+    assert.equal(result.executableFills.length, 0);
+    assert.equal(result.unresolved?.some((u) => u.fieldId === 'f_spoken' && u.reasonCode === 'MISSING_FACT'), true);
+  });
+
+  await t.test('uses the owned Experience Bank for a standalone prior employer question', async () => {
+    const base = createMockDb({}, {}, { [CANDIDATE_OWNED]: { user_id: USER_OWNER } });
+    const db = {
+      from(table) {
+        if (table !== 'experience_employments') return base.from(table);
+        const query = {
+          select: () => query,
+          eq(column, value) {
+            assert.equal(column, 'user_id');
+            assert.equal(value, USER_OWNER);
+            return query;
+          },
+          order: () => query,
+          then: (resolve) => resolve({
+            data: [{ kind: 'job', company: 'Example, Inc.', role: 'Engineer', is_current: false, period_end_year: 2022 }],
+            error: null,
+          }),
+        };
+        return query;
+      },
+    };
+    const fetchFn = async () => assert.fail('Confirmed prior employment should resolve without the provider');
+    const question = { id: 'prior', label: 'Have you worked for Example?', type: 'radio', options: ['Yes', 'No'] };
+    const plan = await executePlan({ candidateId: CANDIDATE_OWNED, fields: [question] }, USER_OWNER, { db, fetchFn });
+    assert.equal(plan.executableFills[0]?.value, 'Yes');
+    const choice = await executeChoose({
+      candidateId: CANDIDATE_OWNED, question: { ...question, combo: true }, options: question.options,
+    }, USER_OWNER, { db, fetchFn });
+    assert.equal(choice.choice, 'Yes');
+  });
+
+  await t.test('plans DOB and prior employment locally and keeps DOB out of mixed-form provider requests', async () => {
+    assert.equal(birthDateAge('2000-06-15', new Date('2026-06-14T23:59:59Z')), 25);
+    assert.equal(birthDateAge('2000-06-15', new Date('2026-06-15T00:00:00Z')), 26);
+    const dob = '1996-02-29';
+    const db = createMockDb({}, {}, {
+      [CANDIDATE_OWNED]: {
+        user_id: USER_OWNER,
+        full_name: 'Ada Lovelace',
+        confirmed_facts: { date_of_birth: dob },
+        employment_history: [{ employer: 'Employ, Inc.', title: 'Engineer', end: '2022-04' }],
+      },
+    });
+    const fetchFn = async () => assert.fail('Verified screening must resolve without the provider');
+    const fields = [
+      { id: 'dob', label: 'Date of Birth', type: 'date' },
+      { id: 'age', label: 'What is your age?', type: 'number' },
+      { id: 'ageRange', label: 'What is your age range?', widgetType: 'radio', options: ['17 or younger', '18-20', '21-29', '30-39', '40-49', '50-59', '60 or older', 'I prefer to not answer'] },
+      { id: 'birthMonth', label: 'Birth Month', type: 'select', options: ['January', 'February'] },
+      { id: 'prior', label: 'Have you previously been employed by Employ?', type: 'text' },
+      { id: 'check', label: 'Have you worked for Employ?', type: 'checkbox', widgetType: 'checkbox_group', options: ['Yes', 'No'] },
+      { id: 'other', label: 'Have you previously been employed by Employer?', options: ['Yes', 'No'] },
+    ];
+    const plan = await executePlan({ candidateId: CANDIDATE_OWNED, fields }, USER_OWNER, { db, fetchFn });
+    const age = birthDateAge(dob);
+    assert.deepEqual(Object.fromEntries(plan.executableFills.map((fill) => [fill.fieldId, fill.value])), {
+      dob, age: String(age), ageRange: age < 30 ? '21-29' : '30-39', birthMonth: 'February', prior: 'Yes', check: 'Yes',
+    });
+    assert.equal(plan.unresolved.find((field) => field.fieldId === 'other')?.reasonCode, 'MISSING_FACT');
+
+    const deferred = await executePlan({
+      candidateId: CANDIDATE_OWNED, fields: [{ id: 'combo', label: 'Birth Month', combo: true }],
+    }, USER_OWNER, { db, fetchFn });
+    assert.deepEqual(deferred.deferredFieldIds, ['combo']);
+    const choice = await executeChoose({
+      candidateId: CANDIDATE_OWNED, question: { label: 'Birth Month' }, options: ['January', 'February'],
+    }, USER_OWNER, { db, fetchFn });
+    assert.equal(choice.choice, 'February');
+
+    let called = false;
+    await executePlan({
+      candidateId: CANDIDATE_OWNED,
+      fields: [{ ...fields[0], currentValue: dob }, { id: 'unknown', label: 'Explain your approach', type: 'textarea' }],
+      context: { previouslyResolved: { 'Date of Birth': dob, dobField42: dob } },
+    }, USER_OWNER, { db, fetchFn: async (_url, init) => {
+      called = true;
+      assert.equal(init.body.includes(dob), false);
+      return Response.json({ choices: [{ message: { content: '{"fills":[]}' } }] });
+    } });
+    assert.equal(called, true);
+  });
+
+  await t.test('handles all DOB, age, and prior employment field types, phrasings, and non-ISO workHistory dates', async () => {
+    const dob = '1996-02-29';
+    const age = birthDateAge(dob);
+    const db = createMockDb({}, {}, {
+      [CANDIDATE_OWNED]: {
+        user_id: USER_OWNER,
+        full_name: 'Ada Lovelace',
+        confirmed_facts: {
+          date_of_birth: dob,
+          workHistory: [
+            { company: 'Employ, Inc.', role: 'Engineer', end: 'Apr 2022', current: false },
+            { company: 'CurrentCo LLC', role: 'Staff Engineer', end: 'Present', current: true },
+          ],
+        },
+        employment_history: [],
+      },
+    });
+    const fetchFn = async () => assert.fail('Verified screening must resolve without the provider');
+    const decade = `${Math.floor(age / 10)}0s`;
+    const fields = [
+      { id: 'dobDmy', label: 'Birthdate', type: 'text', placeholder: 'DD-MM-YYYY' },
+      { id: 'dobMdy', label: 'Date of Birth (MM/DD/YYYY)', type: 'text' },
+      { id: 'splitMonth', label: 'Month', section: 'Date of Birth', type: 'select', options: ['01 - January', '02 - February'] },
+      { id: 'splitDay', label: 'Day', section: 'Date of Birth', type: 'number' },
+      { id: 'splitYear', label: 'Year', section: 'Date of Birth', type: 'select', options: ['1995', '1996', '1997'] },
+      { id: 'age18Check', label: 'I am at least 18 years of age', type: 'checkbox' },
+      { id: 'age18Plus', label: 'Are you 18+?', type: 'radio', options: ['I am 18 or older', 'I am under 18'] },
+      { id: 'ageDecade', label: 'Which age bracket do you belong to?', type: 'select', options: ['Under 20', '20s', '30s', '40s', '50+'] },
+      { id: 'formerEmploy', label: 'Are you a former employee of Employ?', type: 'radio', options: ['Yes', 'No'] },
+      { id: 'subEmploy', label: 'Have you been previously employed by Employ (including subsidiaries)?', type: 'select', options: ['Yes', 'No'] },
+      { id: 'everCurrent', label: 'Have you ever worked for CurrentCo?', type: 'checkbox' },
+      { id: 'prevCurrent', label: 'Have you previously worked for CurrentCo?', type: 'radio', options: ['Yes', 'No'] },
+    ];
+    const plan = await executePlan({ candidateId: CANDIDATE_OWNED, fields }, USER_OWNER, { db, fetchFn });
+    assert.deepEqual(Object.fromEntries(plan.executableFills.map((fill) => [fill.fieldId, fill.value])), {
+      dobDmy: '29-02-1996',
+      dobMdy: '02/29/1996',
+      splitMonth: '02 - February',
+      splitDay: '29',
+      splitYear: '1996',
+      age18Check: 'Yes',
+      age18Plus: 'I am 18 or older',
+      ageDecade: decade,
+      formerEmploy: 'Yes',
+      subEmploy: 'Yes',
+      everCurrent: 'Yes',
+    });
+    assert.equal(plan.unresolved.find((field) => field.fieldId === 'prevCurrent')?.reasonCode, 'MISSING_FACT');
   });
 });

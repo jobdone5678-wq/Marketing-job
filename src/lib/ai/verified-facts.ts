@@ -122,6 +122,10 @@ export interface CandidateInput {
   open_to_relocation?: boolean | null;
   preferred_work_type?: string | null;
   preferred_locations?: string | null;
+  employment_types?: string[] | string | null;
+  languages?: string[] | string | null;
+  headline?: string | null;
+  summary?: string | null;
 
   current_salary?: string | null;
   expected_salary?: string | null;
@@ -954,10 +958,18 @@ export function buildVerifiedFacts(
     for (const salKey of ['expected_salary', 'salary_expectation'] as const) {
       const rawSal = rec[salKey];
       if (isNonEmptyString(rawSal) || (typeof rawSal === 'number' && Number.isFinite(rawSal) && rawSal >= 0)) {
+        let salStr = String(rawSal).trim();
+        if (/^\d+(?:,\d{3})*(?:\.\d+)?$/.test(salStr)) {
+          const cur = isNonEmptyString(rec.salary_currency) ? rec.salary_currency.trim().toUpperCase() : '';
+          const per = isNonEmptyString(rec.salary_period) ? rec.salary_period.trim().toLowerCase() : '';
+          if (cur || per) {
+            salStr = [cur, salStr, per ? `per ${per}` : ''].filter(Boolean).join(' ');
+          }
+        }
         setFact(
           'profile.compensation.expected_salary',
           'string',
-          String(rawSal).trim(),
+          salStr,
           'compensation',
           source,
           provenance,
@@ -1034,10 +1046,34 @@ export function buildVerifiedFacts(
       setFact('profile.preferences.open_to_relocation', 'boolean', openToReloc, 'personal', source, provenance, 'open_to_relocation');
       setFact('profile.open_to_relocation', 'boolean', openToReloc, 'personal', source, provenance, 'open_to_relocation');
     }
-    if (isNonEmptyString(rec.preferred_locations)) {
-      const prefLoc = rec.preferred_locations.trim();
-      setFact('profile.preferences.preferred_locations', 'string', prefLoc, 'location', source, provenance, 'preferred_locations');
-      setFact('profile.preferred_locations', 'string', prefLoc, 'location', source, provenance, 'preferred_locations');
+    const prefLocRaw = isNonEmptyString(rec.preferred_locations)
+      ? rec.preferred_locations.trim()
+      : isNonEmptyString(rec.preferred_work_location)
+        ? rec.preferred_work_location.trim()
+        : isNonEmptyString(rec.preferred_office_location)
+          ? rec.preferred_office_location.trim()
+          : Array.isArray(rec.relocation_destinations)
+            ? rec.relocation_destinations.filter((v): v is string => isNonEmptyString(v)).map((v) => v.trim()).join(', ')
+            : isNonEmptyString(rec.relocation_destinations)
+              ? rec.relocation_destinations.trim()
+              : '';
+    if (prefLocRaw) {
+      setFact('profile.preferences.preferred_locations', 'string', prefLocRaw, 'location', source, provenance, 'preferred_locations');
+      setFact('profile.preferred_locations', 'string', prefLocRaw, 'location', source, provenance, 'preferred_locations');
+    }
+    const empTypes = parseStringList(rec.employment_types);
+    if (empTypes.length > 0) {
+      setFact('profile.preferences.employment_types', 'string[]', empTypes, 'personal', source, provenance, 'employment_types');
+    }
+    const spokenLanguages = parseStringList(rec.languages);
+    if (spokenLanguages.length > 0) {
+      setFact('profile.languages', 'string[]', spokenLanguages, 'personal', source, provenance, 'languages');
+    }
+    if (isNonEmptyString(rec.headline)) {
+      setFact('profile.headline', 'string', rec.headline.trim(), 'experience', source, provenance, 'headline');
+    }
+    if (isNonEmptyString(rec.summary)) {
+      setFact('profile.summary', 'string', rec.summary.trim(), 'experience', source, provenance, 'summary');
     }
 
     // 5. Experience & History (VF-05, VF-06)
@@ -1075,7 +1111,7 @@ export function buildVerifiedFacts(
       );
     }
 
-    const empHistory = sanitizeHistoryArray(rec.employment_history);
+    const empHistory = sanitizeHistoryArray(rec.employment_history ?? rec.workHistory);
     if (empHistory.length > 0) {
       setFact(
         'profile.experience.employment_history',
@@ -1244,7 +1280,13 @@ export function buildVerifiedFacts(
         ? rec.school
         : isNonEmptyString(eduHistory[0]?.institution)
           ? eduHistory[0]?.institution
-          : undefined;
+          : isNonEmptyString(eduHistory[0]?.school)
+            ? eduHistory[0]?.school
+            : isNonEmptyString(eduHistory[0]?.university)
+              ? eduHistory[0]?.university
+              : isNonEmptyString(eduHistory[0]?.college)
+                ? eduHistory[0]?.college
+                : undefined;
     if (isNonEmptyString(universityRaw)) {
       const uni = universityRaw.trim();
       setFact('profile.education.university', 'string', uni, 'education', source, provenance, 'university_name');

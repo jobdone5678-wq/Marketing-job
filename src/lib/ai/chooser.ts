@@ -13,6 +13,7 @@
 
 import type { VerifiedFact } from './verified-facts';
 import { uniqueConfirmedChoice, validateGroundedAnswer } from './grounded';
+import { resolveCandidateScreening, withoutBirthAnswers } from './candidate-screening';
 import type { ProviderClient, TokenUsageTelemetry } from './provider-client';
 import {
   type Field,
@@ -105,9 +106,17 @@ export async function chooseComboboxOption(
   client: ProviderClient | (() => Promise<ProviderClient>),
   fastChoice?: FastChoice,
   context?: FormContext,
+  dateOfBirth?: unknown,
 ): Promise<ChooseResult> {
   if (!options || options.length === 0) {
     return { choice: null, reason: 'No options provided' };
+  }
+
+  const screening = resolveCandidateScreening({ ...question, options }, facts, dateOfBirth, context?.company);
+  if (screening) {
+    return screening.value === undefined || !validateGroundedAnswer(screening.value, facts, question.label, screening).valid
+      ? { choice: null, reason: 'No confirmed answer matches the available choices.' }
+      : { choice: screening.value, evidenceIds: screening.evidenceIds };
   }
 
   const helperText = question.helperText ?? context?.helperText;
@@ -171,7 +180,7 @@ export async function chooseComboboxOption(
     required: !!question.required,
     options,
     ...(context?.previouslyResolved !== undefined
-      ? { previouslyResolved: context.previouslyResolved }
+      ? { previouslyResolved: withoutBirthAnswers(context.previouslyResolved, dateOfBirth) }
       : {}),
     profile,
   };

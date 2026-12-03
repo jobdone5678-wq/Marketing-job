@@ -17,6 +17,8 @@ export async function PATCH(request: Request, context: Context) {
       .object({ version: z.number().int().positive(), fields: candidateInput })
       .parse(await request.json());
     const fields = candidatePayload({ ...current, ...body.fields }) as Record<string, unknown>;
+    const confirmed = current.confirmed_facts as Record<string, unknown> | null;
+    if (typeof confirmed?.date_of_birth === 'string') fields.date_of_birth = confirmed.date_of_birth;
     const { error } = await database().rpc('save_candidate_profile', {
       p_actor: profile.id,
       p_id: id,

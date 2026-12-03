@@ -1,5 +1,5 @@
 import { readResume, ResumeReadError } from '@/lib/resumes/validation';
-import { extractResumeLocal } from '@/lib/resumes/local-extract';
+import { extractResumeLocal, extractResumeSummary } from '@/lib/resumes/local-extract';
 import { POPULAR_SKILLS } from '@/lib/profile/skills-data';
 import type { CandidateProfileState, WorkExperience, EducationEntry, ProjectEntry } from '@/lib/profile/types';
 import { DEFAULT_SCREENING_ANSWERS } from '@/lib/profile/profile-store';
@@ -144,8 +144,8 @@ function extractFallbackExperience(text: string): WorkExperience[] {
           company,
           location,
           start,
-          end,
-          current: /present|current/i.test(end),
+          end: /^(present|current)$/i.test(end) ? '' : end,
+          current: /^(present|current)$/i.test(end),
           achievements: [],
         };
         experiences.push(current);
@@ -404,15 +404,13 @@ export async function parseResumeFile(
     }
   }
 
-  const finalSkills = Array.from(extractedSkillsSet).slice(0, 35);
+  const finalSkills = Array.from(extractedSkillsSet).slice(0, 80);
 
   // 11. Work History Extraction (Primary + Fallback)
   let workHistory: WorkExperience[] = [];
   if (Array.isArray(localExt.employmentHistory) && localExt.employmentHistory.length > 0) {
-    localExt.employmentHistory.forEach((emp: any, idx: number) => {
-      const bullets = Array.isArray(emp.bullets) && emp.bullets.length > 0
-        ? emp.bullets
-        : emp.evidence ? [String(emp.evidence)] : [];
+    localExt.employmentHistory.forEach((emp, idx) => {
+      const current = emp.end === 'Present';
 
       workHistory.push({
         id: `work_${Date.now()}_${idx}`,
@@ -420,9 +418,9 @@ export async function parseResumeFile(
         role: emp.title || '',
         location: emp.location || '',
         start: emp.start || '',
-        end: emp.end || '',
-        current: /present|current/i.test(String(emp.end ?? '')),
-        achievements: bullets,
+        end: current ? '' : emp.end || '',
+        current,
+        achievements: emp.bullets ?? [],
       });
     });
   }
@@ -458,28 +456,10 @@ export async function parseResumeFile(
   }
 
   // 15. Certifications Extraction
-  const certs: string[] = [];
-  if (fields.certifications) {
-    const certList = String(fields.certifications).split(/[;\n]+/).map((c) => c.trim()).filter(Boolean);
-    certs.push(...certList);
-  }
-  // Also check for common certifications in text
-  const certPatterns = [
-    /AWS Certified [A-Za-z\s]+/gi,
-    /Certified Kubernetes [A-Za-z\s]+/gi,
-    /CKA|CKAD|CKS/g,
-    /Google Cloud Certified [A-Za-z\s]+/gi,
-    /Microsoft Certified [A-Za-z\s]+/gi,
-    /PMP|Scrum Master|CSM/gi,
-  ];
-  for (const pattern of certPatterns) {
-    const matches = parsedText.match(pattern);
-    if (matches) {
-      for (const m of matches) {
-        if (!certs.includes(m)) certs.push(m);
-      }
-    }
-  }
+  const certs = [...new Set(String(fields.certifications ?? '')
+    .split(/[;\n]+/)
+    .map((cert) => cert.trim())
+    .filter(Boolean))];
 
   // Notice Period Detection
   let noticePeriodDays = '';
@@ -517,7 +497,7 @@ export async function parseResumeFile(
       yearsExperience: yearsExpNum,
     },
     headline: String(fields.current_job_title || '').trim(),
-    summary: '',
+    summary: Array.from(extractResumeSummary(parsedText)).slice(0, 1200).join(''),
     roles: detectedRoles,
     seniorities: detectedSeniorities,
     jobLanguages: spokenLanguages.slice(0, 3),

@@ -1,0 +1,173 @@
+{
+  "version": 1,
+  "command": [
+    "node",
+    "--test",
+    "tests/rtr-ocr-performance.test.mjs"
+  ],
+  "lang": "node",
+  "runtime": "C:\\Program Files\\nodejs\\node.exe",
+  "base": ".",
+  "wall": 1.378787,
+  "hotspots": [
+    {
+      "id": "tests.helpers.module-loader.loadRouteModule",
+      "file": "tests/helpers/module-loader.mjs",
+      "line": 6,
+      "end_line": 26,
+      "name": "loadRouteModule",
+      "qualname": "loadRouteModule",
+      "module": "tests.helpers.module-loader",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.000574,
+      "cumtime": 0.462159,
+      "share": 0.3351924553973891,
+      "self_share": 0.00041630795764683015,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: process, console, fs.readFileSync"
+      ],
+      "warnings": [
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "repoRelativePath",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "dependencies",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "export function loadRouteModule(repoRelativePath, dependencies) {\r\n  const fileUrl = new URL(`../../${repoRelativePath}.ts`, import.meta.url);\r\n  const source = readFileSync(fileUrl, 'utf8');\r\n  const transpiled = ts.transpileModule(source, {\r\n    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },\r\n  }).outputText;\r\n  const exports = {};\r\n  runInNewContext(transpiled, {\r\n    exports,\r\n    Response,\r\n    Request,\r\n    URL,\r\n    File,\r\n    AbortSignal,\r\n    process,\r\n    console,\r\n    Buffer,\r\n    require: (name) => dependencies[name],\r\n  });\r\n  return exports;\r\n}",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "tests/rtr-ocr-performance.test.mjs:invoke",
+      "file": "tests/rtr-ocr-performance.test.mjs",
+      "line": 42,
+      "end_line": 46,
+      "name": "invoke",
+      "qualname": "invoke",
+      "module": "__main__",
+      "kind": "method",
+      "ncalls": 0,
+      "tottime": 0.00363,
+      "cumtime": 0.011752,
+      "share": 0.008523434003946949,
+      "self_share": 0.0026327489307630546,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "lives in the entry script, which runs on import: put its main code under if (import.meta.main) (or require.main === module)",
+        "method or nested function (top-level functions and static methods only for now)",
+        "async"
+      ],
+      "warnings": [
+        "declared with const, it's declared with let while the port is switched on",
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [],
+      "returns": null,
+      "source": "    const invoke = async () => {\n      const form = new FormData();\n      form.set('file', new File(['fixture'], 'rtr.pdf', { type: 'application/pdf' }));\n      return (await POST(new Request('https://example.test/api/rtr/ocr', { method: 'POST', body: form }))).json();\n    }",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "tests/rtr-ocr-performance.test.mjs:invoke",
+      "file": "tests/rtr-ocr-performance.test.mjs",
+      "line": 140,
+      "end_line": 144,
+      "name": "invoke",
+      "qualname": "invoke",
+      "module": "__main__",
+      "kind": "method",
+      "ncalls": 0,
+      "tottime": 0.0,
+      "cumtime": 0.002836,
+      "share": 0.0020568804318578577,
+      "self_share": 0.0,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "lives in the entry script, which runs on import: put its main code under if (import.meta.main) (or require.main === module)",
+        "method or nested function (top-level functions and static methods only for now)"
+      ],
+      "warnings": [
+        "declared with const, it's declared with let while the port is switched on",
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [],
+      "returns": null,
+      "source": "  const invoke = () => {\n    const form = new FormData();\n    form.set('file', new File(['image'], 'WhatsApp Image 2026.jpeg', { type: 'image/jpeg' }));\n    return POST(new Request('https://example.test/api/rtr/ocr', { method: 'POST', body: form }));\n  }",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "tests/rtr-ocr-performance.test.mjs:protectedRoute",
+      "file": "tests/rtr-ocr-performance.test.mjs",
+      "line": 124,
+      "end_line": 130,
+      "name": "protectedRoute",
+      "qualname": "protectedRoute",
+      "module": "__main__",
+      "kind": "method",
+      "ncalls": 0,
+      "tottime": 0.0,
+      "cumtime": 0.000614,
+      "share": 0.00044531896514835137,
+      "self_share": 0.0,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "lives in the entry script, which runs on import: put its main code under if (import.meta.main) (or require.main === module)",
+        "method or nested function (top-level functions and static methods only for now)",
+        "async"
+      ],
+      "warnings": [
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "_request",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "handler",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "      async protectedRoute(_request, handler) {\n        try {\n          return Response.json(await handler());\n        } catch (error) {\n          return Response.json({ error: error.message }, { status: error.status });\n        }\n      }",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    }
+  ],
+  "ports": {},
+  "bench": null
+}

@@ -1348,5 +1348,139 @@ test('grounded engine: question-specific typed validation & anti-hallucination g
     );
     assert.equal(compoundReview.valid, true);
     assert.equal(compoundReview.requiresReview, true);
+
+    // Multi-select authorized_countries, employment_types, skills_list, and work history dates/current
+    const multiFacts = buildVerifiedFacts(
+      {
+        full_name: 'Multi Tester',
+        employment_types: ['Full-time', 'Contract'],
+        preferred_work_type: 'Remote, Hybrid',
+        languages: ['English', 'French'],
+        primary_skills: 'React, TypeScript',
+        employment_history: [
+          { employer: 'Acme', title: 'Engineer', location: 'Austin', start: '2021-02', end: 'Present', current: true },
+        ],
+      },
+      undefined,
+      {
+        age_18_or_older: true,
+        notice_period_days: 14,
+        willing_to_relocate: true,
+        visa_sponsorship_needed: false,
+        authorized_countries: ['us', 'ca'],
+      },
+    );
+    assert.equal(
+      validateGroundedAnswer('United States, Canada', multiFacts, {
+        label: 'Which countries are you authorized to work in?',
+        intent: 'authorized_countries',
+        options: ['United States', 'Canada', 'Germany'],
+      }).valid,
+      true,
+    );
+    assert.equal(
+      validateGroundedAnswer('United States, Germany', multiFacts, {
+        label: 'Which countries are you authorized to work in?',
+        intent: 'authorized_countries',
+        options: ['United States', 'Canada', 'Germany'],
+      }).valid,
+      false,
+    );
+    assert.equal(
+      validateGroundedAnswer('Full-time, Contract', multiFacts, {
+        label: 'Employment Type',
+        intent: 'employment_types',
+      }).valid,
+      true,
+    );
+    assert.equal(
+      validateGroundedAnswer('React, TypeScript', multiFacts, {
+        label: 'Select your skills',
+        intent: 'skills_list',
+        options: ['React', 'TypeScript', 'Go'],
+      }).valid,
+      true,
+    );
+    assert.equal(
+      validateGroundedAnswer('React, Go', multiFacts, {
+        label: 'Select your skills',
+        intent: 'skills_list',
+        options: ['React', 'TypeScript', 'Go'],
+      }).valid,
+      false,
+    );
+    assert.equal(
+      validateGroundedAnswer('02/2021', multiFacts, {
+        label: 'Start Date',
+        intent: 'employment_start_date',
+        section: 'Work Experience',
+        sectionIndex: 0,
+      }).valid,
+      true,
+    );
+    assert.equal(
+      validateGroundedAnswer('Yes', multiFacts, {
+        label: 'I currently work here',
+        intent: 'employment_current',
+        section: 'Work Experience',
+        sectionIndex: 0,
+      }).valid,
+      true,
+    );
+
+    const jobLangOnlyFacts = buildVerifiedFacts({
+      full_name: 'Preference Only',
+      jobLanguages: ['English', 'German'],
+      job_languages: ['en', 'de'],
+    });
+    const spokenCheck = validateGroundedAnswer('English, German', jobLangOnlyFacts, {
+      label: 'Which languages do you speak?',
+      intent: 'languages',
+      options: ['English', 'German'],
+    });
+    assert.equal(spokenCheck.valid, false);
+    assert.equal(spokenCheck.reasonCode, 'MISSING_FACT');
+
+    const eduGuardFacts = buildVerifiedFacts(
+      {
+        full_name: 'Course Tester',
+        current_city: 'Bengaluru',
+        education_history: [
+          { school: 'Delhi Technological University', degree: 'B.Tech', end: '2021' },
+        ],
+      },
+      undefined,
+      {
+        notice_period_days: 14,
+      },
+    );
+    const eduLocCheck = validateGroundedAnswer('Bengaluru', eduGuardFacts, {
+      label: 'Location',
+      section: 'Education',
+      sectionIndex: 0,
+      intent: 'education_location',
+      canonical_name: 'education_location',
+    });
+    assert.equal(eduLocCheck.valid, false);
+    assert.equal(eduLocCheck.reasonCode, 'MISSING_FACT');
+
+    const courseFullDateCheck = validateGroundedAnswer('2021-01-01', eduGuardFacts, {
+      label: 'End of Course',
+      section: 'Education',
+      sectionIndex: 0,
+      intent: 'education_end_date',
+      canonical_name: 'education_end_date',
+      datePrecision: 'day',
+    });
+    assert.equal(courseFullDateCheck.valid, false);
+    assert.equal(courseFullDateCheck.reasonCode, 'FORMAT_MISMATCH');
+
+    const availJoinCheck = validateGroundedAnswer('14', eduGuardFacts, {
+      label: 'Available To Join (in days)',
+      intent: 'available_to_join',
+      canonical_name: 'available_to_join',
+      type: 'number',
+    });
+    assert.equal(availJoinCheck.valid, true);
   });
 });

@@ -16,6 +16,7 @@ export const DEFAULT_SCREENING_ANSWERS: ScreeningAnswers = {
 };
 
 export const DEFAULT_PROFILE: CandidateProfileState = {
+  dateOfBirth: null,
   photoUrl: null,
   cv: null,
   headline: '',
@@ -64,7 +65,6 @@ export function clearLocalProfile(): CandidateProfileState {
 }
 
 export async function clearRemoteProfile(): Promise<boolean> {
-  clearLocalProfile();
   try {
     const res = await fetch('/api/jobseeker/resume', {
       method: 'DELETE',
@@ -88,6 +88,7 @@ export function loadLocalProfile(): CandidateProfileState {
       parsed.cv?.filename ||
       parsed.contacts?.fullName ||
       parsed.contacts?.email ||
+      parsed.dateOfBirth ||
       (Array.isArray(parsed.skills) && parsed.skills.length > 0) ||
       (Array.isArray(parsed.workHistory) && parsed.workHistory.length > 0)
     );
@@ -180,6 +181,7 @@ export async function fetchRemoteProfile(): Promise<CandidateProfileState | null
       (facts.filename && facts.raw_text && String(facts.raw_text).length > 20) ||
       (typeof facts.full_name === 'string' && facts.full_name.trim() && facts.full_name !== 'Applicant') ||
       (typeof c.full_name === 'string' && c.full_name.trim() && c.full_name !== 'Applicant') ||
+      (typeof facts.date_of_birth === 'string' && facts.date_of_birth.trim()) ||
       (Array.isArray(facts.skills) && facts.skills.length > 0) ||
       (Array.isArray(facts.workHistory) && facts.workHistory.length > 0)
     );
@@ -250,6 +252,7 @@ export async function fetchRemoteProfile(): Promise<CandidateProfileState | null
 
     const stored: CandidateProfileState = {
       ...(typeof c.version === 'number' ? { version: c.version } : {}),
+      dateOfBirth: typeof facts.date_of_birth === 'string' ? facts.date_of_birth : null,
       photoUrl: facts.photoUrl || null,
       cv: facts.filename
         ? {
@@ -383,9 +386,11 @@ export interface PersistProfileResult {
 export async function persistProfileToServerDetailed(
   profile: CandidateProfileState,
   eligibilityDraft?: EligibilityDraft,
+  options?: { explicitSave?: boolean; endpoint?: string; applyScreeningReview?: boolean },
 ): Promise<PersistProfileResult> {
   if (!eligibilityDraft) saveLocalProfile(profile);
   const hasExplicitAction =
+    Boolean(options?.explicitSave) ||
     Boolean(eligibilityDraft && Object.keys(eligibilityDraft).length > 0) ||
     Boolean(profile.explicitlyClearedFields && profile.explicitlyClearedFields.length > 0) ||
     typeof profile.version === 'number';
@@ -396,6 +401,7 @@ export async function persistProfileToServerDetailed(
     profile.skills.length > 0 ||
     profile.contacts.fullName ||
     profile.contacts.email ||
+    profile.dateOfBirth ||
     profile.workHistory.length > 0
   );
   if (!hasContent) {
@@ -433,13 +439,15 @@ export async function persistProfileToServerDetailed(
       languages: profile.languages,
       certifications: profile.certifications,
       screeningAnswers: profile.screeningAnswers,
+      date_of_birth: profile.dateOfBirth || null,
       eligibilityReview: eligibilityDraft ?? null,
+      ...(options?.applyScreeningReview ? { applyScreeningReview: true } : {}),
       fieldProvenance: profile.fieldProvenance ?? {},
       explicitlyClearedFields: profile.explicitlyClearedFields ?? [],
       pendingConflicts: profile.pendingConflicts ?? [],
     };
 
-    const res = await fetch('/api/jobseeker/resume', {
+    const res = await fetch(options?.endpoint || '/api/v1/me/profile/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
@@ -484,7 +492,9 @@ export async function persistProfileToServerDetailed(
     const syncWarnings: string[] | undefined =
       Array.isArray(savedBody?.syncStatus?.warnings) && savedBody.syncStatus.warnings.length > 0
         ? savedBody.syncStatus.warnings
-        : undefined;
+        : savedBody?.syncStatus?.ok === false || savedBody?.synced === false
+          ? ['Some profile data could not sync.']
+          : undefined;
 
     return {
       ok: true,

@@ -10,7 +10,14 @@ const nextConfig: NextConfig = {
   devIndicators: false,
   allowedDevOrigins: process.env.RECRUITING_E2E === '1' ? ['127.0.0.1'] : undefined,
   distDir: process.env.RECRUITING_E2E === '1' ? '.next-e2e' : '.next',
-  serverExternalPackages: ['pdfjs-dist'],
+  serverExternalPackages: ['pdfjs-dist', 'tesseract.js', '@tesseract.js-data/eng'],
+  outputFileTracingIncludes: {
+    '/api/rtr/ocr': [
+      './node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz',
+      './node_modules/tesseract.js/src/**/*',
+      './node_modules/tesseract.js-core/tesseract-core*-lstm.wasm.js',
+    ],
+  },
   turbopack: {
     root: path.resolve(process.cwd()),
   },

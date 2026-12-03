@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { extractForm, extractUploads, fillByLabel } from './form';
-import { looksLikeApplication } from './fillPlan';
+import { looksLikeApplication, planLabelFills } from './fillPlan';
 import { matchFieldKey } from './fieldKeys';
 import type { LabelFill } from './protocol';
 import { must } from './test-utils';
@@ -121,4 +121,38 @@ it('finds the Personio résumé picker when the native input is hidden behind it
 it('matches a personal website without treating an employer website as the candidate’s', () => {
   expect(matchFieldKey('Personal Website')).toBe('portfolio');
   expect(matchFieldKey('Employer Website')).toBeNull();
+});
+
+describe('Keka careers fixture', () => {
+  beforeEach(() => load('keka-apply.html'));
+
+  it('recognises the "Mobile Phone" label and maps it to the phone key', () => {
+    // Keka labels the phone field "Mobile Phone"; it must map to the phone key
+    // rather than falling through to the AI planner (which left the REQUIRED
+    // field unfilled on the live portal). The other identity fields confirm the
+    // capture reads cleanly end to end.
+    const byLabel = new Map(extractForm(document).map((f) => [f.label, matchFieldKey(f.label)] as const));
+    expect(byLabel.get('Mobile Phone')).toBe('phone');
+    expect(byLabel.get('First Name *')).toBe('firstName');
+    expect(byLabel.get('Last Name *')).toBe('lastName');
+    expect(byLabel.get('Email *')).toBe('email');
+    expect(byLabel.get('Expected Salary')).toBe('desiredSalary');
+  });
+
+  it('writes the profile phone into the number input through the deterministic plan', () => {
+    // The full extension path: extractForm → planLabelFills (which runs
+    // matchFieldKey) → fillByLabel. profileToValues passes the profile phone
+    // through unchanged, so the label-keyed value is the raw phone. A split phone
+    // field keeps the national number beside its own country-code control, so 10
+    // digits is realistic and within the input's maxlength of 13.
+    const fields = extractForm(document);
+    const fills = planLabelFills(fields, { phone: '9849012345' });
+    const phoneFill = fills.find((f) => f.label === 'Mobile Phone');
+    expect(phoneFill?.value).toBe('9849012345');
+
+    const outcomes = fillByLabel(document, fills);
+    const phoneOutcome = outcomes.find((o) => o.label === 'Mobile Phone');
+    expect(phoneOutcome?.status).toBe('filled');
+    expect(input('mobilePhone.number').value).toBe('9849012345');
+  });
 });

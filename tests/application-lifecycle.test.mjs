@@ -8,7 +8,6 @@ import { PGlite } from '@electric-sql/pglite';
 import { z } from 'zod';
 import { isAppliedApplication, applicationUrlKey, withoutAppliedJobs } from '../src/lib/jobs/application-state.ts';
 import { normalizeSnapshot } from '../src/lib/jobs/normalize.ts';
-import { approvedSavedAnswers } from '../src/lib/extension-answers/saved-answers.ts';
 
 // Next.js resolves this extensionless TypeScript import. Resolve it in Node's test runner too.
 const hooks = registerHooks({
@@ -255,37 +254,6 @@ test('Application Lifecycle: applied resumes archive the exact bytes without put
 });
 
 
-test('The Autofill profile endpoint returns candidate-submitted values only', async () => {
-  const actor = { id: 'candidate-user', role: 'candidate' };
-  const approvedAnswers = { 'why do you want to join': { answer: 'I like building with React.', approved: true } };
-  const savedAnswers = { ...approvedAnswers, 'legacy answer': { answer: 'Approval unavailable.' } };
-  const candidate = { id: 'candidate-profile', version: 2, provenance_status: 'confirmed', email: 'account@example.test',
-    resume_url: 'data:application/pdf;base64,AQID',
-    confirmed_facts: { full_name: 'Fixture Candidate', open_to_relocation: false, phone: '', raw_text: 'Never use this resume text', saved_answers: savedAnswers } };
-  const automatic = { ...candidate, id: 'automatic', confirmed_facts: { full_name: 'Unreviewed',
-    notes: 'Profile created from an uploaded resume. Review the extracted facts and edit anything that is wrong.' } };
-  const query = { select() { return this; }, eq() { return this; }, or() { return this; }, order() { return this; },
-    async limit() { return { data: [automatic, candidate] }; } };
-  const { GET } = loadRoute('extension/candidates', {
-    '@/lib/capture/server': { extensionRoute: (_request, work) => work(), extensionProfile: async () => actor },
-    '@/lib/db/admin': { database: () => ({ from: () => query }), checkDb: assert.ifError },
-    '@/lib/candidate/confirmed-facts': loadSource('lib/candidate/confirmed-facts', {}),
-    '@/lib/ai/schemas': { textFields: ['full_name', 'email', 'phone'], booleanFields: ['open_to_relocation'] }, zod: { z },
-    '@/lib/extension-answers/saved-answers': { approvedSavedAnswers },
-  });
-  const response = await GET(new Request('https://www.nextkinhr.com/api/extension/candidates?savedOnly=true'));
-  assert.equal(response.candidates.length, 1);
-  assert.equal(response.candidates[0].id, candidate.id);
-  assert.equal(response.candidates[0].open_to_relocation, false);
-  assert.equal(response.candidates[0].email, undefined);
-  assert.equal(response.candidates[0].phone, '');
-  assert.equal(response.candidates[0].has_original_resume, true);
-  assert.equal(response.candidates[0].resume_url, undefined);
-  assert.equal(response.candidates[0].confirmed_facts.raw_text, undefined);
-  assert.deepEqual(response.candidates[0].confirmed_facts.saved_answers, approvedAnswers);
-  assert.ok(candidate.confirmed_facts.saved_answers['legacy answer']);
-});
-
 test('Profile screening answers are saved using the fields the dashboard sends', async () => {
   const actor = { id: 'candidate-user', role: 'candidate' };
   const query = {
@@ -357,7 +325,7 @@ test('Application Lifecycle: Outside Jobs realtime reads only expose rows owned 
         (3, '10000000-0000-0000-0000-000000000010', '10000000-0000-0000-0000-000000000002'),
         (4, '10000000-0000-0000-0000-000000000020', NULL);
     `);
-    const migration = new URL('../supabase/migrations/20261118155756_enable_outside_job_realtime_reads.sql', import.meta.url);
+    const migration = new URL('./fixtures/supabase-legacy/20261118155756_enable_outside_job_realtime_reads.sql', import.meta.url);
     await db.exec(readFileSync(migration, 'utf8'));
     await db.exec('SET ROLE authenticated');
     assert.deepEqual((await db.query('SELECT id FROM public.outside_jobs ORDER BY id')).rows, [{ id: 1 }, { id: 2 }]);

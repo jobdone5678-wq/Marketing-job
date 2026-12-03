@@ -11,9 +11,21 @@ import { ServerVercelProviderClient } from './server-provider-client';
 import { createSafeAgent, SSRFError } from './ssrf-guard';
 import { createSsrfSafeFetch } from './ssrf-fetch-adapter';
 import { checkRateLimit } from '../shared/rate-limit';
+import { cors } from '@/lib/http/cors';
+
+const corsOptions = { methods: 'POST, OPTIONS', credentials: false };
+
+export function testConnectionOptions(request: Request) {
+  return cors(request, new Response(null, { status: 204 }), corsOptions);
+}
+
+function respond(request: Request, response: Response) {
+  response.headers.set('Cache-Control', 'no-store');
+  return cors(request, response, corsOptions);
+}
 
 export interface TestConnectionRouteOptions {
-  db?: any;
+  db?: unknown;
   fetchFn?: typeof fetch;
 }
 
@@ -33,6 +45,11 @@ function failure(error: string, status: number, details = {}) {
 }
 
 export async function testAiConnection(request: Request, options?: TestConnectionRouteOptions) {
+  const json = await runTestAiConnection(request, options);
+  return respond(request, json);
+}
+
+async function runTestAiConnection(request: Request, options?: TestConnectionRouteOptions) {
   try {
     const userId = await resolveAuthUserId(request, options?.db);
     if (!userId) return failure('Unauthorized', 401);

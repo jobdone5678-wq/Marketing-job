@@ -1,6 +1,7 @@
 import { extensionProfile, cors } from '@/lib/capture/server';
 import { database, checkDb, CaptureError } from '@/lib/db/admin';
 import { syncLegacyResumeSaveToV1Tables } from '@/lib/v1/legacy-sync';
+import { birthDateAge } from '@/lib/profile/birth-date';
 import { createServerClient } from '@supabase/ssr';
 import { cookies as getNextCookies } from 'next/headers';
 
@@ -70,6 +71,34 @@ async function getAuthenticatedUserId(request: Request): Promise<{ id: string; r
     }
   } catch {}
 
+  // 1b. Try Supabase JWT Bearer token (e.g. Postman / API clients)
+  const authHeader = request.headers.get('authorization') || '';
+  if (authHeader.startsWith('Bearer ')) {
+    const bearerToken = authHeader.slice(7).trim();
+    const db = database() as unknown as {
+      auth?: { getUser?: (jwt?: string) => Promise<{ data?: { user?: { id?: string } | null }; error?: unknown }> };
+      from: ReturnType<typeof database>['from'];
+    };
+    if (bearerToken && db.auth?.getUser) {
+      try {
+        const { data } = await db.auth.getUser(bearerToken);
+        if (data?.user?.id) {
+          const { data: profile } = await db
+            .from('profiles')
+            .select('id, role, status')
+            .eq('id', data.user.id)
+            .maybeSingle();
+          return {
+            id: data.user.id,
+            role: profile?.role || 'candidate',
+          };
+        }
+      } catch {
+        // Fall through to cookie check
+      }
+    }
+  }
+
   // 2. Try Supabase Cookie Session
   const nextCookieStore = await getNextCookies();
   const supabase = createServerClient(
@@ -108,6 +137,14 @@ export async function POST(request: Request) {
   try {
     const user = await getAuthenticatedUserId(request);
     const body = (await request.json()) as Record<string, any>;
+    const dobProvided = hasProp(body, 'date_of_birth');
+    const normalizedDob =
+      typeof body.date_of_birth === 'string' && !body.date_of_birth.trim()
+        ? null
+        : body.date_of_birth;
+    if (dobProvided && normalizedDob !== null && birthDateAge(normalizedDob) === null) {
+      throw new CaptureError('Enter a valid date of birth in YYYY-MM-DD format.', 400);
+    }
 
     const { data: existingCandidate, error: lookupError } = await database()
       .from('candidates')
@@ -393,11 +430,21 @@ export async function POST(request: Request) {
       : (screening.desired_salary_amount ?? existingCandidate?.expected_salary ?? null);
     const expectedSalary = presentScalarString(rawSalary);
 
+    const certificationsProvided = hasProp(body, 'certifications');
+    const certifications = certificationsProvided
+      ? (Array.isArray(body.certifications) ? body.certifications : [])
+          .filter((cert): cert is string => typeof cert === 'string')
+          .map((cert) => cert.trim())
+          .filter(Boolean)
+      : existingFacts.certifications ?? [];
+    const certificationText = Array.isArray(certifications) ? certifications.join('; ') || null : null;
+
     // EEO/demographic fields are intentionally omitted from autofill profiles.
     const autofillFacts = confirmedAutofillFacts(body.confirmed_facts);
     const mergedFacts = {
       ...existingFacts,
       ...autofillFacts,
+      ...(dobProvided ? { date_of_birth: normalizedDob } : clearedFields.has('date_of_birth') ? { date_of_birth: null } : {}),
       raw_text,
       filename,
       documentId,
@@ -450,7 +497,7 @@ export async function POST(request: Request) {
       education,
       education_history: education,
       languages: hasProp(body, 'languages') ? (body.languages ?? []) : (existingFacts.languages ?? []),
-      certifications: hasProp(body, 'certifications') ? (body.certifications ?? []) : (existingFacts.certifications ?? []),
+      certifications,
       screeningAnswers: screening,
       ...(hasProp(body, 'fieldProvenance') ? { fieldProvenance: body.fieldProvenance } : {}),
       explicitlyClearedFields: Array.from(clearedFields),
@@ -471,7 +518,7 @@ export async function POST(request: Request) {
 
     if (existingCandidate) {
       const candidateUpdate: Record<string, unknown> = {
-        ...(fullNameProvided ? { full_name: fullNameOrNull } : {}),
+        ...(fullNameProvided ? { full_name: fullNameOrNull ?? 'Applicant' } : {}),
         ...(emailProvided ? { email: email || null } : {}),
         ...(phoneProvided ? { phone: phone || null } : {}),
         ...(skillsProvided ? { primary_skills: skills || null } : {}),
@@ -485,6 +532,7 @@ export async function POST(request: Request) {
         ...(openToRelocationProvided ? { open_to_relocation: openToRelocation } : {}),
         ...(noticeProvided ? { notice_period: noticePeriod } : {}),
         ...(salaryProvided ? { expected_salary: expectedSalary } : {}),
+        ...(certificationsProvided ? { certifications: certificationText } : {}),
         ...(workHistoryProvided ? { employment_history: workHistory } : {}),
         ...(educationProvided ? { education_history: education } : {}),
         ...(educationProvided || hasProp(body, 'highest_qualification') ? { highest_qualification: highestEducation } : {}),
@@ -515,7 +563,7 @@ export async function POST(request: Request) {
         .from('candidates')
         .insert({
           user_id: user.id,
-          full_name: fullNameOrNull,
+          full_name: fullNameOrNull ?? 'Applicant',
           email: email || null,
           phone: phone || null,
           primary_skills: skills || null,
@@ -529,6 +577,7 @@ export async function POST(request: Request) {
           open_to_relocation: openToRelocation,
           notice_period: noticePeriod,
           expected_salary: expectedSalary,
+          certifications: certificationText,
           employment_history: workHistory,
           education_history: education,
           highest_qualification: highestEducation,
@@ -606,6 +655,7 @@ export async function GET(request: Request) {
       (facts.filename && facts.raw_text && String(facts.raw_text).length > 20) ||
       (typeof facts.full_name === 'string' && facts.full_name.trim() && facts.full_name !== 'Applicant') ||
       (typeof candidate?.full_name === 'string' && candidate.full_name.trim() && candidate.full_name !== 'Applicant') ||
+      (typeof facts.date_of_birth === 'string' && facts.date_of_birth.trim().length > 0) ||
       (Array.isArray(facts.skills) && facts.skills.length > 0) ||
       (Array.isArray(facts.workHistory) && facts.workHistory.length > 0)
     );
@@ -657,7 +707,7 @@ export async function DELETE(request: Request) {
       const { error: updateErr } = await database()
         .from('candidates')
         .update({
-          full_name: null,
+          full_name: 'Applicant',
           email: null,
           phone: null,
           primary_skills: null,
@@ -675,6 +725,7 @@ export async function DELETE(request: Request) {
           total_experience_years: null,
           notice_period: null,
           expected_salary: null,
+          certifications: null,
           open_to_relocation: null,
           confirmed_facts: {
             has_parsed_resume: false,

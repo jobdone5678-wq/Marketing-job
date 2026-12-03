@@ -8,6 +8,23 @@ import {
 import { ProviderClient, ProviderError } from '../../src/lib/ai/provider-client.ts';
 import { buildVerifiedFacts } from '../../src/lib/ai/verified-facts.ts';
 
+test('includes all supported dropdown options in the AI planning request', async () => {
+  const options = Array.from({ length: 500 }, (_, index) => `Team ${index + 1}`);
+  let calls = 0;
+  await planFormBatch(
+    [{ id: 'team', label: 'Which team would you like to join?', type: 'select', options }],
+    buildVerifiedFacts({ full_name: 'Ada Lovelace' }, []),
+    () => ({
+      async generateChatCompletion(messages) {
+        calls++;
+        assert.deepEqual(JSON.parse(messages[1].content).fields[0].options, options);
+        return { rawJson: { fills: [] } };
+      },
+    }),
+  );
+  assert.equal(calls, 1);
+});
+
 test('Employ sponsorship wording and qualified race choices use confirmed facts', async () => {
   const sponsorship = {
     id: 'sponsorship',
@@ -946,5 +963,145 @@ test('Planner: PL-01..PL-04, PC-06, CountryResolver, requiresReview, userEdited,
     assert.equal(byId.pref_full, 'Bharg R');
     assert.equal(byId.pref_first, 'Bharg');
     assert.equal(byId.compound, 'I am authorized to work in United States and do not require work sponsorship.');
+  });
+
+  await t.test('plans all DOM widget types (text, date, month, spinbutton, select, multi-select, radio, checkbox, checkbox_group, boolean_buttons) from candidate schema', async () => {
+    const facts = buildVerifiedFacts(
+      {
+        full_name: 'Maya Lin',
+        email: 'maya@example.com',
+        phone: '+1 415-555-0100',
+        linkedin_url: 'https://linkedin.com/in/mayalin',
+        total_experience_years: '6',
+        employment_types: ['Full-time', 'Contract'],
+        preferred_work_type: 'Remote, Hybrid',
+        languages: ['English', 'Spanish'],
+        primary_skills: 'TypeScript (5 years), React (4 years)',
+        employment_history: [
+          { employer: 'CloudNine', title: 'Staff Engineer', location: 'Austin', start: '2022-04', end: 'Present', current: true },
+          { employer: 'StartUpX', title: 'Engineer', location: 'Boston', start: '2019-01', end: '2022-03', current: false },
+        ],
+        education_history: [
+          { institution: 'MIT', degree: 'Bachelor of Science', major: 'Computer Science', start: '2015-09', end: '2019-05', year: '2019' },
+        ],
+      },
+      undefined,
+      {
+        age_18_or_older: true,
+        notice_period_days: 14,
+        willing_to_relocate: false,
+        visa_sponsorship_needed: false,
+        authorized_countries: ['us', 'ca'],
+      },
+    );
+
+    const fields = [
+      { id: 'w_text', label: 'Full Name', type: 'text', widgetType: 'text' },
+      { id: 'w_email', label: 'Email', type: 'email', widgetType: 'text' },
+      { id: 'w_spin', label: 'Years of experience', type: 'spinbutton', widgetType: 'text' },
+      { id: 'w_radio', label: 'Will you now or in the future require sponsorship?', type: 'radio', widgetType: 'radio', options: ['Yes', 'No'] },
+      { id: 'w_bool_btn', label: 'Are you willing to relocate?', type: 'radio', widgetType: 'boolean_buttons', options: ['Yes', 'No'] },
+      { id: 'w_chk', label: 'Are you 18 years or older?', type: 'checkbox', widgetType: 'checkbox' },
+      { id: 'w_chk_grp', label: 'Which countries are you authorized to work in?', type: 'checkbox', widgetType: 'checkbox_group', multiple: true, options: ['United States', 'Canada', 'Germany'] },
+      { id: 'w_sel_multi', label: 'Employment Type', type: 'select', widgetType: 'select', multiple: true, options: ['Full-time', 'Part-time', 'Contract'] },
+      { id: 'w_pills', label: 'Work Mode', type: 'radio', widgetType: 'boolean_buttons', options: ['Remote', 'Hybrid', 'On-site'] },
+      { id: 'w_emp0_start', label: 'Start Date', section: 'Work Experience', sectionIndex: 0, type: 'month', widgetType: 'date' },
+      { id: 'w_emp0_curr', label: 'I currently work here', section: 'Work Experience', sectionIndex: 0, type: 'checkbox', widgetType: 'checkbox' },
+      { id: 'w_emp1_end', label: 'End Date', section: 'Work Experience', sectionIndex: 1, type: 'month', widgetType: 'date' },
+      { id: 'w_emp1_loc', label: 'Location', section: 'Work Experience', sectionIndex: 1, type: 'text', widgetType: 'text' },
+      { id: 'w_edu0_start', label: 'Start Date', section: 'Education', sectionIndex: 0, type: 'month', widgetType: 'date' },
+      { id: 'w_edu0_end', label: 'End Date', section: 'Education', sectionIndex: 0, type: 'month', widgetType: 'date' },
+    ];
+
+    const result = await planFormBatch(fields, facts, {
+      async generateChatCompletion(messages) {
+        const userPayload = JSON.parse(messages.find((m) => m.role === 'user').content);
+        const fills = (userPayload.fields ?? []).map((f) =>
+          f.fieldId === 'w_pills' ? { fieldId: f.fieldId, label: f.label, value: 'Remote' } : { fieldId: f.fieldId, label: f.label, action: 'skip' },
+        );
+        return { text: JSON.stringify({ fills }), rawJson: { fills } };
+      },
+    });
+
+    const byId = Object.fromEntries(result.executableFills.map((f) => [f.fieldId, f.value]));
+    assert.equal(byId.w_text, 'Maya Lin');
+    assert.equal(byId.w_email, 'maya@example.com');
+    assert.equal(byId.w_spin, '6');
+    assert.equal(byId.w_radio, 'No');
+    assert.equal(byId.w_bool_btn, 'No');
+    assert.equal(byId.w_chk, 'Yes');
+    assert.equal(byId.w_chk_grp, 'United States, Canada');
+    assert.equal(byId.w_sel_multi, 'Full-time, Contract');
+    assert.equal(byId.w_pills, 'Remote');
+    assert.equal(byId.w_emp0_start, '2022-04');
+    assert.equal(byId.w_emp0_curr, 'Yes');
+    assert.equal(byId.w_emp1_end, '2022-03');
+    assert.equal(byId.w_emp1_loc, 'Boston');
+    assert.equal(byId.w_edu0_start, '2015-09');
+    assert.equal(byId.w_edu0_end, '2019-05');
+  });
+
+  await t.test('handles Start/End of Course precision, isolates Education Location from current city, falls back Available To Join to notice days, and guards INR vs USD salary', async () => {
+    const facts = buildVerifiedFacts(
+      {
+        full_name: 'Aarav Shah',
+        email: 'aarav@example.com',
+        current_city: 'Bengaluru',
+        expected_salary: 'USD 140000 per year',
+        education_history: [
+          { school: 'Delhi Technological University', degree: 'B.Tech', end: '2021' },
+        ],
+        employment_history: [
+          { employer: 'FinStack', title: 'Engineer', location: 'Pune', start: '2021-07', end: 'Present' },
+        ],
+      },
+      undefined,
+      {
+        notice_period_days: 30,
+        desired_salary_amount: 140000,
+        desired_salary_currency: 'USD',
+        desired_salary_period: 'year',
+      },
+    );
+
+    const startCourse = inferQuestionDescriptor({ id: 'edu_start', label: 'Start of Course', section: 'Education', type: 'date' });
+    const endCourse = inferQuestionDescriptor({ id: 'edu_end', label: 'End of Course', section: 'Education', type: 'date', placeholder: 'DD/MM/YYYY' });
+    const eduLoc = inferQuestionDescriptor({ id: 'edu_loc', label: 'Location', section: 'Education', type: 'text' });
+    assert.equal(startCourse.intent, 'education_start_date');
+    assert.equal(endCourse.intent, 'education_end_date');
+    assert.equal(endCourse.datePrecision, 'day');
+    assert.equal(eduLoc.intent, 'education_location');
+
+    const fields = [
+      { id: 'edu_uni', label: 'University / College', section: 'Education', sectionIndex: 0, type: 'text', placeholder: 'IIT, Mumbai' },
+      { id: 'edu_start', label: 'Start of Course', section: 'Education', sectionIndex: 0, type: 'date', placeholder: 'DD/MM/YYYY' },
+      { id: 'edu_end', label: 'End of Course', section: 'Education', sectionIndex: 0, type: 'date', placeholder: 'DD/MM/YYYY' },
+      { id: 'edu_loc', label: 'Location', section: 'Education', sectionIndex: 0, type: 'text' },
+      { id: 'emp_loc', label: 'Location', section: 'Work Experience', sectionIndex: 0, type: 'text' },
+      { id: 'avail_days', label: 'Available To Join (in days)', type: 'number' },
+      { id: 'salary_inr', label: 'Expected Salary', helperText: 'INR', type: 'number' },
+    ];
+
+    const result = await planFormBatch(fields, facts, {
+      async generateChatCompletion(messages) {
+        const payload = JSON.parse(messages.find((m) => m.role === 'user').content);
+        const fills = (payload.fields ?? []).map((f) => {
+          if (f.fieldId === 'edu_loc') return { fieldId: f.fieldId, label: f.label, value: 'Bengaluru' };
+          if (f.fieldId === 'edu_end') return { fieldId: f.fieldId, label: f.label, value: '2021-01-01' };
+          if (f.fieldId === 'salary_inr') return { fieldId: f.fieldId, label: f.label, value: '140000' };
+          return { fieldId: f.fieldId, label: f.label, action: 'skip' };
+        });
+        return { text: JSON.stringify({ fills }), rawJson: { fills } };
+      },
+    });
+
+    const byId = Object.fromEntries(result.executableFills.map((f) => [f.fieldId, f.value]));
+    assert.equal(byId.edu_uni, 'Delhi Technological University');
+    assert.equal(byId.edu_start, undefined);
+    assert.equal(byId.edu_end, undefined);
+    assert.equal(byId.edu_loc, undefined);
+    assert.equal(byId.emp_loc, 'Pune');
+    assert.equal(byId.avail_days, '30');
+    assert.equal(byId.salary_inr, undefined);
   });
 });

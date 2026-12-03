@@ -5,7 +5,7 @@ import { splitFullName } from '@/lib/candidate/resumeextract';
 import { checkDb, database } from '@/lib/db/admin';
 import { cors } from '@/lib/http/cors';
 import { getScreeningAnswers, resolveAutofillScreening } from '@/lib/ingest/screeninganswers';
-import { resolveV1UserId, v1ErrorResponse } from '@/lib/v1/auth';
+import * as v1Auth from '@/lib/v1/auth';
 
 const corsOptions = { methods: 'GET, OPTIONS', credentials: false };
 const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
@@ -20,21 +20,27 @@ export function OPTIONS(request: Request) {
 }
 
 async function readProfile(request: Request): Promise<Response> {
-  const userId = await resolveV1UserId(request, undefined, { bearerOnly: true });
-  if (!userId) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  const resolved =
+    typeof v1Auth.resolveV1BearerCredential === 'function'
+      ? await v1Auth.resolveV1BearerCredential(
+          request,
+          'email,role,status,full_name,candidate_contacts'
+        )
+      : await v1Auth.resolveV1UserId(request, undefined, { bearerOnly: true }).then((userId) =>
+          userId ? { userId, profile: null } : null
+        );
+  if (!resolved) return Response.json({ error: 'Unauthorized' }, { status: 401 });
 
+  const userId = resolved.userId;
   const db = database();
-  const { data: profile, error: profileError } = await db
-    .from('profiles')
-    .select('email, role, status, full_name, candidate_contacts')
-    .eq('id', userId)
-    .maybeSingle();
-  checkDb(profileError);
-  if (!profile || !profileAccess(profile)) {
-    return Response.json({ error: 'An active candidate account is required.' }, { status: 403 });
-  }
-
-  const [candidates, typedScreening] = await Promise.all([
+  const [profileResult, candidates, typedScreening] = await Promise.all([
+    resolved.profile
+      ? Promise.resolve({ data: resolved.profile, error: null })
+      : db
+          .from('profiles')
+          .select('email, role, status, full_name, candidate_contacts')
+          .eq('id', userId)
+          .maybeSingle(),
     db
       .from('candidates')
       .select('id, version, updated_at, confirmed_facts, full_name, email, phone, linkedin_url, current_city, current_state, full_address, education_history, university_name, highest_qualification, graduation_year, employment_history, current_employer, current_job_title, certifications')
@@ -45,6 +51,11 @@ async function readProfile(request: Request): Promise<Response> {
       .limit(50),
     getScreeningAnswers(userId, db),
   ]);
+  checkDb(profileResult.error);
+  const profile = profileResult.data;
+  if (!profile || !profileAccess(profile as { role: string; status: string })) {
+    return Response.json({ error: 'An active candidate account is required.' }, { status: 403 });
+  }
   checkDb(candidates.error);
   const candidate = candidates.data?.find((row) => !isUnreviewedResume(row.confirmed_facts ?? {}));
   const facts: Record<string, unknown> = candidate?.confirmed_facts ?? {};
@@ -139,6 +150,7 @@ async function readProfile(request: Request): Promise<Response> {
     },
     data: {
       full_name: fullName,
+      date_of_birth: isCleared('date_of_birth', 'date_of_birth') ? '' : text(facts.date_of_birth),
       first_name: Object.hasOwn(facts, 'first_name') ? text(facts.first_name) : first_name,
       last_name: Object.hasOwn(facts, 'last_name') ? text(facts.last_name) : last_name,
       preferred_name,
@@ -219,6 +231,11 @@ async function readProfile(request: Request): Promise<Response> {
           location: text(e?.location),
           start: text(e?.start),
           end: text(e?.end),
+          ...(typeof e?.current === 'boolean'
+            ? { current: e.current }
+            : typeof e?.is_current === 'boolean'
+              ? { current: e.is_current }
+              : {}),
         })).filter((e) => e.employer || e.title);
         const univ = isCleared('university_name', 'education') ? '' : text((candidate as Record<string, unknown> | undefined)?.university_name) || edu[0]?.institution || '';
         const deg = isCleared('highest_qualification', 'education') ? '' : text((candidate as Record<string, unknown> | undefined)?.highest_qualification) || edu[0]?.degree || '';
@@ -243,7 +260,7 @@ async function readProfile(request: Request): Promise<Response> {
 }
 
 export async function GET(request: Request) {
-  const response = await readProfile(request).catch(v1ErrorResponse);
+  const response = await readProfile(request).catch(v1Auth.v1ErrorResponse);
   response.headers.set('Cache-Control', 'no-store');
   return cors(request, response, corsOptions);
 }

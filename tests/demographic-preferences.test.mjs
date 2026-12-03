@@ -16,11 +16,11 @@ const USER_1 = '11111111-1111-4000-8000-111111111111';
 const USER_2 = '22222222-2222-4000-8000-222222222222';
 
 const baseMigrationSql = readFileSync(
-  resolve(repoRoot, 'supabase/migrations/20261125000100_freehire_profile_experience_screening.sql'),
+  resolve(repoRoot, 'tests/fixtures/supabase-legacy/20261125000100_freehire_profile_experience_screening.sql'),
   'utf8'
 );
 const demoMigrationSql = readFileSync(
-  resolve(repoRoot, 'supabase/migrations/20261126000100_demographic_preferences.sql'),
+  resolve(repoRoot, 'tests/fixtures/supabase-legacy/20261126000100_demographic_preferences.sql'),
   'utf8'
 );
 

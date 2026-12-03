@@ -42,13 +42,15 @@ export async function storeCandidateResumeBytes(params: {
   const contentHash = createHash('sha256').update(params.raw).digest('hex');
   const db = database();
 
-  // Deduplicate identical uploads per owner so storage and extraction tasks are never duplicated.
-  const { data: existingDoc, error: existingErr } = await db
+  // A parse result must identify a draft so deleting it cannot remove an existing confirmed file.
+  const matchingDocuments = db
     .from('candidate_documents')
     .select('id, object_path, task_id, status')
     .eq('owner_id', params.ownerId)
     .eq('content_hash', contentHash)
-    .neq('status', 'deleted')
+    .neq('status', 'deleted');
+  if (params.enqueueTask === false) matchingDocuments.eq('status', 'review');
+  const { data: existingDoc, error: existingErr } = await matchingDocuments
     .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle();

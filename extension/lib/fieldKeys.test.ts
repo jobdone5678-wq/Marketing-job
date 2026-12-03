@@ -24,6 +24,22 @@ describe('matchFieldKey', () => {
     expect(matchFieldKey('LinkedIn URL')).toBe('linkedin');
   });
 
+  it('maps "mobile phone"/"cell phone" variants to the phone key', () => {
+    // Keka (and others) label the phone field "Mobile Phone". "mobile" opens the
+    // label but its strict suffix list (number/no/nummer) rejects a trailing
+    // "phone", so these fell through to the AI planner and the required field was
+    // left unfilled. "Phone" and "Mobile Number" already matched.
+    expect(matchFieldKey('Phone')).toBe('phone');
+    expect(matchFieldKey('Mobile Number')).toBe('phone');
+    expect(matchFieldKey('Mobile Phone')).toBe('phone');
+    expect(matchFieldKey('Mobile Phone *')).toBe('phone');
+    expect(matchFieldKey('Cell Phone')).toBe('phone');
+    expect(matchFieldKey('Mobile Phone Number')).toBe('phone');
+    // Must not over-claim: these are not phone fields.
+    expect(matchFieldKey('Mobile app experience')).toBeNull();
+    expect(matchFieldKey('Cellular biology coursework')).toBeNull();
+  });
+
   it('maps German labels to canonical profile keys', () => {
     expect(matchFieldKey('Vorname')).toBe('firstName');
     expect(matchFieldKey('Vorname (erforderlich)')).toBe('firstName');

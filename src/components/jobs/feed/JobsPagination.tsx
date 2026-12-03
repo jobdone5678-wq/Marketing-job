@@ -32,9 +32,9 @@ export function JobsPagination({
     >
       {displayCount > 0 && (
         <span>
-          Showing {((currentPage - 1) * pageSize + 1).toLocaleString()}–
-          {((currentPage - 1) * pageSize + displayCount).toLocaleString()}
-          {totalCount !== undefined && ` of ${totalCount.toLocaleString()} jobs`}
+          Showing {((currentPage - 1) * pageSize + 1).toLocaleString('en-US')}–
+          {((currentPage - 1) * pageSize + displayCount).toLocaleString('en-US')}
+          {totalCount !== undefined && ` of ${totalCount.toLocaleString('en-US')} jobs`}
         </span>
       )}
 
@@ -52,7 +52,7 @@ export function JobsPagination({
 
         <span className="px-2.5 py-1 font-semibold text-neutral-900 dark:text-neutral-100">
           Page {currentPage}
-          {totalPages !== null && ` of ${totalPages.toLocaleString()}`}
+          {totalPages !== null && ` of ${totalPages.toLocaleString('en-US')}`}
         </span>
 
         <button

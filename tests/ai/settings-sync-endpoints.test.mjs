@@ -14,10 +14,13 @@ import {
   putExtensionAiSettings as putSettings,
   maskApiKey,
 } from '../../src/lib/ai/extension-settings-service.ts';
-import { testAiConnection as testConnection } from '../../src/lib/ai/test-connection.ts';
+import {
+  testAiConnection as testConnection,
+  testConnectionOptions,
+} from '../../src/lib/ai/test-connection.ts';
 
 const migrationSql = readFileSync(
-  new URL('../../supabase/migrations/20261124000200_user_ai_provider_configs.sql', import.meta.url),
+  new URL('../fixtures/supabase-legacy/20261124000200_user_ai_provider_configs.sql', import.meta.url),
   'utf8'
 );
 
@@ -37,6 +40,15 @@ test('settings advertises an extension PUT and rejects a bare profile UUID in pr
   assert.equal((await getSettings(new Request(url, {
     headers: { Origin: origin, Authorization: `Bearer ${USER_1}` },
   }))).status, 401);
+
+  const testUrl = 'http://localhost/api/extension/ai/test-connection';
+  const testPreflight = testConnectionOptions(new Request(testUrl, { method: 'OPTIONS', headers: { Origin: origin } }));
+  assert.equal(testPreflight.status, 204);
+  assert.equal(testPreflight.headers.get('access-control-allow-origin'), origin);
+  assert.match(testPreflight.headers.get('access-control-allow-methods'), /\bPOST\b/);
+  const testUnauth = await testConnection(new Request(testUrl, { method: 'POST', headers: { Origin: origin } }));
+  assert.equal(testUnauth.status, 401);
+  assert.equal(testUnauth.headers.get('access-control-allow-origin'), origin);
 });
 
 async function createTestDb() {
@@ -113,6 +125,19 @@ test('AI Settings Sync & Test Connection Endpoints', async (t) => {
     assert.equal(body.hasApiKey, false);
     assert.equal(body.maskedApiKey, null);
     assert.equal(body.configVersion, 1);
+  });
+
+  await t.test('initial PUT rejects a version other than the default without creating settings', async () => {
+    const request = new Request('http://localhost/api/extension/ai/settings', {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer ' + USER_1 },
+      body: JSON.stringify({ mode: 'server', configVersion: 99999 }),
+    });
+    const response = await putSettings(request, { db });
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).currentVersion, 1);
+    const read = await getSettings(new Request(request.url, { headers: request.headers }), { db });
+    assert.equal((await read.json()).configVersion, 1);
   });
 
   await t.test('PUT /api/extension/ai/settings validates payload with Zod', async () => {

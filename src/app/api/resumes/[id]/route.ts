@@ -6,22 +6,24 @@ export async function GET(request: Request, context: Context) {
   return protectedRoute(request, async (profile) => {
     const document = await ownDocument(profile, (await context.params).id);
     const db = database();
-    const { data: extraction, error } = await db
-      .from('resume_extractions')
-      .select('data,model,created_at')
-      .eq('document_id', document.id)
-      .maybeSingle();
-    checkDb(error);
-    const { data: task, error: taskError } = document.task_id
-      ? await db
-          .from('background_tasks')
-          .select('id,kind,status,error,payload,lease_until')
-          .eq('id', document.task_id)
-          .maybeSingle()
-      : { data: null, error: null };
-    checkDb(taskError);
+    const [extractionResult, taskResult] = await Promise.all([
+      db
+        .from('resume_extractions')
+        .select('data,model,created_at')
+        .eq('document_id', document.id)
+        .maybeSingle(),
+      document.task_id
+        ? db
+            .from('background_tasks')
+            .select('id,kind,status,error,payload,lease_until')
+            .eq('id', document.task_id)
+            .maybeSingle()
+        : Promise.resolve({ data: null, error: null }),
+    ]);
+    checkDb(extractionResult.error);
+    checkDb(taskResult.error);
 
-    return { document, extraction, task };
+    return { document, extraction: extractionResult.data, task: taskResult.data };
   });
 }
 export async function DELETE(request: Request, context: Context) {

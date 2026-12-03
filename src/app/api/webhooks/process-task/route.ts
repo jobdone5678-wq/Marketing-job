@@ -1,47 +1,61 @@
 import { NextResponse } from 'next/server';
 import { database, checkDb, CaptureError } from '@/lib/db/admin';
-import { handleTask } from '@/lib/tasks/handlers';
 import { aiConfiguration } from '@/lib/ai/config';
-import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import type { BackgroundTask } from '@/lib/tasks/types';
+import { claimAndExecuteTask } from '@/lib/tasks/run-task';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { z } from 'zod';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 
-export async function POST(request: Request) {
-  const validSecrets = [
+const DEFERRED_AI_KINDS = new Set([
+  'candidate_match',
+  'packet_generate',
+  'resume_tailor',
+  'application_answers',
+]);
+
+function getConfiguredWebhookSecrets(): string[] {
+  return [
     process.env.WEBHOOK_SECRET,
     process.env.SUPABASE_WEBHOOK_SECRET,
     process.env.EMAIL_SYNC_SECRET,
   ]
     .map((value) => value?.trim())
-    .filter((v): v is string => Boolean(v && v.length >= 16));
-  if (validSecrets.length === 0)
-    return NextResponse.json({ error: 'Task webhook is not configured.' }, { status: 503 });
+    .filter((value): value is string => Boolean(value && value.length >= 16));
+}
+
+function isAuthorizedWebhookRequest(request: Request, validSecrets: string[]): boolean {
   const header = request.headers.get('authorization') || request.headers.get('x-webhook-secret');
   const supplied = header?.replace(/^Bearer\s+/i, '') || '';
+  if (!supplied) return false;
   const digest = (value: string) => createHash('sha256').update(value).digest();
   const suppliedDigest = digest(supplied);
-  const isAuthorized = supplied.length > 0 && validSecrets.some((secret) =>
-    timingSafeEqual(suppliedDigest, digest(secret))
-  );
-  if (!isAuthorized) {
+  return validSecrets.some((secret) => timingSafeEqual(suppliedDigest, digest(secret)));
+}
+
+export async function POST(request: Request) {
+  const validSecrets = getConfiguredWebhookSecrets();
+  if (validSecrets.length === 0) {
+    return NextResponse.json({ error: 'Task webhook is not configured.' }, { status: 503 });
+  }
+  if (!isAuthorizedWebhookRequest(request, validSecrets)) {
     return NextResponse.json({ error: 'Unauthorized webhook.' }, { status: 401 });
   }
 
   let targetTaskId: unknown;
   try {
     const body = await request.json();
-    if (body?.table && !['background_tasks', 'candidate_documents'].includes(body.table))
-      throw new Error();
+    if (body?.table && !['background_tasks', 'candidate_documents'].includes(body.table)) {
+      return NextResponse.json({ error: 'Provide a valid task identifier.' }, { status: 400 });
+    }
     targetTaskId = body?.record?.task_id || body?.record?.id || body?.taskId || body?.id;
   } catch {
     return NextResponse.json({ error: 'Provide a valid task identifier.' }, { status: 400 });
   }
-  if (
-    typeof targetTaskId !== 'string' ||
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetTaskId)
-  ) {
+
+  const parsedTaskId = z.uuid().safeParse(targetTaskId);
+  if (!parsedTaskId.success) {
     return NextResponse.json({ error: 'Provide a valid task identifier.' }, { status: 400 });
   }
 
@@ -50,68 +64,40 @@ export async function POST(request: Request) {
     const { data: target, error: targetError } = await db
       .from('background_tasks')
       .select('id,kind')
-      .eq('id', targetTaskId)
+      .eq('id', parsedTaskId.data)
       .maybeSingle();
     checkDb(targetError);
-    if (!target)
-      return NextResponse.json({ success: true, taskId: targetTaskId, status: 'not_claimed' });
+    if (!target) {
+      return NextResponse.json({ success: true, taskId: parsedTaskId.data, status: 'not_claimed' });
+    }
     // A Vercel deployment without AI credentials must leave AI work for the configured durable worker.
-    if (
-      ['candidate_match', 'packet_generate', 'resume_tailor', 'application_answers'].includes(
-        target.kind
-      ) &&
-      !aiConfiguration().configured
-    ) {
+    if (DEFERRED_AI_KINDS.has(target.kind) && !aiConfiguration().configured) {
       return NextResponse.json({
         success: true,
-        taskId: targetTaskId,
+        taskId: parsedTaskId.data,
         status: 'deferred_to_worker',
       });
     }
-    const { data: claimed, error: claimError } = await db.rpc('claim_specific_task', {
-      p_task: targetTaskId,
-      p_lease: randomUUID(),
-    });
-    checkDb(claimError);
-    const task = claimed?.[0] as BackgroundTask | undefined;
-    // A duplicate notification must never steal a live lease or execute unrelated work.
-    if (!task)
-      return NextResponse.json({ success: true, taskId: targetTaskId, status: 'not_claimed' });
 
-    let result: Awaited<ReturnType<typeof handleTask>>;
-    try {
-      result = await handleTask(task);
-    } catch (error) {
-      const message =
-        error instanceof CaptureError
-          ? error.message
-          : 'Task processing failed. Check server configuration and retry.';
-      const { error: failureError } = await db.rpc('record_task_failure', {
-        p_task: task.id,
-        p_lease: task.lease_token,
-        p_error: message,
-      });
-      checkDb(failureError);
-      const { error: finishError } = await db.rpc('finish_task', {
-        p_task: task.id,
-        p_lease: task.lease_token,
-        p_result: null,
-        p_error: message,
-        p_transient: error instanceof CaptureError && error.status === 502,
-      });
-      checkDb(finishError);
-      return NextResponse.json({ error: message, taskId: task.id }, { status: 422 });
-    }
-    const { error: finishError } = await db.rpc('finish_task', {
-      p_task: task.id,
-      p_lease: task.lease_token,
-      p_result: result,
-      p_error: null,
-      p_transient: false,
+    const outcome = await claimAndExecuteTask(db, parsedTaskId.data, {
+      fallbackErrorMessage: 'Task processing failed. Check server configuration and retry.',
+      isTransient: (error) => error instanceof CaptureError && error.status === 502,
     });
-    checkDb(finishError);
-    return NextResponse.json({ success: true, taskId: task.id, kind: task.kind });
-  } catch {
+    if (!outcome.claimed) {
+      return NextResponse.json({ success: true, taskId: parsedTaskId.data, status: 'not_claimed' });
+    }
+    if (outcome.status === 'failed') {
+      return NextResponse.json(
+        { error: outcome.message, taskId: outcome.task.id },
+        { status: 422 }
+      );
+    }
+    return NextResponse.json({ success: true, taskId: outcome.task.id, kind: outcome.task.kind });
+  } catch (error) {
+    console.error(
+      'POST /api/webhooks/process-task failed:',
+      error instanceof Error ? error.message : 'unknown error'
+    );
     return NextResponse.json(
       { error: 'Task could not be finalized. The queue will recover unfinished work.' },
       { status: 500 }

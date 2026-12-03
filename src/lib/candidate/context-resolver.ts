@@ -26,7 +26,9 @@ export function resolveCanonicalCandidateRecord<T extends Record<string, any>>(
   const profileContacts =
     profileFallback?.candidate_contacts && typeof profileFallback.candidate_contacts === 'object'
       ? (profileFallback.candidate_contacts as Record<string, unknown>)
-      : undefined;
+      : profileFallback?.contacts && typeof profileFallback.contacts === 'object'
+        ? (profileFallback.contacts as Record<string, unknown>)
+        : undefined;
   const fallbackName =
     (typeof profileContacts?.full_name === 'string' && profileContacts.full_name.trim()) ||
     (typeof profileFallback?.full_name === 'string' && profileFallback.full_name.trim()) ||
@@ -51,8 +53,8 @@ export function resolveCanonicalCandidateRecord<T extends Record<string, any>>(
 
   if (isCleared('phone', 'contacts.phone')) {
     normalized.phone = null;
-  } else if (!normalized.phone && profileContacts?.phone) {
-    normalized.phone = String(profileContacts.phone);
+  } else if (!normalized.phone && (profileContacts?.phone || profileFallback?.phone)) {
+    normalized.phone = String(profileContacts?.phone || profileFallback?.phone);
   }
 
   if (isCleared('linkedin_url', 'contacts.links')) {
@@ -98,6 +100,7 @@ export function resolveCanonicalCandidateRecord<T extends Record<string, any>>(
       location: typeof item?.location === 'string' ? item.location : '',
       start: typeof item?.start === 'string' ? item.start : '',
       end: item?.current ? 'Present' : typeof item?.end === 'string' ? item.end : '',
+      ...(typeof item?.current === 'boolean' ? { current: item.current } : {}),
     }));
   }
 
@@ -152,6 +155,15 @@ export function resolveCanonicalCandidateRecord<T extends Record<string, any>>(
   }
   if (clearedSet.has('location.openToRelocation')) {
     normalized.open_to_relocation = null;
+  }
+  if (clearedSet.has('employment_types')) {
+    normalized.employment_types = null;
+  }
+  if (clearedSet.has('languages')) {
+    normalized.languages = null;
+  }
+  if (clearedSet.has('preferred_work_type')) {
+    normalized.preferred_work_type = null;
   }
 
   return normalized as T;
@@ -208,6 +220,9 @@ export function enforceClearedFactsBoundary(
     'location.openToRelocation': ['screening.willing_to_relocate'],
     'screeningAnswers.notice_period_days': ['screening.notice_period_days'],
     'screeningAnswers.desired_salary_amount': ['screening.desired_salary_amount'],
+    employment_types: ['profile.preferences.employment_types'],
+    languages: ['profile.languages'],
+    preferred_work_type: ['profile.preferences.preferred_work_type'],
   };
 
   for (const path of clearedSet) {

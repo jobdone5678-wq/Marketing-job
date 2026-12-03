@@ -14,9 +14,15 @@ export async function GET(request: Request) {
     }
 
     const url = new URL(request.url);
-    const page = Math.max(0, Number(url.searchParams.get('page') || 0));
-    if (!Number.isSafeInteger(page)) throw new CaptureError('Invalid page.');
-    const limit = Math.min(1000, Math.max(1, Number(url.searchParams.get('limit') || 100)));
+    const rawPage = url.searchParams.get('page');
+    const page = rawPage === null ? 0 : Number(rawPage);
+    if (!Number.isSafeInteger(page) || page < 0) throw new CaptureError('Invalid page.');
+    const rawLimit = url.searchParams.get('limit');
+    const parsedLimit = rawLimit === null ? 100 : Number(rawLimit);
+    if (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1) {
+      throw new CaptureError('Invalid limit.');
+    }
+    const limit = Math.min(1000, parsedLimit);
     const offset = page * limit;
     const countParam = url.searchParams.get('count');
     const countOption = countParam === 'none' ? {} : { count: 'exact' as const };
@@ -47,6 +53,12 @@ export async function POST(request: Request) {
       p_expected: null,
       p_fields: fields,
     });
+    if (error?.message.includes('already exists')) {
+      throw new CaptureError(
+        'Your profile already exists. Open it under My Profile & Resume and edit it there.',
+        409
+      );
+    }
     checkDb(error);
     const { data, error: readError } = await database()
       .from('candidates')

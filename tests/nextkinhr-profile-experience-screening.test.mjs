@@ -18,11 +18,11 @@ const USER_1 = '11111111-1111-4000-8000-111111111111';
 const USER_2 = '22222222-2222-4000-8000-222222222222';
 
 const migrationSql = readFileSync(
-  resolve(repoRoot, 'supabase/migrations/20261125000100_freehire_profile_experience_screening.sql'),
+  resolve(repoRoot, 'tests/fixtures/supabase-legacy/20261125000100_freehire_profile_experience_screening.sql'),
   'utf8'
 );
 const alignMigrationSql = readFileSync(
-  resolve(repoRoot, 'supabase/migrations/20261125000300_align_freehire_1to1_schema.sql'),
+  resolve(repoRoot, 'tests/fixtures/supabase-legacy/20261125000300_align_freehire_1to1_schema.sql'),
   'utf8'
 );
 
@@ -645,6 +645,25 @@ English, Spanish
       { db }
     );
     assert.equal(badPeriod.status, 400);
+
+    const screeningUrl = 'http://localhost/api/v1/me/screening-answers';
+    const screeningExtOrigin = 'chrome-extension://ebhfafmnihndlaoibgjnfjhkjlnaencj';
+    const screeningPreflight = screeningRoute.OPTIONS(new Request(screeningUrl, {
+      method: 'OPTIONS',
+      headers: { Origin: screeningExtOrigin, 'Access-Control-Request-Method': 'PUT' },
+    }));
+    assert.equal(screeningPreflight.status, 204);
+    assert.equal(screeningPreflight.headers.get('access-control-allow-origin'), screeningExtOrigin);
+    assert.match(screeningPreflight.headers.get('access-control-allow-methods'), /\bPUT\b/);
+    assert.match(screeningPreflight.headers.get('access-control-allow-methods'), /\bDELETE\b/);
+
+    const screeningCorsPut = await screeningRoute.PUT(new Request(screeningUrl, {
+      method: 'PUT',
+      headers: { ...authHeaders(USER_1), Origin: screeningExtOrigin },
+      body: JSON.stringify({ notice_period_days: 14 }),
+    }), { db });
+    assert.equal(screeningCorsPut.status, 200);
+    assert.equal(screeningCorsPut.headers.get('access-control-allow-origin'), screeningExtOrigin);
 
     // Country-scoped work auth check
     assert.equal(screeningLib.checkCountryWorkAuthorization(s2, 'us'), true);

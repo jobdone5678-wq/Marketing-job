@@ -13,6 +13,8 @@ export const POPULAR_SKILLS: string[] = [
   'MySQL',
   'MongoDB',
   'Redis',
+  'Kafka',
+  'Maven',
   'GraphQL',
   'REST APIs',
   'AWS',

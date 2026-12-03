@@ -21,6 +21,9 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
 
     if (doc) {
       if (doc.candidate_id) await candidateAccess(profile, doc.candidate_id);
+      if (!doc.document_url && !doc.base64) {
+        throw new CaptureError('No document is stored for this agreement.', 404);
+      }
       return {
         id: doc.id,
         filename: doc.filename,
@@ -39,7 +42,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
         .eq('id', cleanId)
         .maybeSingle();
       const meta = parseRtrMetadata(sub?.notes as string | null);
-      if (sub && meta) {
+      if (sub && meta && (meta.document_url || meta.base64)) {
         if (sub.candidate_id) await candidateAccess(profile, sub.candidate_id);
         return {
           id,

@@ -32,6 +32,7 @@ import {
 } from './planner';
 import { chooseComboboxOption } from './chooser';
 import { isBlockedAutofillField } from './autofill-field-safety';
+import { isCandidateScreeningQuestion, isPriorEmploymentQuestion } from './candidate-screening';
 import { isUnreviewedResume } from '../candidate/confirmed-facts';
 import { enforceClearedFactsBoundary, resolveCanonicalCandidateRecord } from '../candidate/context-resolver';
 import { listScreeningAnswerBank } from '../candidate/answerbank';
@@ -183,7 +184,7 @@ async function loadProfileFallback(actorId: string, db: any): Promise<Record<str
   try {
     const { data, error } = await db
       .from('profiles')
-      .select('full_name, email, candidate_contacts')
+      .select('full_name, email, phone, contacts, candidate_contacts')
       .eq('id', actorId)
       .maybeSingle();
     if (error || !data || typeof data !== 'object') return undefined;
@@ -193,6 +194,52 @@ async function loadProfileFallback(actorId: string, db: any): Promise<Record<str
   }
 }
 
+async function loadUserProfileSafe(actorId: string, db: any): Promise<Record<string, unknown> | undefined> {
+  try {
+    const { data, error } = await db
+      .from('user_profiles')
+      .select('specializations, skills, seniorities, job_languages, location_preferences')
+      .eq('user_id', actorId)
+      .maybeSingle();
+    if (error || !data || typeof data !== 'object') return undefined;
+    return data as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+}
+
+function collectSkillsAsked(fields: Field[]): Set<string> {
+  const skillsAsked = new Set<string>();
+  const addSkill = (raw?: string) => {
+    const clean = raw?.trim().toLowerCase();
+    if (clean) skillsAsked.add(clean);
+  };
+  for (const field of fields) {
+    const direct = experienceSkillQuestion(field.label);
+    if (direct) addSkill(direct);
+    const labelLower = field.label.toLowerCase();
+    const extraMatch =
+      labelLower.match(
+        /\b(?:hands[- ]on|practical|working|proficient|proficiency|familiar(?:ity)?|experience)\s+(?:with|in|using)\s+([a-z][a-z0-9.+# -]{0,40}?)(?:\s*[?*.,]|$)/i,
+      )?.[1] ??
+      labelLower.match(/\byears\s+of\s+([a-z][a-z0-9.+# -]{0,40}?)\s+experience\b/i)?.[1];
+    if (extraMatch && !/\b(?:and|or|relevant|total|professional|work)\b/i.test(extraMatch)) {
+      addSkill(extraMatch);
+    }
+    if (
+      field.options?.length &&
+      /\b(?:skills?|tech(?:nolog(?:y|ies))?|tools?|frameworks?|libraries|languages?|stack|proficienc(?:y|ies)|experience)\b/i.test(
+        field.label,
+      )
+    ) {
+      for (const opt of field.options) {
+        addSkill(opt);
+      }
+    }
+  }
+  return skillsAsked;
+}
+
 async function loadVerifiedFacts(
   actorId: string,
   candidate: Parameters<typeof buildVerifiedFacts>[0],
@@ -200,20 +247,22 @@ async function loadVerifiedFacts(
   db: any,
   options?: OrchestratorOptions,
 ) {
-  const skillsAsked = new Set(fields.map((field) => experienceSkillQuestion(field.label)).filter(Boolean));
+  const skillsAsked = collectSkillsAsked(fields);
   const needsExperienceBank =
     skillsAsked.size > 0 ||
     fields.some((field) =>
-      /\b(?:experience|work history|employment|employer|company|job title|title|role|career|background|summary|project|skill|tech|qualification|education|school|degree|university|college|major|field of study|gpa|graduation|grad date|certif\w*|licen[cs]\w*|start date|end date|currently work|city|location)\b/i.test(
+      isPriorEmploymentQuestion(field.label) ||
+      /\b(?:experience|work history|employment|employer|company|job title|title|role|career|background|summary|project|skill|tech\w*|tool\w*|stack|framework\w*|qualification|education|school|degree|university|college|major|field of study|gpa|graduation|grad date|certif\w*|licen[cs]\w*|start date|end date|currently work|city|location)\b/i.test(
         field.label,
       ),
     );
-  const [typedScreening, entries, experience, demographics, profileFallback] = await Promise.all([
+  const [typedScreening, entries, experience, demographics, profileFallback, userProfileFallback] = await Promise.all([
     getScreeningAnswers(actorId, db),
     listScreeningAnswerBank(actorId, { db, sendableOnly: true }),
     needsExperienceBank ? listExperienceBank(actorId, { db, tailorableOnly: true }) : undefined,
     loadDemographicPreferencesSafe(actorId, db),
     loadProfileFallback(actorId, db),
+    loadUserProfileSafe(actorId, db),
   ]);
   const canonicalCandidate = resolveCanonicalCandidateRecord(
     candidate as Record<string, any>,
@@ -224,45 +273,107 @@ async function loadVerifiedFacts(
       ? canonicalCandidate.confirmed_facts.explicitlyClearedFields.map((k: unknown) => String(k))
       : [],
   );
-  const existingEmp = Array.isArray((canonicalCandidate as Record<string, any>).employment_history)
-    ? ((canonicalCandidate as Record<string, any>).employment_history as unknown[])
-    : [];
   const formatPeriod = (p?: { year: number; month?: number | null } | null) =>
     p?.year
       ? p.month != null
         ? `${p.year}-${String(p.month).padStart(2, '0')}`
         : String(p.year)
       : '';
-  const hydratedCandidate: Parameters<typeof buildVerifiedFacts>[0] =
-    !clearedSet.has('workHistory') && existingEmp.length === 0 && experience?.employments?.length
-      ? ({
-          ...canonicalCandidate,
-          employment_history: experience.employments
-            .filter((e) => e.kind === 'job')
-            .map((e) => ({
-              employer: e.company ?? '',
-              title: e.role ?? '',
-              location: e.location ?? '',
-              start: formatPeriod(e.start),
-              end: e.current ? 'Present' : formatPeriod(e.end),
-            })),
-        } as Parameters<typeof buildVerifiedFacts>[0])
-      : canonicalCandidate;
+  const hydratedDraft: Record<string, any> = { ...canonicalCandidate };
+  const existingEmp = Array.isArray(hydratedDraft.employment_history) ? hydratedDraft.employment_history : [];
+  if (!clearedSet.has('workHistory') && existingEmp.length === 0 && experience?.employments?.length) {
+    hydratedDraft.employment_history = experience.employments
+      .filter((e) => e.kind === 'job')
+      .map((e) => ({
+        employer: e.company ?? '',
+        title: e.role ?? '',
+        location: e.location ?? '',
+        start: formatPeriod(e.start),
+        end: e.current ? 'Present' : formatPeriod(e.end),
+        current: Boolean(e.current),
+      }));
+  }
+  if (userProfileFallback) {
+    const locPref =
+      userProfileFallback.location_preferences && typeof userProfileFallback.location_preferences === 'object'
+        ? (userProfileFallback.location_preferences as Record<string, any>)
+        : undefined;
+    if (
+      !clearedSet.has('skills') &&
+      !hydratedDraft.primary_skills &&
+      !hydratedDraft.skills &&
+      Array.isArray(userProfileFallback.skills) &&
+      userProfileFallback.skills.length > 0
+    ) {
+      hydratedDraft.primary_skills = userProfileFallback.skills;
+    }
+    if (
+      !clearedSet.has('target_job_titles') &&
+      !hydratedDraft.target_job_titles &&
+      Array.isArray(userProfileFallback.specializations) &&
+      userProfileFallback.specializations.length > 0
+    ) {
+      hydratedDraft.target_job_titles = userProfileFallback.specializations;
+    }
+    if (
+      !hydratedDraft.job_languages &&
+      Array.isArray(userProfileFallback.job_languages) &&
+      userProfileFallback.job_languages.length > 0
+    ) {
+      hydratedDraft.job_languages = userProfileFallback.job_languages;
+    }
+    if (
+      !clearedSet.has('preferred_work_type') &&
+      !hydratedDraft.preferred_work_type &&
+      Array.isArray(locPref?.work_modes) &&
+      locPref.work_modes.length > 0
+    ) {
+      hydratedDraft.preferred_work_type = locPref.work_modes.join(', ');
+    }
+    if (!clearedSet.has('location.whereBased') && !hydratedDraft.current_city && typeof locPref?.base?.city === 'string' && locPref.base.city.trim()) {
+      hydratedDraft.current_city = locPref.base.city.trim();
+    }
+    if (!hydratedDraft.country && !hydratedDraft.current_country && typeof locPref?.base?.country === 'string' && locPref.base.country.trim()) {
+      hydratedDraft.country = locPref.base.country.trim();
+    }
+    if (
+      !clearedSet.has('location.openToRelocation') &&
+      hydratedDraft.open_to_relocation == null &&
+      typeof locPref?.relocation?.open === 'boolean'
+    ) {
+      hydratedDraft.open_to_relocation = locPref.relocation.open;
+    }
+    if (!hydratedDraft.preferred_locations && locPref?.relocation) {
+      const relocTargets = [
+        ...(Array.isArray(locPref.relocation.cities) ? locPref.relocation.cities : []),
+        ...(Array.isArray(locPref.relocation.countries) ? locPref.relocation.countries : []),
+      ]
+        .map((v: unknown) => String(v || '').trim())
+        .filter(Boolean);
+      if (relocTargets.length > 0) {
+        hydratedDraft.preferred_locations = relocTargets.join(', ');
+      }
+    }
+  }
+  const hydratedCandidate = hydratedDraft as Parameters<typeof buildVerifiedFacts>[0];
   // Candidate-approved answers saved by /generate-answer are confirmed truth too.
   // Without this they influence prose generation but never /autofill/plan or /choose.
   const approvedSaved = approvedAnswerEntries(candidate.confirmed_facts?.saved_answers);
   // pgvector is a retrieval hint for differently-phrased candidate-approved
   // answers. It is best-effort and never bypasses buildVerifiedFacts/grounding.
+  const exactAnswers = new Map(fields.flatMap(({ label }) => {
+    const entry = findReusableAnswer(label, entries) ?? findReusableAnswer(label, approvedSaved);
+    return entry ? [[label, entry.answer] as const] : [];
+  }));
   const semantic = await retrieveSemanticAnswers(
     actorId,
-    fields.map((field) => field.label),
+    fields.filter((field) => !exactAnswers.has(field.label) && !isCandidateScreeningQuestion(field.label, field.name, field.section))
+      .map((field) => field.label),
     { db, signal: options?.signal, fetchFn: options?.fetchFn },
   );
   const answers = fields.flatMap(({ label }) => {
-    const entry = findReusableAnswer(label, entries) ?? findReusableAnswer(label, approvedSaved);
-    if (entry) return [{ question: label, answer: entry.answer }];
-    const hit = semantic.get(label);
-    return hit ? [{ question: label, answer: hit.answer }] : [];
+    const answer = exactAnswers.get(label) ?? semantic.get(label)?.answer;
+    return answer ? [{ question: label, answer }] : [];
   });
   const screening = resolveAutofillScreening(typedScreening, candidate.confirmed_facts?.screeningAnswers);
   const facts = enforceClearedFactsBoundary(
@@ -274,10 +385,15 @@ async function loadVerifiedFacts(
   // planner just like manually confirmed ones. Unreviewed agent_inferred atoms
   // stay out.
   const eligibleSkillProvenances = new Set(['cv_import', 'stated_in_chat', 'manual']);
-  const skills = new Set(experience?.atoms.flatMap((atom) => {
-    if (!eligibleSkillProvenances.has(atom.provenance)) return [];
-    return (atom.skills ?? []).map((skill) => skill.trim().toLowerCase()).filter((skill) => skillsAsked.has(skill));
-  }));
+  const skills = new Set([
+    ...(experience?.atoms.flatMap((atom) => {
+      if (!eligibleSkillProvenances.has(atom.provenance)) return [];
+      return (atom.skills ?? []).map((skill) => skill.trim().toLowerCase()).filter((skill) => skillsAsked.has(skill));
+    }) ?? []),
+    ...(experience?.employments.flatMap((emp) =>
+      (emp.stack ?? []).map((skill) => skill.trim().toLowerCase()).filter((skill) => skillsAsked.has(skill)),
+    ) ?? []),
+  ]);
   if (skills.size && !clearedSet.has('skills')) {
     const id = 'experience_bank.skills';
     facts.set(id, {
@@ -513,6 +629,7 @@ export async function executePlan(
             deadlineAt,
           ),
       },
+      candidate.confirmed_facts?.date_of_birth,
     );
     const unresolvedByFieldId = new Map(
       planResult.unresolved.flatMap((item) => (item.fieldId ? [[item.fieldId, item] as const] : [])),
@@ -679,6 +796,7 @@ export async function executeChoose(
             return requestJevChoice(jevKey, label, offered, profile, options?.fetchFn);
           } : undefined,
           req.context,
+          candidate.confirmed_facts?.date_of_birth,
         ),
       options?.rateLimitRetryDelaysMs,
       options?.signal ?? req.context?.signal,

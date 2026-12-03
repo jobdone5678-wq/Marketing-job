@@ -29,6 +29,20 @@ async function getProductionDb() {
   return database();
 }
 
+// Remember per-client when PostgREST rejects `.schema('private')` (`PGRST106`) so subsequent
+// calls go straight to `public.user_ai_provider_secrets` without wasting a round-trip.
+const privateSchemaUnsupportedClients = new WeakSet<object>();
+
+function isPrivateSchemaUnsupported(client: unknown): boolean {
+  return Boolean(client && typeof client === 'object' && privateSchemaUnsupportedClients.has(client));
+}
+
+function markPrivateSchemaUnsupported(client: unknown): void {
+  if (client && typeof client === 'object') {
+    privateSchemaUnsupportedClients.add(client);
+  }
+}
+
 export async function getUserAiProviderConfig(
   userId: string,
   db?: any,
@@ -76,7 +90,7 @@ export async function getUserAiProviderSecret(
       }
     }
   }
-  if (typeof client.schema === 'function') {
+  if (typeof client.schema === 'function' && !isPrivateSchemaUnsupported(client)) {
     try {
       const { data, error } = await client
         .schema('private')
@@ -85,11 +99,14 @@ export async function getUserAiProviderSecret(
         .eq('user_id', userId)
         .maybeSingle();
       if (!error) return data || null;
-      if (error && error.code !== 'PGRST106' && error.code !== 'PGRST116') {
+      if (error.code === 'PGRST106') {
+        markPrivateSchemaUnsupported(client);
+      } else if (error.code !== 'PGRST116') {
         throw error;
       }
     } catch (err: any) {
-      if (err?.code !== 'PGRST106') throw err;
+      if (err?.code === 'PGRST106') markPrivateSchemaUnsupported(client);
+      else throw err;
     }
   }
   const { data, error } = await client
@@ -206,7 +223,7 @@ export async function saveUserAiProviderSecret(
     return;
   }
 
-  if (typeof client.schema === 'function') {
+  if (typeof client.schema === 'function' && !isPrivateSchemaUnsupported(client)) {
     try {
       const { error } = await client
         .schema('private')
@@ -216,9 +233,11 @@ export async function saveUserAiProviderSecret(
           updated_at: now,
         });
       if (!error) return;
-      if (error.code !== 'PGRST106') throw error;
+      if (error.code === 'PGRST106') markPrivateSchemaUnsupported(client);
+      else throw error;
     } catch (err: any) {
-      if (err?.code !== 'PGRST106') throw err;
+      if (err?.code === 'PGRST106') markPrivateSchemaUnsupported(client);
+      else throw err;
     }
   }
 
@@ -249,7 +268,7 @@ export async function deleteUserAiProviderSecret(
     );
     return;
   }
-  if (typeof client.schema === 'function') {
+  if (typeof client.schema === 'function' && !isPrivateSchemaUnsupported(client)) {
     try {
       const { error } = await client
         .schema('private')
@@ -257,9 +276,11 @@ export async function deleteUserAiProviderSecret(
         .delete()
         .eq('user_id', userId);
       if (!error) return;
-      if (error.code !== 'PGRST106') throw error;
+      if (error.code === 'PGRST106') markPrivateSchemaUnsupported(client);
+      else throw error;
     } catch (err: any) {
-      if (err?.code !== 'PGRST106') throw err;
+      if (err?.code === 'PGRST106') markPrivateSchemaUnsupported(client);
+      else throw err;
     }
   }
   const { error } = await client

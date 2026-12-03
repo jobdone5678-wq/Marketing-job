@@ -7,7 +7,7 @@ import test from 'node:test';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '..');
 const migration = readFileSync(
-  resolve(repoRoot, 'supabase/migrations/20261127000100_pgvector_semantic_answer_retrieval.sql'),
+  resolve(repoRoot, 'tests/fixtures/supabase-legacy/20261127000100_pgvector_semantic_answer_retrieval.sql'),
   'utf8',
 );
 

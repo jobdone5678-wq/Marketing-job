@@ -1,6 +1,62 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { extractResumeLocal } from '../src/lib/resumes/local-extract.ts';
+import { extractStructuredResume } from '../src/lib/candidate/resumeextract.ts';
+import { parseResumeFile } from '../src/lib/profile/resume-parser.ts';
+import { analyzeCandidateFit } from '../src/lib/jobs/skills-extractor.ts';
+
+test('Professional Summary and short skill names reach the profile and job matcher', async () => {
+  const resume = [
+    'Jane Doe',
+    'PROFESSIONAL SUMMARY',
+    'Builds messaging platforms and reliable deployment pipelines.',
+    'TECHNICAL SKILLS',
+    'Data & Messaging: Kafka',
+    'Tools: Maven',
+  ].join('\n');
+  const file = Buffer.from(resume);
+  const { profile } = await parseResumeFile(file, 'resume.txt', file.length);
+  assert.equal(profile.summary, 'Builds messaging platforms and reliable deployment pipelines.');
+  const { resume_structured: structured } = extractStructuredResume(resume);
+  assert.equal(structured.summary, profile.summary);
+  assert.ok(structured.skills.includes('kafka') && structured.skills.includes('maven'));
+  const fit = analyzeCandidateFit({ primary_skills: profile.skills.join(', ') }, 'Required: Apache Kafka and Apache Maven.');
+  assert.deepEqual(fit.missingSkills, []);
+  assert.deepEqual(fit.matchedSkills.map((skill) => skill.skill), ['Apache Kafka', 'Apache Maven']);
+});
+
+test('Current employment, complete bullets, and full certification names survive resume parsing', async () => {
+  const resume = [
+    'Jane Doe',
+    'jane.doe@example.com',
+    'WORK EXPERIENCE',
+    'Senior Software Engineer — Example Solutions, Austin, TX',
+    'Mar 2022 – Present • Delivered customer onboarding and reduced API latency by 28%.',
+    '• Automated Kafka and Terraform deployments',
+    'using Jenkins pipelines across multiple production environments.',
+    'CERTIFICATIONS',
+    'AWS Certified Solutions Architect – Associate',
+    'Oracle Certified Professional: Java SE 11 Developer',
+  ].join('\n');
+  const bullets = [
+    'Delivered customer onboarding and reduced API latency by 28%.',
+    'Automated Kafka and Terraform deployments using Jenkins pipelines across multiple production environments.',
+  ];
+  const file = Buffer.from(resume);
+  const { profile } = await parseResumeFile(file, 'resume.txt', file.length);
+  const [work] = profile.workHistory;
+  assert.equal(work.current, true);
+  assert.equal(work.end, '');
+  assert.deepEqual(work.achievements, bullets);
+  assert.deepEqual(profile.certifications, [
+    'AWS Certified Solutions Architect – Associate',
+    'Oracle Certified Professional: Java SE 11 Developer',
+  ]);
+  const [employment] = extractStructuredResume(resume).resume_structured.experience;
+  assert.equal(employment.current, true);
+  assert.equal(employment.end, null);
+  assert.deepEqual(employment.highlights, bullets);
+});
 
 test('Deterministic Resume Parser extracts candidate details for automatic profile autofill', () => {
   const sampleResume = `

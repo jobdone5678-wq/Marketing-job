@@ -145,76 +145,93 @@ export async function GET(request: Request) {
     const items: Array<Record<string, unknown>> = [];
     const submissionsById = new Map<string, Record<string, unknown>>();
 
-    // 1. Applications first: they carry the RTR metadata tag and the client / role details.
-    let submissions: Array<Record<string, any>> = [];
-    try {
-      let subQuery = db
-        .from('job_submissions')
-        .select(
-          'id, candidate_id, company_name, job_title, vendor_company, vendor_contact_name, vendor_contact_email, vendor_contact_phone, submitted_rate, notes, submission_date, candidate:candidates(id, full_name, email, phone)'
-        )
-        .order('submission_date', { ascending: false });
-
-      if (candidateFilter) subQuery = subQuery.eq('candidate_id', candidateFilter);
-      else subQuery = subQuery.in('candidate_id', ownedIds);
-
-      const { data: subs } = await subQuery;
-      if (Array.isArray(subs)) {
-        submissions = subs as Array<Record<string, any>>;
-        for (const sub of submissions) submissionsById.set(sub.id as string, sub);
-      }
-    } catch (subErr) {
-      console.warn('Submissions read fallback warning:', subErr);
-    }
-
-    // 2. Dedicated agreement rows. `base64` is intentionally left out so listing agreements
-    //    never downloads the document payloads.
-    try {
-      let query = db
-        .from('rtr_documents')
-        .select(
-          'id, submission_id, candidate_id, vendor_id, filename, mime_type, document_url, rtr_type, rtr_status, rtr_date, expiration_date, vendor_name, vendor_contact_name, vendor_contact_email, vendor_contact_phone, hourly_rate, daily_rate, monthly_rate, annual_rate, currency, notes, created_at, candidate:candidates(id, full_name, email, phone)'
-        )
-        .order('rtr_date', { ascending: false });
-
+    // 1 & 2. Fetch applications and dedicated agreement rows in parallel.
+    const buildSubQuery = (includeRtrDocCol: boolean) => {
+      const cols = includeRtrDocCol
+        ? 'id, candidate_id, company_name, job_title, vendor_company, vendor_contact_name, vendor_contact_email, vendor_contact_phone, submitted_rate, notes, submission_date, rtr_document, candidate:candidates(id, full_name, email, phone)'
+        : 'id, candidate_id, company_name, job_title, vendor_company, vendor_contact_name, vendor_contact_email, vendor_contact_phone, submitted_rate, notes, submission_date, candidate:candidates(id, full_name, email, phone)';
+      let query = db.from('job_submissions').select(cols).order('submission_date', { ascending: false });
       if (candidateFilter) query = query.eq('candidate_id', candidateFilter);
       else query = query.in('candidate_id', ownedIds);
-      if (status && status !== 'all') {
-        query = query.eq('rtr_status', status);
-      }
+      return query;
+    };
 
-      const { data, error } = await query;
-      if (!error && Array.isArray(data)) {
-        for (const row of data as Array<Record<string, any>>) {
-          const submission = row.submission_id ? submissionsById.get(row.submission_id) : undefined;
-          const meta = submission ? parseRtrMetadata(submission.notes as string | null) : null;
-          items.push({
-            ...row,
-            company_name:
-              row.company_name ?? meta?.company_name ?? submission?.company_name ?? null,
-            job_title: row.job_title ?? meta?.job_title ?? submission?.job_title ?? null,
-            candidate_name: meta?.candidate_name ?? (row.candidate as any)?.full_name ?? null,
-          });
-        }
-      }
-    } catch {
-      // Table might not exist yet before migration is executed
+    let rtrQuery = db
+      .from('rtr_documents')
+      .select(
+        'id, submission_id, candidate_id, vendor_id, filename, mime_type, document_url, rtr_type, rtr_status, rtr_date, expiration_date, vendor_name, vendor_contact_name, vendor_contact_email, vendor_contact_phone, hourly_rate, daily_rate, monthly_rate, annual_rate, currency, notes, created_at, candidate:candidates(id, full_name, email, phone)'
+      )
+      .order('rtr_date', { ascending: false });
+
+    if (candidateFilter) rtrQuery = rtrQuery.eq('candidate_id', candidateFilter);
+    else rtrQuery = rtrQuery.in('candidate_id', ownedIds);
+    if (status && status !== 'all') {
+      rtrQuery = rtrQuery.eq('rtr_status', status);
     }
 
-    // 3. Agreements that only exist as a metadata tag on the application.
+    const [subOutcome, rtrOutcome] = await Promise.allSettled([buildSubQuery(true), rtrQuery]);
+
+    let submissions: Array<Record<string, unknown>> = [];
+    if (subOutcome.status === 'fulfilled') {
+      const subErr = subOutcome.value.error as { code?: string } | null;
+      if (subErr && (subErr.code === '42703' || subErr.code === 'PGRST204')) {
+        const legacySub = await buildSubQuery(false);
+        if (Array.isArray(legacySub.data)) {
+          submissions = legacySub.data as unknown as Array<Record<string, unknown>>;
+        }
+      } else if (Array.isArray(subOutcome.value.data)) {
+        submissions = subOutcome.value.data as unknown as Array<Record<string, unknown>>;
+      }
+      for (const sub of submissions) submissionsById.set(sub.id as string, sub);
+    } else if (subOutcome.status === 'rejected') {
+      console.warn('Submissions read fallback warning:', subOutcome.reason);
+    }
+
+    const mergeSubmissionRtrRef = (sub: Record<string, unknown> | undefined) => {
+      if (!sub) return null;
+      const jsonbDoc =
+        sub.rtr_document && typeof sub.rtr_document === 'object' && !Array.isArray(sub.rtr_document)
+          ? (sub.rtr_document as Record<string, unknown>)
+          : null;
+      const notesMeta = parseRtrMetadata(sub.notes as string | null);
+      if (!jsonbDoc && !notesMeta) return null;
+      return { ...(jsonbDoc || {}), ...(notesMeta || {}) };
+    };
+
+    if (
+      rtrOutcome.status === 'fulfilled' &&
+      !rtrOutcome.value.error &&
+      Array.isArray(rtrOutcome.value.data)
+    ) {
+      for (const row of rtrOutcome.value.data as unknown as Array<Record<string, unknown>>) {
+        const subKey = typeof row.submission_id === 'string' ? row.submission_id : null;
+        const submission = subKey ? submissionsById.get(subKey) : undefined;
+        const meta = mergeSubmissionRtrRef(submission);
+        const candSummary = row.candidate as { full_name?: string | null } | null;
+        items.push({
+          ...row,
+          company_name: meta?.company_name ?? submission?.company_name ?? null,
+          job_title: meta?.job_title ?? submission?.job_title ?? null,
+          candidate_name: meta?.candidate_name ?? candSummary?.full_name ?? null,
+        });
+      }
+    }
+
+    // 3. Agreements that only exist as metadata (JSONB rtr_document and/or notes tag) on the application.
     for (const sub of submissions) {
-      const rtrRef = parseRtrMetadata(sub.notes as string | null);
+      const rtrRef = mergeSubmissionRtrRef(sub);
       if (!rtrRef) continue;
 
       const existing = items.find((it) => it.submission_id === sub.id || it.id === rtrRef.id);
       if (existing) continue;
 
+      const subCand = sub.candidate as { full_name?: string | null } | null;
       items.push({
         id: rtrRef.id || `sub-${sub.id}`,
         submission_id: sub.id,
         candidate_id: sub.candidate_id,
         candidate: sub.candidate,
-        candidate_name: rtrRef.candidate_name || (sub.candidate as any)?.full_name || null,
+        candidate_name: rtrRef.candidate_name || subCand?.full_name || null,
         filename: rtrRef.filename || 'RTR_Document.pdf',
         mime_type: rtrRef.mime_type || 'application/pdf',
         document_url: rtrRef.document_url || null,
@@ -527,7 +544,8 @@ export async function POST(request: Request) {
 
       let insert = await db.from('job_submissions').insert(row).select('id').single();
       if (insert.error && isMissingSchemaError(insert.error)) {
-        const { rtr_document: _ignored, ...safeRow } = row;
+        const safeRow: Record<string, unknown> = { ...row };
+        delete safeRow.rtr_document;
         insert = await db.from('job_submissions').insert(safeRow).select('id').single();
       }
       if (insert.error || !insert.data?.id) {
@@ -565,18 +583,9 @@ export async function POST(request: Request) {
         uploaded_by: profile.id,
       };
 
-      const { error: firstError } = await db
+      const { error: documentError } = await db
         .from('rtr_documents')
-        .upsert(
-          { ...documentRow, company_name: companyName, job_title: jobTitle },
-          { onConflict: 'id' }
-        );
-      let documentError = firstError;
-      if (documentError && isMissingSchemaError(documentError)) {
-        // Older schema without the company_name / job_title columns.
-        const retry = await db.from('rtr_documents').upsert(documentRow, { onConflict: 'id' });
-        documentError = retry.error;
-      }
+        .upsert(documentRow, { onConflict: 'id' });
 
       if (documentError) {
         if (isMissingSchemaError(documentError)) {

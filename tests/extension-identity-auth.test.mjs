@@ -253,8 +253,12 @@ test('autofill profile reads only the bearer owner’s reviewed facts and typed 
     },
     data: {
       full_name: 'Confirmed Candidate',
+      date_of_birth: '',
       first_name: 'Confirmed',
       last_name: 'Candidate',
+      preferred_name: '',
+      preferred_first_name: '',
+      preferred_last_name: '',
       email: '',
       phone: '',
       location: 'Berlin, Germany',

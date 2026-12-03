@@ -16,28 +16,30 @@ export async function GET(request: Request) {
     z.uuid().parse(candidateId);
 
     const db = database();
-    // 1. Verify candidate exists & fetch complete profile details
-    const { data: candidateData, error: cErr } = await db
-      .from('candidates')
-      .select('*')
-      .eq('id', candidateId)
-      .eq('user_id', profile.id)
-      .maybeSingle();
+    // 1. Verify candidate exists & fetch linked documents in parallel
+    const [
+      { data: candidateData, error: cErr },
+      { data: linked, error: linkedError },
+    ] = await Promise.all([
+      db
+        .from('candidates')
+        .select('*')
+        .eq('id', candidateId)
+        .eq('user_id', profile.id)
+        .maybeSingle(),
+      db
+        .from('candidate_documents')
+        .select('id, filename, object_path, content_hash, status, created_at')
+        .eq('candidate_id', candidateId)
+        .in('status', ['confirmed', 'review'])
+        .order('created_at', { ascending: false })
+        .limit(5),
+    ]);
     checkDb(cErr);
     if (!candidateData) throw new CaptureError('Candidate not found', 404);
+    checkDb(linkedError);
 
     const candidate = candidateData as Candidate;
-    const confirmed = (candidate.confirmed_facts || {}) as Record<string, any>;
-
-    // Only documents linked to this candidate are eligible for automatic attachment.
-    const { data: linked, error: linkedError } = await db
-      .from('candidate_documents')
-      .select('id, filename, object_path, content_hash, status, created_at')
-      .eq('candidate_id', candidateId)
-      .in('status', ['confirmed', 'review'])
-      .order('created_at', { ascending: false })
-      .limit(5);
-    checkDb(linkedError);
 
     const doc = [...(linked || [])].sort((a, b) => Number(b.status === 'confirmed') - Number(a.status === 'confirmed'))[0];
     if (doc?.object_path) {

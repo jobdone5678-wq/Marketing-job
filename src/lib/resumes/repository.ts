@@ -11,25 +11,15 @@ export async function ownDocument(profile: UserProfile, id: string) {
     .eq('id', id)
     .maybeSingle();
   checkDb(error);
-  let linkedOwner = false;
-  if (data?.candidate_id && profile.role === 'candidate') {
-    const { data: candidate, error: e } = await database()
-      .from('candidates')
-      .select('user_id')
-      .eq('id', data.candidate_id)
-      .maybeSingle();
-    checkDb(e);
-    linkedOwner = candidate?.user_id === profile.id;
+  if (!data || data.status === 'deleted') throw new CaptureError('Resume not found.', 404);
+  if (!data.candidate_id) {
+    if (data.owner_id !== profile.id) throw new CaptureError('Resume not found.', 404);
+    return data;
   }
-  if (
-    !data ||
-    data.status === 'deleted' ||
-    (profile.role === 'candidate' && data.owner_id !== profile.id && !linkedOwner)
-  )
+  const candidate = await candidateAccess(profile, data.candidate_id);
+  if (profile.role === 'candidate' && data.owner_id !== profile.id && candidate.user_id !== profile.id) {
     throw new CaptureError('Resume not found.', 404);
-  if (!data.candidate_id && data.owner_id !== profile.id)
-    throw new CaptureError('Resume not found.', 404);
-  if (data.candidate_id) await candidateAccess(profile, data.candidate_id);
+  }
   return data;
 }
 export async function candidateAccess(profile: UserProfile, id: string) {

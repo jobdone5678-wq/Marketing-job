@@ -1,6 +1,7 @@
 'use client';
 
 import React,{ useState, useEffect, useMemo, useRef } from 'react';
+import { toast } from 'sonner';
 import {
   User,
   Tags,
@@ -35,6 +36,7 @@ import {
   POPULAR_COUNTRY_CODES,
   LOCATION_STARTING_COUNTRIES,
 } from '@/lib/profile/countries';
+import { birthDateAge } from '@/lib/profile/birth-date';
 import { CountryFlag } from '@/components/ui/country-flag';
 import {
   POPULAR_ROLES,
@@ -51,6 +53,7 @@ import {
 } from '@/lib/profile/skills-data';
 import {
   loadLocalProfile,
+  saveLocalProfile,
   fetchRemoteProfile,
   persistProfileToServerDetailed,
   clearLocalProfile,
@@ -125,7 +128,7 @@ export function ProfileView() {
   const [profile, setProfile] = useState<CandidateProfileState>(DEFAULT_PROFILE);
   const [activeTab, setActiveTab] = useState<'profile' | 'skills' | 'experience' | 'screening' | 'demographics' | 'ai'>('profile');
   const [demographicsConfigured, setDemographicsConfigured] = useState(false);
-  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
+  const [saveStatus, setSaveStatus] = useState<'saved' | 'unsaved' | 'saving' | 'error'>('saved');
   const [saveMessage, setSaveMessage] = useState<string>('All changes saved');
 
   // Resume Parsing States
@@ -250,43 +253,67 @@ export function ProfileView() {
       .catch(() => {});
   }, []);
 
-  // Autosave / Updater
+  // Local draft updater: changes are held in React state + localStorage until Save Profile is clicked.
   const updateProfile = (updater: (prev: CandidateProfileState) => CandidateProfileState) => {
     setProfile((prev) => {
       const next = trackManualProfileEdits(prev, updater(prev));
-      setSaveStatus('saving');
-      setSaveMessage('Saving changes...');
-
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('nextkinhr_candidate_profile_v2', JSON.stringify(next));
-      }
-
-      if ((window as any).__saveTimeout) clearTimeout((window as any).__saveTimeout);
-      (window as any).__saveTimeout = setTimeout(async () => {
-        const result = await persistProfileToServerDetailed(next);
-        if (result.ok) {
-          if (typeof result.version === 'number') {
-            setProfile((curr) => ({ ...curr, version: result.version }));
-          }
-          if (result.syncWarnings?.length) {
-            setSaveStatus('error');
-            setSaveMessage(`Saved with sync warnings: ${result.syncWarnings[0]}`);
-          } else {
-            setSaveStatus('saved');
-            setSaveMessage('All changes saved');
-          }
-        } else {
-          setSaveStatus('error');
-          setSaveMessage(
-            result.conflict
-              ? result.error || 'Profile conflict detected — reload before retrying.'
-              : result.error || 'Local draft only — server sync failed',
-          );
-        }
-      }, 700);
-
+      saveLocalProfile(next);
       return next;
     });
+    setSaveStatus('unsaved');
+    setSaveMessage('Unsaved changes — click Save Profile to sync to Supabase');
+  };
+
+  const updateEligibilityDraft = (updater: (draft: EligibilityDraft) => EligibilityDraft) => {
+    setEligibilityDraft(updater);
+    setSaveStatus('unsaved');
+    setSaveMessage('Unsaved changes — click Save Profile to sync to Supabase');
+  };
+
+  // Explicit Save & Sync to Supabase via POST /api/v1/me/profile/save
+  const handleSaveProfile = async () => {
+    if (saveStatus === 'saving') return;
+    setSaveStatus('saving');
+    setSaveMessage('Saving & syncing to Supabase...');
+    const id = toast.loading('Saving profile…');
+
+    const hasDraftEligibility = Object.keys(eligibilityDraft).length > 0;
+    const profileToSave: CandidateProfileState = hasDraftEligibility
+      ? { ...profile, screeningAnswers: screeningForReview }
+      : profile;
+
+    const result = await persistProfileToServerDetailed(
+      profileToSave,
+      hasDraftEligibility ? eligibilityDraft : undefined,
+      { explicitSave: true },
+    );
+
+    if (result.ok) {
+      setProfile((prev) => ({
+        ...prev,
+        ...(typeof result.version === 'number' ? { version: result.version } : {}),
+        ...(hasDraftEligibility ? { screeningAnswers: screeningForReview } : {}),
+      }));
+      if (hasDraftEligibility) {
+        setEligibilityDraft({});
+      }
+      if (result.syncWarnings?.length) {
+        setSaveStatus('error');
+        setSaveMessage(`Saved with sync warnings: ${result.syncWarnings[0]}`);
+        toast.warning('Profile saved with sync warnings', { id, description: result.syncWarnings[0] });
+      } else {
+        setSaveStatus('saved');
+        setSaveMessage('Saved & synced to Supabase');
+        toast.success('Profile saved', { id });
+      }
+    } else {
+      setSaveStatus('error');
+      const message = result.error || (result.conflict
+        ? 'Reload the latest profile before retrying.'
+        : 'Your changes are still in the local draft.');
+      setSaveMessage(message);
+      toast.error(result.conflict ? 'Profile changed elsewhere' : 'Could not save profile', { id, description: message });
+    }
   };
 
   // Completion calculation (Tab dot indicators)
@@ -307,47 +334,47 @@ export function ProfileView() {
     reader.onload = () => {
       const result = reader.result as string;
       updateProfile((p) => ({ ...p, photoUrl: result }));
+      toast.info('Photo added to draft', { description: 'Click Save Profile to keep it.' });
     };
+    reader.onerror = () => toast.error('Could not read the profile photo');
     reader.readAsDataURL(file);
   };
 
-  // Clear all fields and reset profile
-  const handleClearProfile = async () => {
-    if (typeof window !== 'undefined') {
-      const confirm = window.confirm('Are you sure you want to clear all profile details and start fresh?');
-      if (!confirm) return;
+  const resetProfile = async (deletingResume: boolean) => {
+    if (saveStatus === 'saving') return;
+    const pending = deletingResume ? 'Deleting résumé…' : 'Resetting profile…';
+    setSaveStatus('saving');
+    setSaveMessage(pending);
+    const id = toast.loading(pending);
+    if (!(await clearRemoteProfile())) {
+      const message = deletingResume ? 'Could not delete résumé' : 'Could not reset profile';
+      setSaveStatus('error');
+      setSaveMessage(message);
+      toast.error(message, { id, description: 'Your current profile and draft are still available.' });
+      return;
     }
     setProfile(DEFAULT_PROFILE);
     setEligibilityDraft({});
     clearLocalProfile();
     setParseSuccessMessage(null);
     setParseError(null);
-    setSaveStatus('saving');
-    setSaveMessage('Resetting all fields...');
-    await clearRemoteProfile();
+    const message = deletingResume ? 'Résumé deleted and profile fields cleared' : 'Profile reset';
     setSaveStatus('saved');
-    setSaveMessage('Profile reset to clean state');
+    setSaveMessage(message);
+    toast.success(message, { id });
   };
 
-  // Handle CV deletion - deletes the resume file and wipes all parsed details from input fields!
-  const handleDeleteCv = async () => {
-    setProfile(DEFAULT_PROFILE);
-    setEligibilityDraft({});
-    clearLocalProfile();
-    setParseSuccessMessage(null);
-    setParseError(null);
-    setSaveStatus('saving');
-    setSaveMessage('Deleting resume & clearing fields...');
-    await clearRemoteProfile();
-    setSaveStatus('saved');
-    setSaveMessage('Resume deleted and all profile fields cleared');
+  const handleClearProfile = () => {
+    if (window.confirm('Are you sure you want to clear all profile details and start fresh?')) void resetProfile(false);
   };
+  const handleDeleteCv = () => void resetProfile(true);
 
   // Handle CV upload with automatic PDF/DOCX parsing
   const handleCvUpload = async (file: File) => {
     setIsParsingCv(true);
     setParseError(null);
     setParseSuccessMessage(null);
+    const id = toast.loading('Reading résumé…');
 
     try {
       const formData = new FormData();
@@ -373,16 +400,23 @@ export function ProfileView() {
       );
 
       const storageNote = data.storagePersisted
-        ? ' Original file stored securely for extension attachment.'
+        ? ' Original file uploaded for attachment.'
         : data.storageWarning
           ? ` (${data.storageWarning})`
           : '';
       setParseSuccessMessage(
-        `Resume parsed! Extracted details for "${parsed.contacts.fullName || 'Candidate'}", ${parsed.skills.length} skills, and ${parsed.workHistory.length} work entries.${storageNote}`
+        `Resume parsed! Extracted details for "${parsed.contacts.fullName || 'Candidate'}", ${parsed.skills.length} skills, and ${parsed.workHistory.length} work entries.${storageNote} Review or fill remaining fields below, then click Save Profile to save & sync to Supabase.`
       );
-    } catch (err: any) {
+      if (data.storageWarning) {
+        toast.warning('Résumé parsed with a storage warning', { id, description: data.storageWarning });
+      } else {
+        toast.success('Résumé ready to review', { id, description: 'Click Save Profile to keep the extracted details.' });
+      }
+    } catch (err) {
       console.error('Resume parse error:', err);
-      setParseError(err.message || 'Error parsing resume file. Please upload a valid PDF or DOCX.');
+      const message = err instanceof Error ? err.message : 'Please upload a valid PDF or DOCX.';
+      setParseError(message);
+      toast.error('Could not read résumé', { id, description: message });
     } finally {
       setIsParsingCv(false);
     }
@@ -496,7 +530,7 @@ export function ProfileView() {
 
   // Screening Answers
   const toggleCountry = (code: string) => {
-    setEligibilityDraft((draft) => {
+    updateEligibilityDraft((draft) => {
       const countries = draft.authorized_countries ?? profile.screeningAnswers.authorized_countries;
       return {
         ...draft,
@@ -525,7 +559,7 @@ export function ProfileView() {
             <span className="text-neutral-400">Manage your CV, targeting, and ATS extension answers</span>
           </div>
 
-          <div className="flex items-center gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-3 text-xs">
             <Button
               variant="outline"
               size="sm"
@@ -535,8 +569,32 @@ export function ProfileView() {
             >
               <RotateCcw className="size-3" /> Clear / Start Fresh
             </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={saveStatus === 'saving' || isParsingCv}
+              onClick={handleSaveProfile}
+              className="h-7 cursor-pointer gap-1.5 bg-lime-700 px-3 text-xs text-white hover:bg-lime-800 disabled:opacity-60"
+            >
+              {saveStatus === 'saving' ? (
+                <Loader2 className="size-3 animate-spin" />
+              ) : (
+                <Save className="size-3" />
+              )}
+              {saveStatus === 'saving' ? 'Saving...' : 'Save Profile'}
+            </Button>
             <div className="flex items-center gap-1.5">
-              <span className={`size-2 rounded-full ${saveStatus === 'saving' ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'}`} />
+              <span
+                className={`size-2 rounded-full ${
+                  saveStatus === 'saving'
+                    ? 'animate-pulse bg-amber-500'
+                    : saveStatus === 'unsaved'
+                      ? 'bg-amber-500'
+                      : saveStatus === 'error'
+                        ? 'bg-red-500'
+                        : 'bg-emerald-500'
+                }`}
+              />
               <span className="text-neutral-500">{saveMessage}</span>
             </div>
           </div>
@@ -1084,6 +1142,21 @@ export function ProfileView() {
                   placeholder="City, Country"
                   className="mt-1 h-9"
                 />
+              </div>
+              <div>
+                <label className="text-xs text-neutral-500">Date of birth (optional)</label>
+                <Input
+                  type="date"
+                  value={profile.dateOfBirth ?? ''}
+                  max={new Date().toISOString().slice(0, 10)}
+                  onChange={(e) => updateProfile((p) => ({ ...p, dateOfBirth: e.target.value || null }))}
+                  className="mt-1 h-9"
+                />
+                {profile.dateOfBirth && birthDateAge(profile.dateOfBirth) !== null && (
+                  <p className="mt-1 text-[11px] text-neutral-500">
+                    Calculated age: {birthDateAge(profile.dateOfBirth)} years
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1733,7 +1806,10 @@ export function ProfileView() {
                     size="sm"
                     className="bg-lime-700 text-white hover:bg-lime-800"
                     onClick={() => {
-                      if (!jobForm.company && !jobForm.role) return;
+                      if (!jobForm.company && !jobForm.role) {
+                        toast.warning('Enter a company or job title');
+                        return;
+                      }
                       if (editingJobId) {
                         updateProfile((p) => ({
                           ...p,
@@ -1756,6 +1832,7 @@ export function ProfileView() {
                       }
                       setAddingJob(false);
                       setEditingJobId(null);
+                      toast.info('Job updated in profile draft', { description: 'Click Save Profile to sync your changes.' });
                     }}
                   >
                     Save job
@@ -1873,7 +1950,10 @@ export function ProfileView() {
                     size="sm"
                     className="bg-lime-700 text-white hover:bg-lime-800"
                     onClick={() => {
-                      if (!projectForm.name) return;
+                      if (!projectForm.name) {
+                        toast.warning('Enter a project name');
+                        return;
+                      }
                       if (editingProjectId) {
                         updateProfile((p) => ({
                           ...p,
@@ -1892,6 +1972,7 @@ export function ProfileView() {
                       }
                       setAddingProject(false);
                       setEditingProjectId(null);
+                      toast.info('Project updated in profile draft', { description: 'Click Save Profile to sync your changes.' });
                     }}
                   >
                     Save project
@@ -2057,7 +2138,10 @@ export function ProfileView() {
                 <Button
                   size="sm"
                   onClick={() => {
-                    if (!newEduDegree.trim() && !newEduInstitution.trim()) return;
+                    if (!newEduDegree.trim() && !newEduInstitution.trim()) {
+                      toast.warning('Enter a degree or institution');
+                      return;
+                    }
                     const dateDisplay = newEduYearOnly
                       ? newEduYear
                       : newEduMonth || newEduYear || '';
@@ -2069,6 +2153,7 @@ export function ProfileView() {
                       yearOnly: newEduYearOnly,
                     };
                     updateProfile((p) => ({ ...p, education: [...p.education, entry] }));
+                    toast.info('Education added to profile draft', { description: 'Click Save Profile to sync your changes.' });
                     setNewEduDegree('');
                     setNewEduInstitution('');
                     setNewEduMonth('');
@@ -2380,10 +2465,10 @@ export function ProfileView() {
                 value={(screeningForReview.country_specific_answers.us_auth ?? '').toLowerCase()}
                 onChange={(e) => {
                   const answer = e.target.value;
-                  setEligibilityDraft((draft) => ({
+                  updateEligibilityDraft((draft) => ({
                     ...draft,
                     country_specific_answers: {
-                    ...draft.country_specific_answers,
+                      ...draft.country_specific_answers,
                       us_auth: answer,
                     },
                   }));
@@ -2402,7 +2487,7 @@ export function ProfileView() {
                 value={screeningForReview.visa_sponsorship_needed}
                 onChange={(e) => {
                   const answer = e.target.value as ScreeningAnswers['visa_sponsorship_needed'];
-                  setEligibilityDraft((draft) => ({ ...draft, visa_sponsorship_needed: answer }));
+                  updateEligibilityDraft((draft) => ({ ...draft, visa_sponsorship_needed: answer }));
                 }}
                 className="w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-900 shadow-2xs dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
               >
@@ -2433,7 +2518,7 @@ export function ProfileView() {
                 value={screeningForReview.age_18_or_older}
                 onChange={(e) => {
                   const answer = e.target.value as ScreeningAnswers['age_18_or_older'];
-                  setEligibilityDraft((draft) => ({ ...draft, age_18_or_older: answer }));
+                  updateEligibilityDraft((draft) => ({ ...draft, age_18_or_older: answer }));
                 }}
                 className="w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-900 shadow-2xs dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
               >
@@ -2459,6 +2544,21 @@ export function ProfileView() {
                 Auto-apply ticks the required privacy / personal-data consent on application forms. It never opts you in to marketing, SMS or future-openings lists.
               </span>
             </div>
+
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="text-neutral-600 dark:text-neutral-400">Date of birth (optional)</span>
+              <Input
+                type="date"
+                value={profile.dateOfBirth ?? ''}
+                max={new Date().toISOString().slice(0, 10)}
+                onChange={(e) => updateProfile((p) => ({ ...p, dateOfBirth: e.target.value || null }))}
+              />
+              {profile.dateOfBirth && birthDateAge(profile.dateOfBirth) !== null && (
+                <span className="text-[11px] text-neutral-500">
+                  Calculated age: {birthDateAge(profile.dateOfBirth)} years (used to autofill DOB, age &amp; age-range fields)
+                </span>
+              )}
+            </label>
 
             {/* Notice period (days) */}
             <div className="flex flex-col gap-1 text-xs">
@@ -2524,39 +2624,12 @@ export function ProfileView() {
             </button>
             <Button
               type="button"
-              onClick={async () => {
-                setSaveStatus('saving');
-                setSaveMessage('Saving to database...');
-                const result = await persistProfileToServerDetailed(
-                  { ...profile, screeningAnswers: screeningForReview },
-                  eligibilityDraft,
-                );
-                if (result.ok) {
-                  setProfile((previous) => ({
-                    ...previous,
-                    ...(typeof result.version === 'number' ? { version: result.version } : {}),
-                    screeningAnswers: {
-                      ...previous.screeningAnswers,
-                      ...eligibilityDraft,
-                      country_specific_answers: screeningForReview.country_specific_answers,
-                    },
-                  }));
-                  setEligibilityDraft((draft) => draft === eligibilityDraft ? {} : draft);
-                  setSaveStatus(result.syncWarnings?.length ? 'error' : 'saved');
-                  setSaveMessage(
-                    result.syncWarnings?.length
-                      ? `Saved with sync warning: ${result.syncWarnings[0]}`
-                      : 'Saved successfully',
-                  );
-                } else {
-                  setSaveStatus('error');
-                  setSaveMessage(result.error || 'Could not save screening answers');
-                }
-              }}
+              disabled={saveStatus === 'saving' || isParsingCv}
+              onClick={handleSaveProfile}
               className="gap-2 bg-lime-700 px-6 text-white hover:bg-lime-800"
             >
               <Save className="size-4" />
-              Save Screening Answers
+              {saveStatus === 'saving' ? 'Saving & Syncing...' : 'Save & Sync Profile'}
             </Button>
           </div>
         </div>

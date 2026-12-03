@@ -42,7 +42,7 @@ export async function POST(request: Request) {
     if (
       !body?.question ||
       typeof body.question.label !== 'string' ||
-      body.question.label.length > 500 ||
+      body.question.label.length > 2000 ||
       !Array.isArray(body.options) ||
       body.options.length > 500
     ) {

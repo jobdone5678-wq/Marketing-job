@@ -59,7 +59,7 @@ export function JobsToolbar({
         {totalJobsCount !== undefined && (
           <span className="text-neutral-600 dark:text-neutral-400">
             <span className="font-bold text-neutral-900 dark:text-neutral-100">
-              {totalJobsCount.toLocaleString()}
+              {totalJobsCount.toLocaleString('en-US')}
             </span>{' '}
             jobs
           </span>

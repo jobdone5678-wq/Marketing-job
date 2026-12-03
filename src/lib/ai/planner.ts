@@ -31,6 +31,7 @@ import {
   type QuestionDescriptor,
   type SemanticQuestionIntent,
 } from './grounded';
+import { isCandidateScreeningQuestion, resolveCandidateScreening, withoutBirthAnswers } from './candidate-screening';
 import {
   extractCountryCodeFromLocation,
   resolveCountryCode,
@@ -183,9 +184,12 @@ Rules:
   screening.authorized_countries when present).
 - For "select", "radio", and "boolean_buttons" fields carrying "options", copy one of
   the listed options verbatim.
-- For "checkbox", the value is "true" or "false". A field carrying "options"
-  (including "checkbox_group" or "multiple": true) is a group of checkboxes: copy exact
-  offered option label(s) verbatim, or several separated by commas.
+- For "checkbox", the value is "true" or "false" (or "Yes" / "No"). A field carrying "options"
+  (including "checkbox_group" or "multiple": true) is a multi-select field or checkbox group:
+  copy exact offered option label(s) verbatim, or several separated by commas.
+- For "date" / "month" fields and Work History / Education dates, output ISO format (YYYY-MM-DD
+  or YYYY-MM) or match any explicit placeholder format using only dates present in the profile.
+- For "number" / "spinbutton" fields, output plain digits/numbers only (no units or extra prose).
 - Self-ID & Demographics: plan every demographic, age, gender, race/ethnicity, veteran,
   disability, and community Self-ID field (across dropdowns, radios, checkboxes, and
   input fields) using the candidate's explicit "demographics.*" facts in the profile,
@@ -269,15 +273,52 @@ export function hasExplicitCountryInLabel(label: string): boolean {
   return Boolean(extractTargetCountryFromText(label));
 }
 
+function detectRequiredDatePrecision(field: Field): 'day' | 'month' | 'year' | undefined {
+  const hint = `${field.placeholder ?? ''} ${field.helperText ?? ''}`.trim();
+  if (
+    field.type === 'date' ||
+    /\b(?:DD\s*[/-]\s*MM\s*[/-]\s*YYYY|MM\s*[/-]\s*DD\s*[/-]\s*YYYY|YYYY\s*[/-]\s*MM\s*[/-]\s*DD)\b/i.test(hint) ||
+    /\b\d{4}-\d{2}-\d{2}\b/.test(hint)
+  ) {
+    return 'day';
+  }
+  if (
+    field.type === 'month' ||
+    /\b(?:MM\s*[/-]\s*YYYY|YYYY\s*[/-]\s*MM)\b/i.test(hint)
+  ) {
+    return 'month';
+  }
+  return undefined;
+}
+
+function hasRequiredDatePrecision(raw: string, required?: 'day' | 'month' | 'year'): boolean {
+  if (!required || required === 'year') return true;
+  const s = raw.trim();
+  if (!s) return false;
+  const iso = s.match(/^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?$/);
+  const slashMonth = s.match(/^(\d{1,2})\/(\d{4})$/);
+  const slashFull = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  const hasMonth = Boolean(iso?.[2] || slashMonth?.[1] || slashFull?.[1]);
+  const hasDay = Boolean(iso?.[3] || slashFull?.[2]);
+  if (required === 'day') return hasMonth && hasDay;
+  if (required === 'month') return hasMonth;
+  return true;
+}
+
 function inferAnswerFormat(field: Field): QuestionDescriptor['answerFormat'] {
   if (field.widgetType === 'checkbox_group' || field.multiple) return 'multi_select';
-  if (field.widgetType === 'boolean_buttons') return 'boolean';
+  if (field.widgetType === 'boolean_buttons') {
+    const isBinary =
+      field.options?.length === 2 &&
+      field.options.every((opt) => /^(?:yes|no|true|false)$/i.test(opt.trim()));
+    return isBinary ? 'boolean' : 'single_select';
+  }
   if (field.widgetType === 'select' || field.widgetType === 'radio' || field.type === 'select' || field.type === 'radio') {
     return 'single_select';
   }
   if (field.type === 'checkbox') return field.options?.length ? 'multi_select' : 'boolean';
-  if (field.type === 'number') return 'number';
-  if (field.type === 'date') return 'date';
+  if (field.type === 'number' || field.type === 'spinbutton') return 'number';
+  if (field.type === 'date' || field.type === 'month' || field.widgetType === 'date') return 'date';
   if (field.type === 'url') return 'url';
   return 'text';
 }
@@ -311,6 +352,19 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
     ...(field.type ? { type: field.type } : {}),
     ...(field.options?.length ? { options: field.options } : {}),
   });
+
+  const isEmploymentSection =
+    /\b(?:work\s*history|work\s*experience|employment(?:\s*history)?|career\s*history|positions?)\b/i.test(
+      field.section ?? '',
+    );
+  const isEducationSection =
+    /\b(?:education|academic(?:\s*history)?|schools?|universit(?:y|ies)|degrees?)\b/i.test(
+      field.section ?? '',
+    );
+  const isMultiSelectControl =
+    field.widgetType === 'checkbox_group' ||
+    Boolean(field.multiple) ||
+    (field.type === 'checkbox' && (field.options?.length ?? 0) > 0);
 
   if (ATTESTATION_RE.test(normCombined)) {
     intent = 'attestation';
@@ -352,6 +406,13 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
     category = 'work_auth';
     targetCountryCode = extractTargetCountryFromText(combined);
   } else if (
+    fkMatch === 'authorizedCountries' ||
+    /\bcountries\b.*\b(?:authori[sz]ed\s+to\s+work|eligible\s+to\s+work|work\s+authori[sz]ation)\b|\b(?:authori[sz]ed|eligible)\s+countries\b/i.test(norm)
+  ) {
+    intent = 'authorized_countries';
+    canonical = 'authorized_countries';
+    category = 'work_auth';
+  } else if (
     workAuthorizationCountry(label) ||
     /\b(?:authori[sz]ed to work|work authori[sz]ation|(?:legal )?right to work)\b/.test(norm)
   ) {
@@ -364,8 +425,8 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
     intent = mapped.intent;
     canonical = mapped.canonical;
     category = mapped.category;
-    if (intent === 'salary_expectation') {
-      const c = extractAnswerBankConstraints(combined);
+    if (intent === 'salary_expectation' || intent === 'current_salary') {
+      const c = extractAnswerBankConstraints([combined, placeholder].filter(Boolean).join(' '));
       if (c.currency || c.period || c.country || c.employmentType) {
         salaryConstraints = {
           ...(c.currency ? { currency: c.currency } : {}),
@@ -412,6 +473,46 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
     intent = 'phone';
     canonical = 'phone';
     category = 'contact';
+  } else if (isEmploymentSection && /\b(?:start\s*date|from(?:\s*date)?|date\s*started)\b/.test(norm)) {
+    intent = 'employment_start_date';
+    canonical = 'employment_start_date';
+    category = 'experience';
+  } else if (isEmploymentSection && /\b(?:end\s*date|to(?:\s*date)?|date\s*ended)\b/.test(norm)) {
+    intent = 'employment_end_date';
+    canonical = 'employment_end_date';
+    category = 'experience';
+  } else if (
+    isEmploymentSection &&
+    /\b(?:currently\s+work|current\s+(?:role|position|job|employer)|i\s+currently\s+work\s+here)\b/.test(norm)
+  ) {
+    intent = 'employment_current';
+    canonical = 'employment_current';
+    category = 'experience';
+  } else if (isEmploymentSection && /^(?:location|city|work\s+location)(?:\s+(?:required|optional))?$/.test(norm)) {
+    intent = 'employment_location';
+    canonical = 'employment_location';
+    category = 'experience';
+  } else if (
+    /\b(?:start\s+of\s+(?:course|study|program|degree)|course\s+start(?:\s+date)?)\b/.test(norm) ||
+    (isEducationSection && /\b(?:start\s*date|from(?:\s*date)?|date\s*started|start\s+(?:month|year))\b/.test(norm))
+  ) {
+    intent = 'education_start_date';
+    canonical = 'education_start_date';
+    category = 'education';
+  } else if (
+    /\b(?:end\s+of\s+(?:course|study|program|degree)|course\s+end(?:\s+date)?|completion\s*date)\b/.test(norm) ||
+    (isEducationSection && /\b(?:end\s*date|to(?:\s*date)?|date\s*ended|end\s+(?:month|year))\b/.test(norm))
+  ) {
+    intent = 'education_end_date';
+    canonical = 'education_end_date';
+    category = 'education';
+  } else if (
+    isEducationSection &&
+    /^(?:location|city|school\s+location|university\s+location|campus(?:\s+location)?)(?:\s+(?:required|optional))?$/.test(norm)
+  ) {
+    intent = 'education_location';
+    canonical = 'education_location';
+    category = 'education';
   } else if (/\b(zip|postal|postcode|zipcode)\b/.test(normCombined)) {
     intent = 'postal_code';
     canonical = 'postal_code';
@@ -496,6 +597,17 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
     intent = 'salary_expectation';
     canonical = 'expected_salary';
     category = 'compensation';
+    const c = extractAnswerBankConstraints([combined, placeholder].filter(Boolean).join(' '));
+    if (c.currency || c.period || c.country || c.employmentType) {
+      salaryConstraints = {
+        ...(c.currency ? { currency: c.currency } : {}),
+        ...(c.period && /^(?:year|month|day|hour)$/.test(c.period)
+          ? { period: c.period as 'year' | 'month' | 'day' | 'hour' }
+          : {}),
+        ...(c.country ? { country: c.country } : {}),
+        ...(c.employmentType ? { employmentType: c.employmentType } : {}),
+      };
+    }
   } else if (/\bavailable\s+to\s+join\b|\bavailability\s+to\s+start\b/.test(norm)) {
     intent = 'available_to_join';
     canonical = 'available_to_join';
@@ -512,10 +624,35 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
     intent = 'interview_availability';
     canonical = 'interview_availability';
     category = 'personal';
-  } else if (/\bpreferred\s+work\s+type\b|\bwork\s+mode\b|\bremote\s+or\s+onsite\b/.test(norm)) {
+  } else if (/\b(?:employment\s+type|job\s+type|type\s+of\s+employment|work\s+schedule)s?\b/.test(norm)) {
+    intent = 'employment_types';
+    canonical = 'employment_types';
+    category = 'personal';
+  } else if (
+    /\b(?:preferred\s+work\s+type|work\s+mode|work\s+setting|workplace\s+type|work\s+arrangement|remote\s+or\s+onsite)\b/.test(
+      norm,
+    )
+  ) {
     intent = 'preferred_work_type';
     canonical = 'preferred_work_type';
     category = 'personal';
+  } else if (
+    /\b(?:languages?\s+(?:spoken|known|proficiency)|spoken\s+languages?|which\s+languages|languages?\s+you\s+(?:speak|know)|^languages?$)\b/.test(
+      norm,
+    ) &&
+    !/\b(?:programming|coding|scripting|software|tech|computer)\b/.test(norm)
+  ) {
+    intent = 'languages';
+    canonical = 'languages';
+    category = 'personal';
+  } else if (
+    /\b(?:target\s+(?:job\s+)?titles?|desired\s+(?:roles?|titles?|positions?)|roles?\s+you\s+are\s+interested\s+in)\b/.test(
+      norm,
+    )
+  ) {
+    intent = 'target_job_titles';
+    canonical = 'target_job_titles';
+    category = 'experience';
   } else if (/\brelocat/.test(norm)) {
     const relocKey = answerBankIntentKey(label);
     intent = (
@@ -564,6 +701,16 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
     canonical = 'authorized_in_usa';
     category = 'work_auth';
     targetCountryCode = extractTargetCountryFromText(combined);
+  } else if (
+    isMultiSelectControl &&
+    /\b(?:skills?|tech(?:nolog(?:y|ies))?|tools?|frameworks?|libraries|programming\s+languages?|stack|proficienc(?:y|ies))\b/.test(
+      norm,
+    ) &&
+    !/\b(?:years?|how\s+many|how\s+long)\b/.test(norm)
+  ) {
+    intent = 'skills_list';
+    canonical = 'skills_list';
+    category = 'experience';
   } else if (/\brelevant\s+experience\b/.test(norm)) {
     intent = 'relevant_experience_years';
     canonical = 'relevant_experience_years';
@@ -634,6 +781,8 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
     }
   }
 
+  const datePrecision = detectRequiredDatePrecision(field);
+
   return {
     id: field.id,
     label: field.label,
@@ -646,6 +795,7 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
     category,
     intent,
     answerFormat: inferAnswerFormat(field),
+    ...(datePrecision ? { datePrecision } : {}),
     ...(sponsorshipScope ? { sponsorshipScope } : {}),
     ...(compoundAuthSponsorship ? { compoundAuthSponsorship } : {}),
     ...(targetCountryCode ? { targetCountryCode } : {}),
@@ -865,7 +1015,11 @@ function isUpstreamCountryLocationField(
   field: Field,
   descriptor: QuestionDescriptor,
 ): boolean {
-  if (isEducationSectionOrLabel(field)) {
+  if (
+    isEducationSectionOrLabel(field) ||
+    descriptor.intent === 'employment_location' ||
+    descriptor.intent === 'education_location'
+  ) {
     return false;
   }
   if (
@@ -1138,9 +1292,24 @@ function buildDeterministicCandidates(
       else if (!descriptor.sectionIndex) push(facts.get('profile.education.graduation_year')?.value);
       break;
     }
-    case 'available_to_join':
+    case 'available_to_join': {
       push(facts.get('profile.availability.available_to_join')?.value);
+      if (candidates.length > 0) break;
+      const days = facts.get('screening.notice_period_days')?.value;
+      if (typeof days === 'number') {
+        const asksDays =
+          /\b(?:in\s*days|number\s+of\s+days|days)\b/i.test(`${field.label} ${field.helperText ?? ''} ${field.placeholder ?? ''}`) ||
+          field.type === 'number' ||
+          field.type === 'spinbutton';
+        if (asksDays) {
+          push(String(days));
+        } else {
+          push(days === 0 ? 'Immediate' : days % 7 === 0 ? `${days / 7} weeks` : `${days} days`);
+        }
+      }
+      push(facts.get('profile.availability.notice_period')?.value);
       break;
+    }
     case 'notice_period': {
       const days = facts.get('screening.notice_period_days')?.value;
       if (typeof days === 'number') {
@@ -1152,9 +1321,148 @@ function buildDeterministicCandidates(
     case 'interview_availability':
       push(facts.get('profile.availability.interview_availability')?.value);
       break;
-    case 'preferred_work_type':
-      push(facts.get('profile.preferences.preferred_work_type')?.value);
+    case 'preferred_work_type': {
+      const val = facts.get('profile.preferences.preferred_work_type')?.value;
+      if (typeof val === 'string' && val.trim()) push(val);
+      else if (Array.isArray(val)) push(val.join(', '));
       break;
+    }
+    case 'employment_types': {
+      const val = facts.get('profile.preferences.employment_types')?.value;
+      if (Array.isArray(val) && val.length) push(val.join(', '));
+      else if (typeof val === 'string' && val.trim()) push(val);
+      break;
+    }
+    case 'languages': {
+      const val = facts.get('profile.languages')?.value;
+      if (Array.isArray(val) && val.length) push(val.join(', '));
+      else if (typeof val === 'string' && val.trim()) push(val);
+      break;
+    }
+    case 'target_job_titles': {
+      const val = facts.get('profile.experience.target_job_titles')?.value;
+      if (Array.isArray(val) && val.length) push(val.join(', '));
+      else if (typeof val === 'string' && val.trim()) push(val);
+      break;
+    }
+    case 'authorized_countries': {
+      const countries = facts.get('screening.authorized_countries')?.value;
+      const names: string[] = [];
+      if (Array.isArray(countries)) {
+        for (const c of countries) {
+          const name = resolveCountryName(String(c), { fieldKind: 'country' });
+          if (name && !names.includes(name)) names.push(name);
+        }
+      }
+      if (facts.get('profile.work_auth.authorized_in_usa')?.value === true && !names.includes('United States')) {
+        names.push('United States');
+      }
+      if (names.length) push(names.join(', '));
+      break;
+    }
+    case 'education_location': {
+      const indexed = pickIndexedHistoryValue(
+        facts,
+        'profile.education.history',
+        ['location', 'city'],
+        descriptor.sectionIndex ?? 0,
+      );
+      if (indexed) push(indexed.value);
+      break;
+    }
+    case 'employment_location': {
+      const indexed = pickIndexedHistoryValue(
+        facts,
+        'profile.experience.employment_history',
+        ['location', 'city'],
+        descriptor.sectionIndex ?? 0,
+      );
+      if (indexed) push(indexed.value);
+      break;
+    }
+    case 'employment_start_date': {
+      const indexed = pickIndexedHistoryValue(
+        facts,
+        'profile.experience.employment_history',
+        ['start', 'start_date', 'startDate'],
+        descriptor.sectionIndex ?? 0,
+      );
+      if (indexed && hasRequiredDatePrecision(indexed.value, descriptor.datePrecision)) {
+        push(indexed.value);
+      }
+      break;
+    }
+    case 'employment_end_date': {
+      const indexed = pickIndexedHistoryValue(
+        facts,
+        'profile.experience.employment_history',
+        ['end', 'end_date', 'endDate'],
+        descriptor.sectionIndex ?? 0,
+      );
+      if (indexed) {
+        const isNativeDate = field.type === 'date' || field.type === 'month' || field.widgetType === 'date';
+        if (
+          (!isNativeDate || !/^(?:present|current)$/i.test(indexed.value.trim())) &&
+          hasRequiredDatePrecision(indexed.value, descriptor.datePrecision)
+        ) {
+          push(indexed.value);
+        }
+      }
+      break;
+    }
+    case 'employment_current': {
+      const hist = facts.get('profile.experience.employment_history')?.value;
+      const rowIdx = descriptor.sectionIndex ?? 0;
+      const entry = Array.isArray(hist) ? hist[rowIdx] : undefined;
+      if (entry && typeof entry === 'object') {
+        const rec = entry as Record<string, unknown>;
+        const endStr = typeof rec.end === 'string' ? rec.end.trim().toLowerCase() : '';
+        if (typeof rec.current === 'boolean') push(rec.current);
+        else if (typeof rec.is_current === 'boolean') push(rec.is_current);
+        else if (endStr === 'present' || endStr === 'current') push('Yes');
+        else if (endStr) push('No');
+      }
+      break;
+    }
+    case 'education_start_date': {
+      const indexed = pickIndexedHistoryValue(
+        facts,
+        'profile.education.history',
+        ['start', 'start_date', 'startDate'],
+        descriptor.sectionIndex ?? 0,
+      );
+      if (indexed && hasRequiredDatePrecision(indexed.value, descriptor.datePrecision)) {
+        push(indexed.value);
+      }
+      break;
+    }
+    case 'education_end_date': {
+      const indexed = pickIndexedHistoryValue(
+        facts,
+        'profile.education.history',
+        ['end', 'end_date', 'endDate', 'year'],
+        descriptor.sectionIndex ?? 0,
+      );
+      if (indexed && hasRequiredDatePrecision(indexed.value, descriptor.datePrecision)) {
+        push(indexed.value);
+      }
+      break;
+    }
+    case 'skills_list': {
+      const list = facts.get('profile.skills.list')?.value;
+      const bank = facts.get('experience_bank.skills')?.value;
+      const collected: string[] = [];
+      for (const arr of [list, bank]) {
+        if (Array.isArray(arr)) {
+          for (const item of arr) {
+            const s = String(item ?? '').trim();
+            if (s && !collected.some((x) => x.toLowerCase() === s.toLowerCase())) collected.push(s);
+          }
+        }
+      }
+      if (collected.length) push(collected.join(', '));
+      break;
+    }
     case 'preferred_locations':
       push(facts.get('profile.preferences.preferred_locations')?.value ?? facts.get('profile.preferred_locations')?.value);
       break;
@@ -1162,14 +1470,26 @@ function buildDeterministicCandidates(
       push(facts.get('profile.compensation.current_salary')?.value);
       break;
     case 'salary_expectation': {
+      const requestedCurrency = descriptor.salaryConstraints?.currency?.toUpperCase();
       const amt = facts.get('screening.desired_salary_amount')?.value;
       const cur = facts.get('screening.desired_salary_currency')?.value;
       const per = facts.get('screening.desired_salary_period')?.value;
-      if (typeof amt === 'number') {
-        const formatted = [cur, String(amt), per ? `per ${per}` : undefined].filter(Boolean).join(' ');
+      const savedCur = typeof cur === 'string' && cur.trim() ? cur.trim().toUpperCase() : undefined;
+      const currencyConflict = Boolean(requestedCurrency && savedCur && requestedCurrency !== savedCur);
+      if (typeof amt === 'number' && !currencyConflict) {
+        const isNumeric = field.type === 'number' || field.type === 'spinbutton';
+        const formatted = isNumeric
+          ? String(amt)
+          : [cur, String(amt), per ? `per ${per}` : undefined].filter(Boolean).join(' ');
         push(formatted);
       }
-      push(facts.get('profile.compensation.expected_salary')?.value);
+      const expVal = facts.get('profile.compensation.expected_salary')?.value;
+      if (typeof expVal === 'string' && expVal.trim()) {
+        const expCur = extractAnswerBankConstraints(expVal).currency?.toUpperCase();
+        if (!(requestedCurrency && expCur && requestedCurrency !== expCur)) {
+          push(expVal);
+        }
+      }
       break;
     }
     case 'age_18_or_older':
@@ -1406,12 +1726,29 @@ function tryDeterministicResolution(
       return {};
     }
 
-    // 3. Deterministic profile.* / single-select option resolution (PL-02)
+    // 3. Deterministic profile.* / single-select / multi-select option resolution (PL-02)
+    const isMultiNonDemo =
+      field.widgetType === 'checkbox_group' ||
+      Boolean(field.multiple) ||
+      (field.type === 'checkbox' && field.options.length > 0);
     const validOptions: Array<{ opt: string; res: GroundingResult }> = [];
     for (const opt of field.options) {
       const g = validateGroundedAnswer(opt, facts, descriptor);
       if (g.valid && g.action === 'fill') {
         validOptions.push({ opt, res: g });
+      }
+    }
+    if (isMultiNonDemo && validOptions.length >= 1) {
+      const joined = validOptions.map((v) => v.opt).join(', ');
+      const g = validateGroundedAnswer(joined, facts, descriptor);
+      if (g.valid && g.action === 'fill') {
+        return {
+          resolved: {
+            value: joined,
+            evidenceIds: g.evidenceIds,
+            requiresReview: g.requiresReview,
+          },
+        };
       }
     }
     if (validOptions.length === 1 && validOptions[0]) {
@@ -1424,8 +1761,27 @@ function tryDeterministicResolution(
       };
     }
 
-    // Also try normalizing explicit scalar candidates against offered options
+    // Also try normalizing explicit scalar or multi-select candidates against offered options
     for (const cand of buildDeterministicCandidates(field, descriptor, facts)) {
+      if (isMultiNonDemo) {
+        const candParts = cand.split(/[,;\n]+/).map((p) => p.trim()).filter(Boolean);
+        const matchedOpts = field.options.filter((opt) =>
+          candParts.some((part) => offeredChoice(part, [opt], field.label) === opt),
+        );
+        if (matchedOpts.length > 0) {
+          const joined = matchedOpts.join(', ');
+          const g = validateGroundedAnswer(joined, facts, descriptor);
+          if (g.valid && g.action === 'fill') {
+            return {
+              resolved: {
+                value: joined,
+                evidenceIds: g.evidenceIds,
+                requiresReview: g.requiresReview,
+              },
+            };
+          }
+        }
+      }
       const normalized = normalizeOfferedFillValue(cand, field, descriptor);
       if (!normalized) continue;
       const g = validateGroundedAnswer(normalized, facts, descriptor);
@@ -1443,8 +1799,8 @@ function tryDeterministicResolution(
     return {};
   }
 
-  // Scalar text / email / tel / url / number / date / textarea inputs (no options)
-  if (!field.type || /^(?:text|textarea|email|tel|url|number|date|checkbox)$/.test(field.type)) {
+  // Scalar text / email / tel / url / number / date / month / spinbutton / textarea / checkbox inputs (no options)
+  if (!field.type || /^(?:text|textarea|email|tel|url|number|date|month|spinbutton|search|checkbox)$/.test(field.type)) {
     for (const cand of buildDeterministicCandidates(field, descriptor, facts)) {
       if (field.type === 'checkbox' && !/^(?:yes|no|true|false)$/i.test(cand)) continue;
       const g = validateGroundedAnswer(cand, facts, descriptor);
@@ -1511,7 +1867,7 @@ const MAX_FIELDS_PER_WHOLE_CALL = 14;
 const MAX_BATCH_PAYLOAD_CHARS = 10_000;
 
 function estimateFieldWeight(f: Field): number {
-  const optsWeight = f.options?.length ? f.options.slice(0, 80).join(',').length : 0;
+  const optsWeight = f.options?.join(',').length ?? 0;
   return f.label.length + (f.helperText?.length ?? 0) + (f.placeholder?.length ?? 0) + optsWeight + 120;
 }
 
@@ -1562,6 +1918,7 @@ export async function planFormBatch(
   facts: Map<string, VerifiedFact>,
   client: ProviderClient | (() => Promise<ProviderClient>),
   context?: FormContext,
+  dateOfBirth?: unknown,
 ): Promise<PlanResult> {
   if (!fields || fields.length === 0) {
     return {
@@ -1576,9 +1933,7 @@ export async function planFormBatch(
     };
   }
 
-  const previouslyResolved: Record<string, string> = {
-    ...(context?.previouslyResolved || {}),
-  };
+  const previouslyResolved = withoutBirthAnswers(context?.previouslyResolved ?? {}, dateOfBirth);
 
   const fieldIndexMap = new Map<Field, number>(fields.map((f, idx) => [f, idx]));
 
@@ -1722,6 +2077,7 @@ export async function planFormBatch(
   };
 
   const setPreviouslyResolved = (field: Field, value: string) => {
+    if (isCandidateScreeningQuestion(field.label, field.name, field.section) || value === dateOfBirth) return;
     if (field.id) {
       previouslyResolved[field.id] = value;
     }
@@ -1758,6 +2114,34 @@ export async function planFormBatch(
         stage: 'planner',
         retryable: false,
       });
+      return false;
+    }
+
+    const screening = resolveCandidateScreening(field, facts, dateOfBirth, context?.company);
+    if (screening) {
+      if (field.combo && (!field.options?.length || field.optionsState === 'deferred')) {
+        deferredFields.add(field);
+        deferredSet.add(field.label);
+        deferredPlans.push({ fieldId: field.id, label: field.label });
+      } else if (screening.value !== undefined && validateGroundedAnswer(screening.value, facts, field.label, screening).valid) {
+        filledFields.add(field);
+        allFills.push({
+          label: field.label,
+          value: screening.value,
+          evidenceIds: screening.evidenceIds,
+          frame: field.frame,
+          form: field.form,
+          fieldId: field.id,
+          grounded: true,
+        });
+      } else {
+        recordUnresolved(field, {
+          reason: 'No confirmed answer matches this question.',
+          reasonCode: 'MISSING_FACT',
+          stage: 'planner',
+          retryable: false,
+        });
+      }
       return false;
     }
 
@@ -1886,7 +2270,7 @@ export async function planFormBatch(
       throw timeoutErr;
     }
 
-    const neighborFields = neighborList.map((f) => ({
+    const neighborFields = neighborList.filter((f) => !isCandidateScreeningQuestion(f.label, f.name, f.section)).map((f) => ({
       ...(f.id !== undefined ? { fieldId: f.id } : {}),
       label: f.label,
       type: f.type || 'text',
@@ -1910,7 +2294,7 @@ export async function planFormBatch(
       required: !!f.required,
       combo: !!f.combo,
       ...(f.multiple ? { multiple: true } : {}),
-      options: f.options && f.options.length > 250 ? f.options.slice(0, 250) : f.options,
+      options: f.options,
     }));
 
     const hasProseTextarea = targetFields.some(
