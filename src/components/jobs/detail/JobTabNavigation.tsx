@@ -1,6 +1,6 @@
 'use client';
 
-import { LinkedInIcon } from '@/components/tech-icons';
+import { LinkedInIcon } from '@/components/layout/tech-icons';
 
 interface JobTabNavigationProps {
   activeTab: 'description' | 'company' | 'discussion';

@@ -2,11 +2,11 @@
 
 import * as React from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { CandidateForm } from '@/components/candidate-form';
-import { AiProviderSettings } from '@/components/ai-provider-settings';
-import { getCandidateById } from '@/lib/candidates';
+import { CandidateForm } from '@/components/candidate/candidate-form';
+import { AiProviderSettings } from '@/components/candidate/ai-provider-settings';
+import { getCandidateById } from '@/lib/candidate/candidates';
 import type { Candidate } from '@/types/database';
-import { WorkspaceSkeleton } from '@/components/workspace-ui';
+import { WorkspaceSkeleton } from '@/components/layout/workspace-ui';
 import { toast } from 'sonner';
 
 export default function EditCandidatePage() {

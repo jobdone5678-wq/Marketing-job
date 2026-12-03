@@ -70,8 +70,6 @@ export interface AtomRecord {
   updated_at?: string;
 }
 
-export type EvidenceAtomRecord = AtomRecord;
-
 function trimTruncateRunes(value: string | null | undefined, max: number): string {
   const s = String(value || '').trim();
   if (!s) return '';
@@ -99,8 +97,6 @@ export function computeAtomClaimKey(claim: string): string {
   const stripped = lowered.replace(/[^\p{L}\p{N} ]+/gu, ' ');
   return stripped.replace(/\s+/g, ' ').trim();
 }
-
-export const computeAtomDedupKey = computeAtomClaimKey;
 
 export function atomRichness(a: Pick<AtomRecord, 'claim' | 'context' | 'metrics'>): {
   needs_context: boolean;
@@ -394,8 +390,6 @@ export async function createEmployment(
   return mapEmploymentRow(data);
 }
 
-export const appendEmployment = createEmployment;
-
 export async function updateEmployment(
   userId: string,
   id: string,
@@ -611,14 +605,6 @@ export async function addAtom(
   if (insErr) throw insErr;
   await mergeProfileSkills(userId, skills, client).catch(() => {});
   return { atom: mapAtomRow(inserted), deduplicated: false };
-}
-
-export async function appendEvidenceAtom(
-  userId: string,
-  input: unknown,
-  db?: any
-): Promise<{ atom: AtomRecord; deduplicated: boolean }> {
-  return addAtom(userId, input, 'manual', db);
 }
 
 export async function updateAtom(

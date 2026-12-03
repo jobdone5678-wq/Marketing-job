@@ -69,9 +69,21 @@ async function persistResumeState(
     const existingContacts = await getUserContacts(userId, client).catch(() => null);
     const hasExisting = Boolean(
       existingContacts &&
-        (existingContacts.full_name || existingContacts.email || existingContacts.phone)
+        (existingContacts.full_name ||
+          existingContacts.email ||
+          existingContacts.phone ||
+          existingContacts.location ||
+          existingContacts.headline ||
+          existingContacts.summary ||
+          (Array.isArray(existingContacts.links) && existingContacts.links.length > 0))
     );
     const nextOwned = hasExisting ? existingContacts : params.contacts;
+
+    const { data: existingProfileRow } = await client
+      .from('profiles')
+      .select('full_name, phone')
+      .eq('id', userId)
+      .maybeSingle();
 
     const { error } = await client
       .from('profiles')
@@ -87,8 +99,8 @@ async function persistResumeState(
         resume_extract_status: EXTRACT_STATUS_OK,
         resume_extract_detail: null,
         resume_extract_for: params.resume_uploaded_at,
-        full_name: params.contacts.full_name || undefined,
-        phone: params.contacts.phone || undefined,
+        full_name: existingProfileRow?.full_name || params.contacts.full_name || undefined,
+        phone: existingProfileRow?.phone || params.contacts.phone || undefined,
         updated_at: new Date().toISOString(),
       })
       .eq('id', userId);
@@ -278,13 +290,7 @@ export async function POST(request: Request, options?: RouteDbOptions) {
   }
 }
 
-export async function PUT(request: Request, options?: RouteDbOptions) {
-  try {
-    return await handleResumeUpload(request, options);
-  } catch (error) {
-    return v1ErrorResponse(error);
-  }
-}
+export const PUT = POST;
 
 export async function DELETE(request: Request, options?: RouteDbOptions) {
   try {

@@ -62,7 +62,32 @@ export async function GET(request: Request) {
       }
     }
 
-    // 3. Fallback: check resume_url
+    // Fallback 1: check V1 profiles.resume_object_key in the private 'resumes' bucket
+    const { data: v1Profile } = await db
+      .from('profiles')
+      .select('resume_object_key')
+      .eq('id', profile.id)
+      .maybeSingle();
+    if (v1Profile?.resume_object_key) {
+      const { data: v1Download, error: v1Err } = await db.storage
+        .from('resumes')
+        .download(v1Profile.resume_object_key);
+      if (!v1Err && v1Download) {
+        const buffer = Buffer.from(await v1Download.arrayBuffer());
+        const isDocx = buffer.subarray(0, 4).toString('hex') === '504b0304';
+        return {
+          filename: `${(candidate.full_name || 'Candidate').replace(/[^a-zA-Z0-9]/g, '_')}_Resume.${isDocx ? 'docx' : 'pdf'}`,
+          mimeType: isDocx
+            ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            : 'application/pdf',
+          base64: buffer.toString('base64'),
+          candidateName: candidate.full_name,
+          source: 'upload',
+        };
+      }
+    }
+
+    // Fallback 2: check resume_url
     if (candidate.resume_url) {
       if (candidate.resume_url.startsWith('data:')) {
         const matches = candidate.resume_url.match(/^data:([^;]+);base64,(.+)$/);

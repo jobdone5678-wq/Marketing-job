@@ -320,7 +320,7 @@ export async function resolveAuthUserId(
   if (bearerOnly) return null;
   // Check the portal session when the caller hasn't requested bearer authentication.
   try {
-    const { createClient } = await import('../server');
+    const { createClient } = await import('../supabase/server');
     const supabase = await createClient();
     const { data: { user }, error } = await supabase.auth.getUser();
     if (!error && user?.id) {

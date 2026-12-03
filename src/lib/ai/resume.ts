@@ -2,9 +2,8 @@ import 'server-only';
 import { database, checkDb, CaptureError } from '@/lib/db/admin';
 import type { BackgroundTask } from '@/lib/tasks/types';
 import { readResume, ResumeReadError } from '@/lib/resumes/validation';
-import { validateResumeExtraction } from './schemas';
+import { extractResumeHybrid } from './hybrid-resume-extract';
 import { taskLease } from '@/lib/tasks/repository';
-import { extractResumeLocal } from '@/lib/resumes/local-extract';
 import { createHash } from 'node:crypto';
 
 export async function extractResume(task: BackgroundTask) {
@@ -43,24 +42,38 @@ export async function extractResume(task: BackgroundTask) {
     throw error;
   }
 
-  // LOCAL EXTRACTION: No AI required
-  const extracted = extractResumeLocal(parsed.text);
-
-  // Validate and save
-  const draft = validateResumeExtraction(extracted, parsed.text);
-  if (!parsed.text.trim())
+  let draft;
+  let model = 'local-parser';
+  if (!parsed.text.trim() || parsed.needsOcr) {
+    // Preserve blank draft with explicit OCR warning rather than failing task silently or fabricating facts.
+    const { validateResumeExtraction } = await import('./schemas');
+    const { extractResumeLocal } = await import('@/lib/resumes/local-extract');
+    draft = validateResumeExtraction(extractResumeLocal(''), '');
     draft.warnings.push(
-      'No machine-readable text was available; extracted facts need manual entry.'
+      'This PDF appears to be scanned without selectable text; extracted facts need OCR or manual entry.',
     );
-  if (extracted.warnings.length === 0)
-    draft.warnings.push('Extracted using deterministic parser. Review all evidence before saving.');
+  } else {
+    const hybrid = await extractResumeHybrid({
+      buffer: raw,
+      filename: document.filename,
+      fileSize: raw.length,
+      rawText: parsed.text,
+      links: parsed.links,
+    });
+    draft = hybrid.extraction;
+    model = hybrid.model;
+    if (hybrid.warnings.length === 0) {
+      draft.warnings.push('Extracted using hybrid parser. Review all evidence before saving.');
+    }
+  }
+
   const { error: saveError } = await db.rpc('save_resume_extraction', {
     p_task: task.id,
     p_lease: task.lease_token,
     p_document: documentId,
     p_data: draft,
-    p_model: 'local-parser',
-    p_prompt: 'none',
+    p_model: model,
+    p_prompt: model === 'hybrid-deterministic-ai' ? 'hybrid-v1' : 'none',
   });
   checkDb(saveError);
   return { documentId };

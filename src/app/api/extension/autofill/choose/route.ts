@@ -1,6 +1,6 @@
 import { cors } from '@/lib/capture/server';
 import { extensionResumeActor } from '@/lib/extension-answers/candidate-context';
-import { checkRateLimit } from '@/lib/rate-limit';
+import { checkRateLimit } from '@/lib/shared/rate-limit';
 import {
   executeChoose,
   OrchestratorError,
@@ -44,7 +44,7 @@ export async function POST(request: Request) {
       typeof body.question.label !== 'string' ||
       body.question.label.length > 500 ||
       !Array.isArray(body.options) ||
-      body.options.length > 200
+      body.options.length > 500
     ) {
       return cors(
         request,

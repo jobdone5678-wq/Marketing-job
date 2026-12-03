@@ -37,7 +37,7 @@ async function readProfile(request: Request): Promise<Response> {
   const [candidates, typedScreening] = await Promise.all([
     db
       .from('candidates')
-      .select('id, confirmed_facts, full_name, email, phone, linkedin_url, current_city, current_state, full_address')
+      .select('id, version, updated_at, confirmed_facts, full_name, email, phone, linkedin_url, current_city, current_state, full_address, education_history, university_name, highest_qualification, graduation_year, employment_history, current_employer, current_job_title, certifications')
       .eq('user_id', userId)
       .eq('provenance_status', 'confirmed')
       .order('updated_at', { ascending: false })
@@ -48,38 +48,88 @@ async function readProfile(request: Request): Promise<Response> {
   checkDb(candidates.error);
   const candidate = candidates.data?.find((row) => !isUnreviewedResume(row.confirmed_facts ?? {}));
   const facts: Record<string, unknown> = candidate?.confirmed_facts ?? {};
+  const clearedSet = new Set<string>(
+    Array.isArray(facts.explicitlyClearedFields)
+      ? facts.explicitlyClearedFields.map((k: unknown) => String(k))
+      : [],
+  );
+  const isCleared = (factKey: string, pathKey?: string) =>
+    (pathKey ? clearedSet.has(pathKey) : false) ||
+    (Object.hasOwn(facts, factKey) && (facts[factKey] === '' || facts[factKey] === null));
+
   const screening = resolveAutofillScreening(typedScreening, facts.screeningAnswers);
   const cfContacts = facts.contacts && typeof facts.contacts === 'object' ? (facts.contacts as Record<string, unknown>) : null;
   const profileContacts = (profile as Record<string, unknown>).candidate_contacts &&
     typeof (profile as Record<string, unknown>).candidate_contacts === 'object'
     ? ((profile as Record<string, unknown>).candidate_contacts as Record<string, unknown>)
     : null;
-  const realName = [
-    text(facts.full_name),
-    text(cfContacts?.fullName),
-    text(cfContacts?.full_name),
-    text(candidate?.full_name),
-    text(profileContacts?.full_name),
-    text((profile as Record<string, unknown>).full_name),
-  ].find((name) => name && name.toLowerCase() !== 'applicant') || '';
-  const fullName = realName || text(facts.full_name) || text(candidate?.full_name);
+  const realName = isCleared('full_name', 'contacts.fullName')
+    ? ''
+    : [
+        text(facts.full_name),
+        text(cfContacts?.fullName),
+        text(cfContacts?.full_name),
+        text(candidate?.full_name),
+        text(profileContacts?.full_name),
+        text((profile as Record<string, unknown>).full_name),
+      ].find((name) => name && name.toLowerCase() !== 'applicant') || '';
+  const fullName = realName || (isCleared('full_name', 'contacts.fullName') ? '' : text(facts.full_name) || text(candidate?.full_name));
   const { first_name, last_name } = splitFullName(fullName);
-  const salary = screening.desired_salary_amount;
+  const rawPrefFull =
+    isCleared('preferred_name', 'contacts.preferredName') || isCleared('preferred_full_name')
+      ? ''
+      : [
+          text(facts.preferred_full_name),
+          text(facts.preferred_name),
+          text(cfContacts?.preferredName),
+          text(cfContacts?.preferred_name),
+          text(profileContacts?.preferred_name),
+          text((candidate as Record<string, unknown> | undefined)?.preferred_name),
+        ].find(Boolean) || '';
+  const rawPrefFirst = isCleared('preferred_first_name', 'contacts.preferredName')
+    ? ''
+    : [
+        text(facts.preferred_first_name),
+        text(cfContacts?.preferredFirstName),
+        text(cfContacts?.preferred_first_name),
+        text(profileContacts?.preferred_first_name),
+        text((candidate as Record<string, unknown> | undefined)?.preferred_first_name),
+      ].find(Boolean) || '';
+  const rawPrefLast = isCleared('preferred_last_name', 'contacts.preferredName')
+    ? ''
+    : [
+        text(facts.preferred_last_name),
+        text(cfContacts?.preferredLastName),
+        text(cfContacts?.preferred_last_name),
+        text(profileContacts?.preferred_last_name),
+        text((candidate as Record<string, unknown> | undefined)?.preferred_last_name),
+      ].find(Boolean) || '';
+  const splitPref = rawPrefFull ? splitFullName(rawPrefFull) : { first_name: '', last_name: '' };
+  const preferred_first_name = rawPrefFirst || splitPref.first_name;
+  const preferred_last_name = rawPrefLast || splitPref.last_name;
+  const preferred_name = rawPrefFull || [preferred_first_name, preferred_last_name].filter(Boolean).join(' ');
+  const salary = clearedSet.has('screeningAnswers.desired_salary_amount') && typedScreening.updated_at == null ? null : screening.desired_salary_amount;
   const salaryPeriod = screening.desired_salary_period;
-  const noticeDays = screening.notice_period_days;
-  const state = text(facts.current_state) || text(candidate?.current_state);
-  const savedLocation = text(structuredLocation(facts)?.whereBased) ||
-    text(facts.location) || text(facts.full_address) || text(candidate?.full_address) ||
-    [text(facts.current_city) || text(candidate?.current_city), state].filter(Boolean).join(', ');
+  const noticeDays = clearedSet.has('screeningAnswers.notice_period_days') && typedScreening.updated_at == null ? null : screening.notice_period_days;
+  const state = isCleared('current_state')
+    ? ''
+    : text(facts.current_state) || text(candidate?.current_state);
+  const savedLocation = isCleared('full_address', 'contacts.location') && isCleared('location', 'location.whereBased')
+    ? ''
+    : text(structuredLocation(facts)?.whereBased) ||
+      text(facts.location) || text(facts.full_address) || text(candidate?.full_address) ||
+      [text(facts.current_city) || text(candidate?.current_city), state].filter(Boolean).join(', ');
   const country = baseCountry(text(facts.country) || text(facts.current_country), savedLocation, state) ?? '';
   const intendedWorkCountry = baseCountry(facts.intended_work_country, undefined) ?? country;
 
   return Response.json({
     meta: {
       candidateId: candidate?.id ?? null,
+      profileRevision: typeof candidate?.version === 'number' ? candidate.version : null,
+      updatedAt: candidate?.updated_at ?? null,
       screening: {
         age_18_or_older: screening.age_18_or_older,
-        notice_period_days: screening.notice_period_days,
+        notice_period_days: noticeDays,
         willing_to_relocate: screening.willing_to_relocate,
         visa_sponsorship_needed: screening.visa_sponsorship_needed,
         desired_salary_amount: salary,
@@ -91,25 +141,40 @@ async function readProfile(request: Request): Promise<Response> {
       full_name: fullName,
       first_name: Object.hasOwn(facts, 'first_name') ? text(facts.first_name) : first_name,
       last_name: Object.hasOwn(facts, 'last_name') ? text(facts.last_name) : last_name,
-      email: Object.hasOwn(facts, 'email') ? text(facts.email) : text(cfContacts?.email) || text(candidate?.email) || text(profile.email),
-      phone: text(facts.phone) || text(cfContacts?.phone) || text((candidate as Record<string, unknown> | undefined)?.phone),
-      location: Object.hasOwn(facts, 'full_address')
-        ? text(facts.full_address)
-        : text(facts.location) ||
-          [text(facts.current_city), text(facts.current_state)].filter(Boolean).join(', ') ||
-          text(structuredLocation(facts)?.whereBased) ||
-          text(cfContacts?.location) ||
-          [text((candidate as Record<string, unknown> | undefined)?.current_city), text((candidate as Record<string, unknown> | undefined)?.current_state)].filter(Boolean).join(', ') ||
-          text((candidate as Record<string, unknown> | undefined)?.full_address),
+      preferred_name,
+      preferred_first_name,
+      preferred_last_name,
+      email: isCleared('email', 'contacts.email')
+        ? ''
+        : Object.hasOwn(facts, 'email')
+          ? text(facts.email)
+          : text(cfContacts?.email) || text(candidate?.email) || text(profile.email),
+      phone: isCleared('phone', 'contacts.phone')
+        ? ''
+        : text(facts.phone) || text(cfContacts?.phone) || text((candidate as Record<string, unknown> | undefined)?.phone),
+      location: isCleared('full_address', 'contacts.location') && isCleared('current_city', 'location.whereBased')
+        ? ''
+        : Object.hasOwn(facts, 'full_address')
+          ? text(facts.full_address)
+          : text(facts.location) ||
+            [text(facts.current_city), text(facts.current_state)].filter(Boolean).join(', ') ||
+            text(structuredLocation(facts)?.whereBased) ||
+            text(cfContacts?.location) ||
+            [text((candidate as Record<string, unknown> | undefined)?.current_city), text((candidate as Record<string, unknown> | undefined)?.current_state)].filter(Boolean).join(', ') ||
+            text((candidate as Record<string, unknown> | undefined)?.full_address),
       state,
       country,
       postal_code: text(facts.zip_code) || text(facts.postal_code),
       intended_work_country: intendedWorkCountry,
-      linkedin: text(facts.linkedin_url) || text((candidate as Record<string, unknown> | undefined)?.linkedin_url),
-      github: text(facts.github_url),
-      portfolio: Object.hasOwn(facts, 'portfolio_url')
-        ? text(facts.portfolio_url)
-        : text(facts.website),
+      linkedin: isCleared('linkedin_url', 'contacts.links')
+        ? ''
+        : text(facts.linkedin_url) || text((candidate as Record<string, unknown> | undefined)?.linkedin_url),
+      github: isCleared('github_url', 'contacts.links') ? '' : text(facts.github_url),
+      portfolio: isCleared('website', 'contacts.links')
+        ? ''
+        : Object.hasOwn(facts, 'portfolio_url')
+          ? text(facts.portfolio_url)
+          : text(facts.website),
       authorized_countries: screening.authorized_countries?.join(', ').toUpperCase() ?? '',
       visa_sponsorship_needed: yesNo(screening.visa_sponsorship_needed),
       desired_salary:
@@ -121,6 +186,58 @@ async function readProfile(request: Request): Promise<Response> {
       notice_period: noticeDays == null ? '' : `${noticeDays} ${noticeDays === 1 ? 'day' : 'days'}`,
       willing_to_relocate: yesNo(screening.willing_to_relocate),
       age_18_or_older: yesNo(screening.age_18_or_older),
+      ...(() => {
+        const eduArr = Array.isArray(facts.education)
+          ? (facts.education as Array<Record<string, unknown>>)
+          : Array.isArray((candidate as Record<string, unknown> | undefined)?.education_history)
+            ? ((candidate as Record<string, unknown>).education_history as Array<Record<string, unknown>>)
+            : [];
+        const empArr = Array.isArray(facts.workHistory)
+          ? (facts.workHistory as Array<Record<string, unknown>>)
+          : Array.isArray((candidate as Record<string, unknown> | undefined)?.employment_history)
+            ? ((candidate as Record<string, unknown>).employment_history as Array<Record<string, unknown>>)
+            : [];
+        const certRaw = Object.hasOwn(facts, 'certifications')
+          ? facts.certifications
+          : (candidate as Record<string, unknown> | undefined)?.certifications;
+        const certs = Array.isArray(certRaw)
+          ? certRaw.map((c) => text(c)).filter(Boolean)
+          : typeof certRaw === 'string' && certRaw.trim()
+            ? certRaw.split(/[;\n]+/).map((c) => c.trim()).filter(Boolean)
+            : [];
+        const edu = eduArr.map((ed) => ({
+          institution: text(ed?.institution) || text(ed?.school),
+          degree: text(ed?.degree),
+          major: text(ed?.major) || text(ed?.field_of_study),
+          year: text(ed?.year) || (typeof ed?.year === 'number' ? String(ed.year) : ''),
+          start: text(ed?.start),
+          end: text(ed?.end),
+        })).filter((ed) => ed.institution || ed.degree || ed.major || ed.year);
+        const emp = empArr.map((e) => ({
+          employer: text(e?.employer) || text(e?.company),
+          title: text(e?.title) || text(e?.role),
+          location: text(e?.location),
+          start: text(e?.start),
+          end: text(e?.end),
+        })).filter((e) => e.employer || e.title);
+        const univ = isCleared('university_name', 'education') ? '' : text((candidate as Record<string, unknown> | undefined)?.university_name) || edu[0]?.institution || '';
+        const deg = isCleared('highest_qualification', 'education') ? '' : text((candidate as Record<string, unknown> | undefined)?.highest_qualification) || edu[0]?.degree || '';
+        const maj = clearedSet.has('education') ? '' : text(facts.major) || text(facts.field_of_study) || edu[0]?.major || '';
+        const gradYear = clearedSet.has('education') ? '' : text((candidate as Record<string, unknown> | undefined)?.graduation_year) || edu[0]?.year || '';
+        const currEmp = clearedSet.has('workHistory') ? '' : text((candidate as Record<string, unknown> | undefined)?.current_employer) || emp[0]?.employer || '';
+        const currTitle = clearedSet.has('workHistory') ? '' : text((candidate as Record<string, unknown> | undefined)?.current_job_title) || emp[0]?.title || '';
+        return {
+          ...(univ ? { university: univ } : {}),
+          ...(deg ? { degree: deg } : {}),
+          ...(maj ? { major: maj } : {}),
+          ...(gradYear ? { graduation_year: gradYear } : {}),
+          ...(currEmp ? { current_employer: currEmp } : {}),
+          ...(currTitle ? { current_job_title: currTitle } : {}),
+          ...(!clearedSet.has('certifications') && certs.length ? { certifications: certs } : {}),
+          ...(!clearedSet.has('education') && edu.length ? { education_history: edu } : {}),
+          ...(!clearedSet.has('workHistory') && emp.length ? { employment_history: emp } : {}),
+        };
+      })(),
     },
   });
 }

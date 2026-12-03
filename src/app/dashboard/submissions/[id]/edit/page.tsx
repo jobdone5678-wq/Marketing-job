@@ -2,10 +2,10 @@
 
 import * as React from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { SubmissionForm } from '@/components/submission-form';
-import { getSubmissionById } from '@/lib/submissions';
+import { SubmissionForm } from '@/components/submissions/submission-form';
+import { getSubmissionById } from '@/lib/submissions/submissions';
 import type { JobSubmission } from '@/types/database';
-import { WorkspaceSkeleton } from '@/components/workspace-ui';
+import { WorkspaceSkeleton } from '@/components/layout/workspace-ui';
 import { toast } from 'sonner';
 
 export default function EditSubmissionPage() {

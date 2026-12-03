@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { EXTENSION_CONNECT_PATH } from '@/lib/auth/extension-connect';
 import { requireProfile } from '@/lib/auth/require-profile';
 import { CaptureError, checkDb, database } from '@/lib/db/admin';
-import { checkRateLimit, getClientIp } from '@/lib/rate-limit';
+import { checkRateLimit, getClientIp } from '@/lib/shared/rate-limit';
 
 const PINNED_REDIRECTS = [
   'https://ebhfafmnihndlaoibgjnfjhkjlnaencj.chromiumapp.org/',

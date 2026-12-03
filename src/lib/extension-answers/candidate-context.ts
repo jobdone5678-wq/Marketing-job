@@ -186,8 +186,3 @@ export function extensionFactCatalog(candidate: unknown): ExtensionFact[] {
   return catalog;
 }
 
-export async function currentExtensionCandidate(actor: UserProfile, input: ExtensionResumeInput) {
-  const candidate = input.uploadedCandidate || (await candidateAccess(actor, input.candidateId));
-  return candidate;
-}
-

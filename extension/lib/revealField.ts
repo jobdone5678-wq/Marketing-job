@@ -1,7 +1,7 @@
 import { pageForms } from './formDom';
 // Scrolling a form field into view and outlining it for a moment, on the side panel's request.
 
-import { collectQuestions, findQuestion, unfillableLabels } from './form';
+import { collectQuestions, findQuestion, questionsById, unfillableLabels } from './form';
 import type { RevealRequest } from './protocol';
 
 /**
@@ -34,21 +34,21 @@ const REVEAL_OUTLINE_MS = 600;
  */
 export function revealField(
   doc: Document,
-  { label, form, focus = false, outlineMs = REVEAL_OUTLINE_MS }: RevealRequest,
+  { label, fieldId, form, focus = false, outlineMs = REVEAL_OUTLINE_MS }: RevealRequest,
 ): boolean {
   // Reveal reports one boolean — the panel either scrolled to the question or says
   // it was not there — so every miss reads the same here, ambiguity included. That
   // is right for a reveal: with nothing written, there is nothing to be wrong about,
   // and highlighting one of two same-labeled questions would assert a choice this
   // has no basis for.
-  const resolved = findQuestion(
+  const resolved = fieldId ? { found: questionsById(doc).get(fieldId) } : findQuestion(
     unfillableLabels(doc),
     collectQuestions(doc),
     pageForms(doc),
     label,
     form,
   );
-  if ('miss' in resolved) return false;
+  if ('miss' in resolved || !resolved.found) return false;
 
   const el = resolved.found.controls[0];
   el.scrollIntoView({ block: 'center', behavior: 'smooth' });

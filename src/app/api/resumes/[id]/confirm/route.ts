@@ -1,7 +1,7 @@
 import { protectedRoute } from '@/lib/http/protected-route';
 import { database, checkDb, CaptureError } from '@/lib/db/admin';
 import { ownDocument } from '@/lib/resumes/repository';
-import { candidateInput } from '@/lib/candidate-input';
+import { candidateInput } from '@/lib/candidate/candidate-input';
 import { z } from 'zod';
 
 // The database confirmation routine is executed here instead of through a stored

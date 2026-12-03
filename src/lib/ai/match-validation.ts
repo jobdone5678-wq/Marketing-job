@@ -177,26 +177,3 @@ export function validateMatch(input: unknown, facts: Record<string, unknown>, de
         : null,
   };
 }
-
-export function refreshStoredMatch(
-  input: unknown,
-  facts: Record<string, unknown>,
-  description: string
-) {
-  if (!input || typeof input !== 'object') return null;
-  const data = input as Record<string, unknown>;
-  if (!Array.isArray(data.requirements) || !Array.isArray(data.constraints)) return null;
-  const pick = (row: unknown, keys: string[]) =>
-    row && typeof row === 'object'
-      ? Object.fromEntries(keys.map((key) => [key, (row as Record<string, unknown>)[key]]))
-      : row;
-  const parsed = matchSchema.safeParse({
-    requirements: data.requirements.map((row) =>
-      pick(row, ['requirement', 'jobEvidence', 'status', 'candidateField', 'candidateEvidence'])
-    ),
-    constraints: data.constraints.map((row) =>
-      pick(row, ['field', 'requiredValue', 'jobEvidence'])
-    ),
-  });
-  return parsed.success ? validateMatch(parsed.data, facts, description) : null;
-}

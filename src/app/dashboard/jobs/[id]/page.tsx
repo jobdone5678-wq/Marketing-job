@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { cache } from 'react';
-import { sanitizeJobHtml } from '@/lib/html-sanitizer';
+import { sanitizeJobHtml } from '@/lib/shared/html-sanitizer';
 import {
   getNextkinhrJob,
   getSimilarNextkinhrJobs,

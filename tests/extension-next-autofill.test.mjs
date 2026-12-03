@@ -226,6 +226,7 @@ function fixture({
   const { runAutofill } = load(resolve(root, 'extension/lib/formFill.ts'));
   const panel = suppliedPanel ?? {
     authorizedTabs: new Set(),
+    planPageSize: 5,
     notice: (message) => notices.push(message),
     offerOverride: (run) => {
       panel.override = run;

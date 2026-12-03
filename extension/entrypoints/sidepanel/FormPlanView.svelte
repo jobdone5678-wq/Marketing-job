@@ -2,6 +2,7 @@
   import type { ApplyPlan, PlanItem } from '../../lib/applyPlan';
   import type { AnswerOffer } from '../../lib/answerOffer';
   import type { AutofillDiagnostics } from '../../lib/formFill';
+  import type { AutofillDebugReport } from '../../lib/autofillDebug';
   import ApplyPlanCard from './ApplyPlan.svelte';
   import SaveAnswers from './SaveAnswers.svelte';
 
@@ -18,6 +19,7 @@
     savingAnswers,
     onSave,
     autofillDiagnostics,
+    autofillDebugReport = null,
   }: {
     plan: ApplyPlan | null;
     planError: string;
@@ -33,6 +35,7 @@
     savingAnswers: boolean;
     onSave: (chosen: AnswerOffer[]) => void;
     autofillDiagnostics: AutofillDiagnostics | null;
+    autofillDebugReport?: AutofillDebugReport | null;
   } = $props();
 </script>
 
@@ -58,6 +61,7 @@
     {onReveal}
     {onCancel}
     {autofillDiagnostics}
+    {autofillDebugReport}
   />
   {#if answerOffers.length > 0}
     <SaveAnswers offers={answerOffers} saving={savingAnswers} {onSave} />

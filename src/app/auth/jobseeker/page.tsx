@@ -2,8 +2,8 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { JobseekerAuthCard } from '@/components/jobseeker-auth-card';
-import { BrandMark, VerifiedStamp } from '@/components/brand-mark';
+import { JobseekerAuthCard } from '@/components/auth/jobseeker-auth-card';
+import { BrandMark, VerifiedStamp } from '@/components/layout/brand-mark';
 import { ArrowRight } from 'lucide-react';
 
 type DemoPlatform = 'greenhouse' | 'ashby' | 'lever' | 'workday';

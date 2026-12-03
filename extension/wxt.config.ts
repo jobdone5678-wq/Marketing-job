@@ -38,7 +38,7 @@ export default defineConfig({
     // Keep hidden maps beside the private build, out of store artifacts.
     exclude: ['**/*.map'],
     sourcesRoot: '..',
-    includeSources: ['extension/**', 'extension/.env.production', 'design-system/**', 'src/lib/profile/demographic-preferences.ts', 'src/lib/ai/autofill-api-types.ts', 'src/lib/ai/planner.ts', 'src/lib/ai/provider-client.ts'],
+    includeSources: ['extension/**', 'extension/.env.production', 'design-system/**', 'src/lib/profile/demographic-preferences.ts', 'src/lib/ai/autofill-api-types.ts', 'src/lib/ai/planner.ts', 'src/lib/ai/provider-client.ts', 'src/lib/capture/validation.ts', 'src/lib/jobs/application-state.ts'],
   },
   vite: () => ({ plugins: [tailwindcss()], build: { sourcemap: 'hidden' } }),
   manifest: ({ browser }) =>
@@ -72,6 +72,7 @@ export default defineConfig({
       // `sidebar_action` from the same entrypoint.
       permissions: [
         'storage',
+        'alarms',
         'tabs',
         'scripting',
         'activeTab',

@@ -1247,5 +1247,106 @@ test('grounded engine: question-specific typed validation & anti-hallucination g
     });
     assert.equal(conflictRes.valid, false);
     assert.equal(conflictRes.reasonCode, 'CONFLICTING_FACTS');
+
+    // GR-05 university campus suffix matching (e.g. Greenhouse School dropdown appending ", Hyderabad")
+    const uniFacts = buildVerifiedFacts({
+      full_name: 'Bhargav Reddy',
+      university_name: 'Jawaharlal Nehru Technological University',
+    });
+    assert.equal(
+      validateGroundedAnswer('Jawaharlal Nehru Technological University, Hyderabad', uniFacts, { label: 'School*' }).valid,
+      true,
+    );
+    assert.equal(
+      validateGroundedAnswer('Stanford University', uniFacts, { label: 'School*' }).valid,
+      false,
+    );
+  });
+
+  await t.test('11. enforces preferred-name separation, dial-code/state uniqueConfirmedChoice, and compound auth+sponsorship', () => {
+    const noPrefFacts = buildVerifiedFacts({
+      full_name: 'Bhargav Reddy',
+      first_name: 'Bhargav',
+      last_name: 'Reddy',
+      current_state: 'TX',
+      country: 'United States',
+    });
+    assert.equal(
+      validateGroundedAnswer('Bhargav', noPrefFacts, inferQuestionDescriptor({ label: 'Preferred Name*' })).valid,
+      false,
+      'Must never assume legal name is preferred name when preferred_name is absent',
+    );
+
+    assert.equal(
+      uniqueConfirmedChoice(
+        ['Afghanistan +93', 'United States +1', 'United Kingdom +44'],
+        noPrefFacts,
+        inferQuestionDescriptor({ label: 'Country*' }),
+      ),
+      undefined,
+      'Chooser keeps routing Country* through AI/fast provider unless includeProfileLocation is enabled',
+    );
+
+    const countryPick = uniqueConfirmedChoice(
+      ['Afghanistan +93', 'United States +1', 'United Kingdom +44'],
+      noPrefFacts,
+      inferQuestionDescriptor({ label: 'Country*' }),
+      { includeProfileLocation: true },
+    );
+    assert.equal(countryPick?.choice, 'United States +1');
+
+    const statePick = uniqueConfirmedChoice(
+      ['Alabama', 'California', 'Texas'],
+      noPrefFacts,
+      inferQuestionDescriptor({ label: 'Which U.S. State or Canadian Province do you reside in?*' }),
+      { includeProfileLocation: true },
+    );
+    assert.equal(statePick?.choice, 'Texas');
+
+    const compoundQ = inferQuestionDescriptor({
+      label: 'Do you require work sponsorship and authorization in the USA?',
+      type: 'text',
+    });
+    assert.equal(
+      validateGroundedAnswer('I am authorized to work in United States and do not require work sponsorship.', noPrefFacts, compoundQ).valid,
+      false,
+      'Missing auth/sponsorship facts must keep compound question unresolved',
+    );
+
+    const authAndNoSponsorFacts = buildVerifiedFacts({
+      full_name: 'Bhargav Reddy',
+      authorized_in_usa: true,
+      need_sponsorship_now: false,
+      need_sponsorship_future: false,
+    });
+    const compoundOk = validateGroundedAnswer(
+      'I am authorized to work in United States and do not require work sponsorship.',
+      authAndNoSponsorFacts,
+      compoundQ,
+    );
+    assert.equal(compoundOk.valid, true);
+    assert.equal(compoundOk.requiresReview, false);
+
+    const compoundReversed = validateGroundedAnswer(
+      'I am authorized to work in United States and require work sponsorship.',
+      authAndNoSponsorFacts,
+      compoundQ,
+    );
+    assert.equal(compoundReversed.valid, false);
+    assert.equal(compoundReversed.reasonCode, 'NEGATION_REVERSAL');
+
+    const authAndSponsorFacts = buildVerifiedFacts({
+      full_name: 'Visa Candidate',
+      authorized_in_usa: true,
+      need_sponsorship_now: true,
+      need_sponsorship_future: true,
+    });
+    const compoundReview = validateGroundedAnswer(
+      'I am authorized to work in United States and require work sponsorship.',
+      authAndSponsorFacts,
+      compoundQ,
+    );
+    assert.equal(compoundReview.valid, true);
+    assert.equal(compoundReview.requiresReview, true);
   });
 });

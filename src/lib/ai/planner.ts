@@ -20,6 +20,8 @@ import {
   extractAnswerBankConstraints,
 } from '../candidate/answer-bank-topics';
 import {
+  isCompoundAuthAndSponsorshipPrompt,
+  pickIndexedHistoryValue,
   uniqueConfirmedChoice,
   validateGroundedAnswer,
   type CapturedField,
@@ -32,6 +34,7 @@ import {
 import {
   extractCountryCodeFromLocation,
   resolveCountryCode,
+  resolveCountryName,
 } from '../../../extension/lib/countryResolver';
 import {
   asksVisaSponsorship,
@@ -68,6 +71,8 @@ export { extractCountryCodeFromLocation };
 
 export interface Field {
   id?: string;
+  /** A local decision included for accounting only. Never sent to a provider. */
+  localDisposition?: 'preserved' | 'blocked' | 'needs_review' | 'deferred';
   label: string;
   name?: string;
   helperText?: string;
@@ -85,6 +90,7 @@ export interface Field {
   frame?: number;
   form?: number;
   section?: string;
+  sectionIndex?: number;
   snapshotId?: string;
   parentFieldIds?: string[];
 }
@@ -118,6 +124,7 @@ export interface FormContext {
   jobDescription?: string;
   url?: string;
   batchSize?: number;
+  wholeForm?: boolean;
   helperText?: string;
   previouslyResolved?: Record<string, string>;
   signal?: AbortSignal;
@@ -142,6 +149,7 @@ export interface PlanResult {
   deferredFieldIds?: string[];
   deferredPlans?: DeferredPlan[];
   batchCount: number;
+  llmRequests?: number;
   telemetry?: {
     usage?: TokenUsageTelemetry;
     durationMs?: number;
@@ -205,6 +213,7 @@ const FIELD_KEY_TO_INTENT: Readonly<Record<string, { intent: SemanticQuestionInt
   preferredFirstName: { intent: 'preferred_first_name', canonical: 'preferred_first_name', category: 'personal' },
   lastName: { intent: 'last_name', canonical: 'last_name', category: 'personal' },
   legalLastName: { intent: 'legal_last_name', canonical: 'legal_last_name', category: 'personal' },
+  preferredLastName: { intent: 'preferred_last_name', canonical: 'preferred_last_name', category: 'personal' },
   preferredName: { intent: 'preferred_name', canonical: 'preferred_name', category: 'personal' },
   email: { intent: 'email', canonical: 'email', category: 'contact' },
   phone: { intent: 'phone', canonical: 'phone', category: 'contact' },
@@ -291,6 +300,7 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
   let intent: SemanticQuestionIntent = 'unknown';
   let demoKey: DemographicKey | undefined;
   let sponsorshipScope: QuestionDescriptor['sponsorshipScope'];
+  let compoundAuthSponsorship: boolean | undefined;
   let targetCountryCode: string | undefined;
   let salaryConstraints: QuestionDescriptor['salaryConstraints'];
 
@@ -314,6 +324,13 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
     intent = 'pronunciation';
     canonical = 'pronunciation';
     category = 'personal';
+  } else if (isCompoundAuthAndSponsorshipPrompt(label)) {
+    intent = 'visa_sponsorship';
+    canonical = 'needs_sponsorship';
+    category = 'work_auth';
+    compoundAuthSponsorship = true;
+    sponsorshipScope = detectSponsorshipScope(normCombined);
+    targetCountryCode = extractTargetCountryFromText(combined);
   } else if (asksVisaSponsorship(label) || fkMatch === 'visaSponsorshipNeeded') {
     intent = 'visa_sponsorship';
     canonical = 'needs_sponsorship';
@@ -380,10 +397,10 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
     canonical = intent;
     category = 'personal';
   } else if (/\blast\s*name\b|\bfamily\s*name\b|\bsurname\b/.test(norm) && !/\bfirst\b/.test(norm)) {
-    intent = /\blegal\b/.test(norm) ? 'legal_last_name' : 'last_name';
+    intent = /\bpreferred\b/.test(norm) ? 'preferred_last_name' : /\blegal\b/.test(norm) ? 'legal_last_name' : 'last_name';
     canonical = intent;
     category = 'personal';
-  } else if (/\bpreferred\s*(?:first\s*)?name\b/.test(norm)) {
+  } else if (/\bpreferred\s*(?:full\s*)?name\b|\bchosen\s*name\b/.test(norm)) {
     intent = 'preferred_name';
     canonical = 'preferred_name';
     category = 'personal';
@@ -451,11 +468,19 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
     intent = 'website';
     canonical = 'website';
     category = 'contact';
-  } else if (/\b(current\s+(?:company|employer|organization)|employer\s*name)\b/.test(norm)) {
+  } else if (
+    /\b(current\s+(?:company|employer|organization)|employer\s*name)\b/.test(norm) ||
+    (/\b(?:company(?:\s+name)?|employer(?:\s+name)?|organization)\b/.test(norm) &&
+      (field.sectionIndex !== undefined || /\b(?:work|employ|experience)\b/i.test(field.section ?? '')))
+  ) {
     intent = 'current_employer';
     canonical = 'current_employer';
     category = 'experience';
-  } else if (/\b(current\s+(?:job\s+)?title|current\s+(?:role|position))\b/.test(norm)) {
+  } else if (
+    /\b(current\s+(?:job\s+)?title|current\s+(?:role|position))\b/.test(norm) ||
+    (/\b(?:job\s+title|title|role|position)\b/.test(norm) &&
+      (field.sectionIndex !== undefined || /\b(?:work|employ|experience)\b/i.test(field.section ?? '')))
+  ) {
     intent = 'current_title';
     canonical = 'current_job_title';
     category = 'experience';
@@ -622,10 +647,12 @@ export function inferQuestionDescriptor(field: Field): QuestionDescriptor {
     intent,
     answerFormat: inferAnswerFormat(field),
     ...(sponsorshipScope ? { sponsorshipScope } : {}),
+    ...(compoundAuthSponsorship ? { compoundAuthSponsorship } : {}),
     ...(targetCountryCode ? { targetCountryCode } : {}),
     ...(salaryConstraints ? { salaryConstraints } : {}),
     ...(demoKey ? { demographicKey: demoKey } : {}),
     ...(field.section ? { section: field.section } : {}),
+    ...(field.sectionIndex !== undefined ? { sectionIndex: field.sectionIndex } : {}),
     ...(field.snapshotId ? { snapshotId: field.snapshotId } : {}),
   };
 }
@@ -932,15 +959,33 @@ function buildDeterministicCandidates(
     case 'legal_first_name':
       push(facts.get('profile.legal_first_name')?.value ?? facts.get('profile.first_name')?.value);
       break;
-    case 'preferred_first_name':
-      push(facts.get('profile.preferred_first_name')?.value ?? facts.get('profile.preferred_name')?.value);
+    case 'preferred_first_name': {
+      const explicitFirst = facts.get('profile.preferred_first_name')?.value;
+      if (explicitFirst) push(explicitFirst);
+      else {
+        const prefFull = facts.get('profile.preferred_name')?.value;
+        if (typeof prefFull === 'string' && prefFull.trim()) push(prefFull.trim().split(/\s+/)[0]);
+      }
       break;
+    }
     case 'last_name':
       push(facts.get('profile.last_name')?.value);
       break;
     case 'legal_last_name':
       push(facts.get('profile.legal_last_name')?.value ?? facts.get('profile.last_name')?.value);
       break;
+    case 'preferred_last_name': {
+      const explicitLast = facts.get('profile.preferred_last_name')?.value;
+      if (explicitLast) push(explicitLast);
+      else {
+        const prefFull = facts.get('profile.preferred_name')?.value;
+        if (typeof prefFull === 'string') {
+          const rest = prefFull.trim().split(/\s+/).slice(1).join(' ');
+          if (rest) push(rest);
+        }
+      }
+      break;
+    }
     case 'preferred_name':
       push(facts.get('profile.preferred_name')?.value);
       break;
@@ -1014,12 +1059,28 @@ function buildDeterministicCandidates(
     case 'citizenship_country':
       push(facts.get('profile.work_auth.citizenship_country')?.value);
       break;
-    case 'current_employer':
-      push(facts.get('profile.experience.current_employer')?.value);
+    case 'current_employer': {
+      const indexed = pickIndexedHistoryValue(
+        facts,
+        'profile.experience.employment_history',
+        ['employer', 'company', 'organization'],
+        descriptor.sectionIndex,
+      );
+      if (indexed) push(indexed.value);
+      else if (!descriptor.sectionIndex) push(facts.get('profile.experience.current_employer')?.value);
       break;
-    case 'current_title':
-      push(facts.get('profile.experience.current_title')?.value);
+    }
+    case 'current_title': {
+      const indexed = pickIndexedHistoryValue(
+        facts,
+        'profile.experience.employment_history',
+        ['title', 'role', 'job_title', 'position'],
+        descriptor.sectionIndex,
+      );
+      if (indexed) push(indexed.value);
+      else if (!descriptor.sectionIndex) push(facts.get('profile.experience.current_title')?.value);
       break;
+    }
     case 'employment_status':
       push(facts.get('profile.experience.employment_status')?.value);
       break;
@@ -1029,18 +1090,54 @@ function buildDeterministicCandidates(
     case 'relevant_experience_years':
       push(facts.get('profile.experience.relevant_years')?.value);
       break;
-    case 'education_degree':
-      push(facts.get('profile.education.degree')?.value ?? facts.get('profile.education.highest_qualification')?.value);
+    case 'education_degree': {
+      const indexed = pickIndexedHistoryValue(
+        facts,
+        'profile.education.history',
+        ['degree', 'highest_qualification', 'qualification'],
+        descriptor.sectionIndex,
+      );
+      if (indexed) push(indexed.value);
+      else if (!descriptor.sectionIndex) {
+        push(facts.get('profile.education.degree')?.value ?? facts.get('profile.education.highest_qualification')?.value);
+      }
       break;
-    case 'education_major':
-      push(facts.get('profile.education.major')?.value);
+    }
+    case 'education_major': {
+      const indexed = pickIndexedHistoryValue(
+        facts,
+        'profile.education.history',
+        ['major', 'field_of_study', 'fieldOfStudy', 'discipline'],
+        descriptor.sectionIndex,
+      );
+      if (indexed) push(indexed.value);
+      else if (!descriptor.sectionIndex) push(facts.get('profile.education.major')?.value);
       break;
-    case 'education_university':
-      push(facts.get('profile.education.university')?.value ?? facts.get('profile.education.university_name')?.value);
+    }
+    case 'education_university': {
+      const indexed = pickIndexedHistoryValue(
+        facts,
+        'profile.education.history',
+        ['school', 'university', 'university_name', 'institution', 'name'],
+        descriptor.sectionIndex,
+      );
+      if (indexed) push(indexed.value);
+      else if (!descriptor.sectionIndex) {
+        push(facts.get('profile.education.university')?.value ?? facts.get('profile.education.university_name')?.value);
+      }
       break;
-    case 'education_graduation_year':
-      push(facts.get('profile.education.graduation_year')?.value);
+    }
+    case 'education_graduation_year': {
+      const indexed = pickIndexedHistoryValue(
+        facts,
+        'profile.education.history',
+        ['graduation_year', 'graduationYear', 'end_year', 'endYear', 'end'],
+        descriptor.sectionIndex,
+      );
+      if (indexed) push(indexed.value);
+      else if (!descriptor.sectionIndex) push(facts.get('profile.education.graduation_year')?.value);
       break;
+    }
     case 'available_to_join':
       push(facts.get('profile.availability.available_to_join')?.value);
       break;
@@ -1084,6 +1181,50 @@ function buildDeterministicCandidates(
       break;
     case 'visa_sponsorship': {
       const targetCountry = descriptor.resolvedCountryCode ?? descriptor.targetCountryCode;
+      if (descriptor.compoundAuthSponsorship && (!field.options?.length || descriptor.answerFormat === 'text')) {
+        if (!targetCountry) break;
+        const countryDisplay = resolveCountryName(targetCountry, { fieldKind: 'country' }) ?? targetCountry.toUpperCase();
+        const scopedAuth = facts.get(`country_specific_answers.${targetCountry}_auth`)?.value;
+        const countries = facts.get('screening.authorized_countries')?.value;
+        const inCountries = Array.isArray(countries)
+          ? countries.some((c) => resolveCountryCode(String(c), { fieldKind: 'country' }) === targetCountry)
+          : undefined;
+        const usaAuth = targetCountry === 'us' ? facts.get('profile.work_auth.authorized_in_usa')?.value : undefined;
+        const authVal =
+          typeof scopedAuth === 'boolean'
+            ? scopedAuth
+            : typeof usaAuth === 'boolean'
+              ? usaAuth
+              : inCountries;
+
+        const scopedSponsor =
+          facts.get(`country_specific_answers.${targetCountry}_sponsorship`)?.value ??
+          facts.get(`country_specific_answers.${targetCountry}_sponsor`)?.value;
+        const genSponsor = facts.get('screening.visa_sponsorship_needed')?.value;
+        const nowSponsor = facts.get('profile.work_auth.need_sponsorship_now')?.value;
+        const futSponsor = facts.get('profile.work_auth.need_sponsorship_future')?.value;
+        const sponsorVal =
+          typeof scopedSponsor === 'boolean'
+            ? scopedSponsor
+            : nowSponsor === true || futSponsor === true
+              ? true
+              : nowSponsor === false && futSponsor === false
+                ? false
+                : typeof genSponsor === 'boolean'
+                  ? genSponsor
+                  : undefined;
+
+        if (typeof authVal === 'boolean' && typeof sponsorVal === 'boolean') {
+          const authClause = authVal
+            ? `I am authorized to work in ${countryDisplay}`
+            : `I am not authorized to work in ${countryDisplay}`;
+          const sponsorClause = sponsorVal
+            ? 'and require work sponsorship.'
+            : 'and do not require work sponsorship.';
+          push(`${authClause} ${sponsorClause}`);
+        }
+        break;
+      }
       if (targetCountry) {
         push(facts.get(`country_specific_answers.${targetCountry}_sponsorship`)?.value);
       }
@@ -1178,8 +1319,10 @@ function tryDeterministicResolution(
 
   // Option-bearing non-combo fields (select, radio, boolean_buttons, checkbox_group)
   if (field.options?.length) {
-    // 1. Confirmed screening/country_specific/answer_bank/experience_bank unique match
-    const confirmed = uniqueConfirmedChoice(field.options, facts, descriptor);
+    // 1. Confirmed screening/country_specific/answer_bank/experience_bank/location unique match
+    const confirmed = uniqueConfirmedChoice(field.options, facts, descriptor, {
+      includeProfileLocation: true,
+    });
     if (confirmed) {
       return {
         resolved: {
@@ -1301,8 +1444,9 @@ function tryDeterministicResolution(
   }
 
   // Scalar text / email / tel / url / number / date / textarea inputs (no options)
-  if (!field.type || /^(?:text|textarea|email|tel|url|number|date)$/.test(field.type)) {
+  if (!field.type || /^(?:text|textarea|email|tel|url|number|date|checkbox)$/.test(field.type)) {
     for (const cand of buildDeterministicCandidates(field, descriptor, facts)) {
+      if (field.type === 'checkbox' && !/^(?:yes|no|true|false)$/i.test(cand)) continue;
       const g = validateGroundedAnswer(cand, facts, descriptor);
       if (g.valid && g.action === 'fill') {
         return {
@@ -1363,8 +1507,55 @@ function hasVerifiedSupportForDeferredCombo(
   return buildDeterministicCandidates(field, descriptor, facts).length > 0;
 }
 
+const MAX_FIELDS_PER_WHOLE_CALL = 14;
+const MAX_BATCH_PAYLOAD_CHARS = 10_000;
+
+function estimateFieldWeight(f: Field): number {
+  const optsWeight = f.options?.length ? f.options.slice(0, 80).join(',').length : 0;
+  return f.label.length + (f.helperText?.length ?? 0) + (f.placeholder?.length ?? 0) + optsWeight + 120;
+}
+
+function partitionAiFields(unresolved: Field[], context?: FormContext): Field[][] {
+  if (!unresolved.length) return [];
+  if (context?.batchSize !== undefined) {
+    const clamped = Math.max(4, Math.min(8, context.batchSize));
+    const batches: Field[][] = [];
+    for (let i = 0; i < unresolved.length; i += clamped) {
+      batches.push(unresolved.slice(i, i + clamped));
+    }
+    return batches;
+  }
+  if (context?.wholeForm) {
+    const batches: Field[][] = [];
+    let current: Field[] = [];
+    let currentChars = 0;
+    for (const f of unresolved) {
+      const weight = estimateFieldWeight(f);
+      if (
+        current.length > 0 &&
+        (current.length >= MAX_FIELDS_PER_WHOLE_CALL || currentChars + weight > MAX_BATCH_PAYLOAD_CHARS)
+      ) {
+        batches.push(current);
+        current = [];
+        currentChars = 0;
+      }
+      current.push(f);
+      currentChars += weight;
+    }
+    if (current.length) batches.push(current);
+    return batches;
+  }
+  const fallback = 5;
+  const batches: Field[][] = [];
+  for (let i = 0; i < unresolved.length; i += fallback) {
+    batches.push(unresolved.slice(i, i + fallback));
+  }
+  return batches;
+}
+
 /**
- * Plans form fill values in batches of 4-8 questions while preserving DOM order and neighbor context.
+ * Plans form fill values across deterministic resolution, whole-form/dynamic LLM
+ * planning, and omitted-field recovery while preserving DOM order and neighbor context.
  */
 export async function planFormBatch(
   fields: Field[],
@@ -1381,11 +1572,9 @@ export async function planFormBatch(
       deferred: [],
       deferredPlans: [],
       batchCount: 0,
+      llmRequests: 0,
     };
   }
-
-  // Batch size: 4-8 questions (default 5)
-  const batchSize = Math.max(4, Math.min(8, context?.batchSize ?? 5));
 
   const previouslyResolved: Record<string, string> = {
     ...(context?.previouslyResolved || {}),
@@ -1654,7 +1843,8 @@ export async function planFormBatch(
     return true;
   });
 
-  const batchCount = Math.ceil(unresolvedForAi.length / batchSize);
+  const aiBatches = partitionAiFields(unresolvedForAi, context);
+  const batchCount = aiBatches.length;
   const getProvider = typeof client === 'function' ? client : () => client;
   let provider: ProviderClient | undefined;
 
@@ -1669,64 +1859,44 @@ export async function planFormBatch(
   let hasUsage = false;
   let totalDurationMs: number | undefined = undefined;
   let succeededAiBatches = 0;
+  let llmRequests = 0;
+  const aiAttempted = new Set<Field>();
+  const explicitlySkipped = new Set<Field>();
 
-  for (let i = 0; i < batchCount; i++) {
-    const start = i * batchSize;
-    const end = Math.min(unresolvedForAi.length, start + batchSize);
-    const targetFields = unresolvedForAi.slice(start, end);
-
-    const markRemainingBatchError = (err: unknown, fromBatchIdx: number) => {
-      const message = err instanceof Error ? err.message : 'Batch planning failed';
-      const retryable =
-        err instanceof ProviderError &&
-        (err.statusCode === 'RATE_LIMITED' || err.statusCode === 'TIMEOUT' || err.statusCode === 'NETWORK_ERROR');
-      for (let j = fromBatchIdx; j < batchCount; j++) {
-        const s = j * batchSize;
-        const e = Math.min(unresolvedForAi.length, s + batchSize);
-        for (const f of unresolvedForAi.slice(s, e)) {
-          if (!filledFields.has(f) && !deferredFields.has(f)) {
-            recordUnresolved(f, {
-              reason: message,
-              reasonCode: 'BATCH_ERROR',
-              stage: 'provider',
-              retryable,
-            });
-          }
-        }
-      }
-    };
-
+  const executeAiBatch = async (
+    targetFields: Field[],
+    neighborList: Field[],
+    onFailureMarkRemaining?: (err: unknown) => void,
+  ): Promise<boolean> => {
     if (context?.signal?.aborted) {
       const abortErr = new ProviderError('Request was aborted', 499, 'ABORTED', undefined, 'ABORTED');
-      if (succeededAiBatches > 0) {
-        markRemainingBatchError(abortErr, i);
-        break;
+      if (succeededAiBatches > 0 && onFailureMarkRemaining) {
+        onFailureMarkRemaining(abortErr);
+        return false;
       }
       throw abortErr;
     }
 
     if (context?.deadlineAt !== undefined && Date.now() >= context.deadlineAt) {
       const timeoutErr = new ProviderError('Autofill global deadline exceeded', 504, 'TIMEOUT', undefined, 'TIMEOUT');
-      if (succeededAiBatches > 0) {
-        markRemainingBatchError(timeoutErr, i);
-        break;
+      if (succeededAiBatches > 0 && onFailureMarkRemaining) {
+        onFailureMarkRemaining(timeoutErr);
+        return false;
       }
       throw timeoutErr;
     }
 
-    // Neighbor fields: surrounding fields in the form outside this batch
-    const neighborFields = unresolvedForAi
-      .filter((_, idx) => idx < start || idx >= end)
-      .map((f) => ({
-        ...(f.id !== undefined ? { fieldId: f.id } : {}),
-        label: f.label,
-        type: f.type || 'text',
-        ...(f.widgetType ? { widgetType: f.widgetType } : {}),
-        ...(f.helperText ? { helperText: f.helperText } : {}),
-        ...(f.section ? { section: f.section } : {}),
-        required: !!f.required,
-        combo: !!f.combo,
-      }));
+    const neighborFields = neighborList.map((f) => ({
+      ...(f.id !== undefined ? { fieldId: f.id } : {}),
+      label: f.label,
+      type: f.type || 'text',
+      ...(f.widgetType ? { widgetType: f.widgetType } : {}),
+      ...(f.helperText ? { helperText: f.helperText } : {}),
+      ...(f.section ? { section: f.section } : {}),
+      ...(f.sectionIndex !== undefined ? { sectionIndex: f.sectionIndex } : {}),
+      required: !!f.required,
+      combo: !!f.combo,
+    }));
 
     const serializedTargetFields = targetFields.map((f) => ({
       ...(f.id !== undefined ? { fieldId: f.id } : {}),
@@ -1736,10 +1906,11 @@ export async function planFormBatch(
       ...(f.helperText ? { helperText: f.helperText } : {}),
       ...(f.placeholder ? { placeholder: f.placeholder } : {}),
       ...(f.section ? { section: f.section } : {}),
+      ...(f.sectionIndex !== undefined ? { sectionIndex: f.sectionIndex } : {}),
       required: !!f.required,
       combo: !!f.combo,
       ...(f.multiple ? { multiple: true } : {}),
-      options: f.options,
+      options: f.options && f.options.length > 250 ? f.options.slice(0, 250) : f.options,
     }));
 
     const hasProseTextarea = targetFields.some(
@@ -1771,6 +1942,7 @@ export async function planFormBatch(
         context?.deadlineAt !== undefined ? Math.max(1, context.deadlineAt - Date.now()) : undefined;
       const runBatch = async () => {
         provider ??= await getProvider();
+        llmRequests += 1;
         return provider.generateChatCompletion(messages, {
           responseFormat: 'json_prompt',
           schemaName: 'plan',
@@ -1780,16 +1952,19 @@ export async function planFormBatch(
       };
       completion = context?.runWithRetry ? await context.runWithRetry(runBatch) : await runBatch();
     } catch (err) {
-      if (
-        succeededAiBatches > 0 &&
-        !(err instanceof ProviderError && (err.status === 401 || err.code === 'AUTH_FAILED'))
-      ) {
-        markRemainingBatchError(err, i);
-        break;
+      const hasResolvedWork =
+        succeededAiBatches > 0 || allFills.length > 0 || deferredSet.size > 0;
+      const isHardAuthOrBilling =
+        err instanceof ProviderError &&
+        (err.status === 401 || err.status === 403 || err.status === 402 || err.code === 'AUTH_FAILED');
+      if (hasResolvedWork && !isHardAuthOrBilling && onFailureMarkRemaining) {
+        onFailureMarkRemaining(err);
+        return false;
       }
       throw err;
     }
 
+    for (const tf of targetFields) aiAttempted.add(tf);
     succeededAiBatches += 1;
 
     if (completion.usage) {
@@ -1824,7 +1999,6 @@ export async function planFormBatch(
       return undefined;
     };
 
-    // Process fills in DOM order
     const orderedFills = fillsRaw
       .map((rawFill: any, orderIdx: number) => ({
         rawFill,
@@ -1844,6 +2018,7 @@ export async function planFormBatch(
       handledFields.add(targetField);
 
       if (rawFill.action === 'skip') {
+        explicitlySkipped.add(targetField);
         recordUnresolved(targetField, {
           reason: 'Planner skipped field due to insufficient profile support',
           reasonCode: 'UNMAPPED',
@@ -1899,7 +2074,7 @@ export async function planFormBatch(
 
       if (isDeferCombobox) {
         if (targetField.combo) {
-          const effectiveSearchQuery = rawSearchQuery || (hasDeferredComboOptions ? fillValue.trim() : '');
+          let effectiveSearchQuery = rawSearchQuery || (hasDeferredComboOptions ? fillValue.trim() : '');
           if (effectiveSearchQuery) {
             const queryCheck = validateSearchQuery(effectiveSearchQuery);
             if (!queryCheck.valid) {
@@ -1919,6 +2094,11 @@ export async function planFormBatch(
               retryable: false,
             });
             continue;
+          } else {
+            const detQuery = buildDeterministicCandidates(targetField, baseDescriptor, facts).find((cand) =>
+              validateSearchQuery(cand).valid,
+            );
+            if (detQuery) effectiveSearchQuery = detQuery;
           }
 
           deferredFields.add(targetField);
@@ -1996,6 +2176,66 @@ export async function planFormBatch(
         }
       }
     }
+    return true;
+  };
+
+  for (let i = 0; i < batchCount; i++) {
+    const targetFields = aiBatches[i] ?? [];
+    const targetSet = new Set(targetFields);
+    const neighborList = unresolvedForAi.filter((f) => !targetSet.has(f));
+    const markRemainingBatchError = (err: unknown) => {
+      const message = err instanceof Error ? err.message : 'Batch planning failed';
+      const retryable =
+        err instanceof ProviderError &&
+        (err.statusCode === 'RATE_LIMITED' || err.statusCode === 'TIMEOUT' || err.statusCode === 'NETWORK_ERROR');
+      for (let j = i; j < batchCount; j++) {
+        for (const f of aiBatches[j] ?? []) {
+          if (!filledFields.has(f) && !deferredFields.has(f)) {
+            recordUnresolved(f, {
+              reason: message,
+              reasonCode: 'BATCH_ERROR',
+              stage: 'provider',
+              retryable,
+            });
+          }
+        }
+      }
+    };
+    const cont = await executeAiBatch(targetFields, neighborList, markRemainingBatchError);
+    if (!cont) break;
+  }
+
+  // Targeted recovery pass when wholeForm planning ran and an answerable field was omitted by the model.
+  if (
+    context?.wholeForm &&
+    !context?.signal?.aborted &&
+    (context?.deadlineAt === undefined || Date.now() < context.deadlineAt)
+  ) {
+    const recoverableOmitted = unresolvedForAi.filter((f) => {
+      if (!aiAttempted.has(f)) return false;
+      if (filledFields.has(f) || deferredFields.has(f) || unresolvedDiagnostics.has(f) || explicitlySkipped.has(f)) {
+        return false;
+      }
+      // Deferred comboboxes without options are recovered deterministically below via deferredPlans.
+      if (f.combo && (!f.options?.length || f.optionsState === 'deferred')) return false;
+      const desc = inferQuestionDescriptor(f);
+      return buildDeterministicCandidates(f, desc, facts).length > 0;
+    });
+    if (recoverableOmitted.length > 0) {
+      const recoverySet = new Set(recoverableOmitted);
+      for (let r = 0; r < recoverableOmitted.length; r += 16) {
+        if (context?.signal?.aborted || (context?.deadlineAt !== undefined && Date.now() >= context.deadlineAt)) {
+          break;
+        }
+        const chunk = recoverableOmitted.slice(r, r + 16);
+        try {
+          await executeAiBatch(chunk, unresolvedForAi.filter((f) => !recoverySet.has(f)));
+        } catch {
+          // Leave best-effort recovery silent; unmapped diagnostics still report remaining items cleanly.
+          break;
+        }
+      }
+    }
   }
 
   const deferred = Array.from(deferredSet);
@@ -2004,6 +2244,20 @@ export async function planFormBatch(
 
   for (const f of fields) {
     if (filledFields.has(f) || deferredFields.has(f)) continue;
+    if (f.combo && !unresolvedDiagnostics.has(f)) {
+      const desc = inferQuestionDescriptor(f);
+      if (hasVerifiedSupportForDeferredCombo(f, desc, facts)) {
+        deferredFields.add(f);
+        deferredSet.add(f.label);
+        const searchCandidate = buildDeterministicCandidates(f, desc, facts)[0];
+        deferredPlans.push({
+          ...(f.id !== undefined ? { fieldId: f.id } : {}),
+          label: f.label,
+          ...(searchCandidate ? { searchQuery: searchCandidate } : {}),
+        });
+        continue;
+      }
+    }
     unmapped.push(f.label);
     const diag = unresolvedDiagnostics.get(f);
     if (diag) {
@@ -2042,6 +2296,7 @@ export async function planFormBatch(
     deferredFieldIds: [...deferredFields].flatMap((field) => (field.id ? [field.id] : [])),
     deferredPlans,
     batchCount,
+    llmRequests,
     ...(telemetry !== undefined ? { telemetry } : {}),
   };
 }

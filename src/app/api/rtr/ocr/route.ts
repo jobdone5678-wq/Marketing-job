@@ -2,7 +2,7 @@ import { protectedRoute } from '@/lib/http/protected-route';
 import { CaptureError } from '@/lib/db/admin';
 import { getAIModel } from '@/lib/ai/config';
 import { readResume } from '@/lib/resumes/validation';
-import { toIsoDate, todayIsoDate } from '@/lib/rtr-dates';
+import { toIsoDate, todayIsoDate } from '@/lib/submissions/rtr-dates';
 import OpenAI from 'openai';
 import { z } from 'zod';
 

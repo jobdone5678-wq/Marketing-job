@@ -33,6 +33,7 @@ import {
 import { chooseComboboxOption } from './chooser';
 import { isBlockedAutofillField } from './autofill-field-safety';
 import { isUnreviewedResume } from '../candidate/confirmed-facts';
+import { enforceClearedFactsBoundary, resolveCanonicalCandidateRecord } from '../candidate/context-resolver';
 import { listScreeningAnswerBank } from '../candidate/answerbank';
 import { listExperienceBank } from '../candidate/experience';
 import { getDemographicPreferences } from '../candidate/demographic-preferences-store';
@@ -98,17 +99,6 @@ function isUpstreamTransientError(err: unknown): err is ProviderError {
     err.code !== 'REDIRECT_BLOCKED' &&
     err.code !== 'SSRF_BLOCKED'
   );
-}
-
-function isUpstreamRateLimitError(err: unknown): err is ProviderError {
-  return (
-    err instanceof ProviderError &&
-    (err.status === 429 || err.code === 'RATE_LIMIT' || err.statusCode === 'RATE_LIMITED')
-  );
-}
-
-function isUpstreamUnavailableError(err: unknown): err is ProviderError {
-  return err instanceof ProviderError && err.status === 503;
 }
 
 export async function withUpstreamTransientRetry<T>(
@@ -211,30 +201,53 @@ async function loadVerifiedFacts(
   options?: OrchestratorOptions,
 ) {
   const skillsAsked = new Set(fields.map((field) => experienceSkillQuestion(field.label)).filter(Boolean));
+  const needsExperienceBank =
+    skillsAsked.size > 0 ||
+    fields.some((field) =>
+      /\b(?:experience|work history|employment|employer|company|job title|title|role|career|background|summary|project|skill|tech|qualification|education|school|degree|university|college|major|field of study|gpa|graduation|grad date|certif\w*|licen[cs]\w*|start date|end date|currently work|city|location)\b/i.test(
+        field.label,
+      ),
+    );
   const [typedScreening, entries, experience, demographics, profileFallback] = await Promise.all([
     getScreeningAnswers(actorId, db),
     listScreeningAnswerBank(actorId, { db, sendableOnly: true }),
-    skillsAsked.size ? listExperienceBank(actorId, { db, tailorableOnly: true }) : undefined,
+    needsExperienceBank ? listExperienceBank(actorId, { db, tailorableOnly: true }) : undefined,
     loadDemographicPreferencesSafe(actorId, db),
     loadProfileFallback(actorId, db),
   ]);
-  const profileContacts =
-    profileFallback?.candidate_contacts && typeof profileFallback.candidate_contacts === 'object'
-      ? (profileFallback.candidate_contacts as Record<string, unknown>)
-      : undefined;
-  const fallbackName =
-    (typeof profileContacts?.full_name === 'string' && profileContacts.full_name.trim()) ||
-    (typeof profileFallback?.full_name === 'string' && profileFallback.full_name.trim()) ||
-    undefined;
-  const currentName = typeof candidate.full_name === 'string' ? candidate.full_name.trim() : '';
-  const hydratedCandidate: Parameters<typeof buildVerifiedFacts>[0] = {
-    ...candidate,
-    ...((!currentName || currentName.toLowerCase() === 'applicant') && fallbackName ? { full_name: fallbackName } : {}),
-    ...(!candidate.email && (profileContacts?.email || profileFallback?.email)
-      ? { email: String(profileContacts?.email || profileFallback?.email) }
-      : {}),
-    ...(!candidate.phone && profileContacts?.phone ? { phone: String(profileContacts.phone) } : {}),
-  };
+  const canonicalCandidate = resolveCanonicalCandidateRecord(
+    candidate as Record<string, any>,
+    profileFallback as Record<string, any> | null,
+  ) as Parameters<typeof buildVerifiedFacts>[0] & { confirmed_facts?: Record<string, any> };
+  const clearedSet = new Set<string>(
+    Array.isArray(canonicalCandidate.confirmed_facts?.explicitlyClearedFields)
+      ? canonicalCandidate.confirmed_facts.explicitlyClearedFields.map((k: unknown) => String(k))
+      : [],
+  );
+  const existingEmp = Array.isArray((canonicalCandidate as Record<string, any>).employment_history)
+    ? ((canonicalCandidate as Record<string, any>).employment_history as unknown[])
+    : [];
+  const formatPeriod = (p?: { year: number; month?: number | null } | null) =>
+    p?.year
+      ? p.month != null
+        ? `${p.year}-${String(p.month).padStart(2, '0')}`
+        : String(p.year)
+      : '';
+  const hydratedCandidate: Parameters<typeof buildVerifiedFacts>[0] =
+    !clearedSet.has('workHistory') && existingEmp.length === 0 && experience?.employments?.length
+      ? ({
+          ...canonicalCandidate,
+          employment_history: experience.employments
+            .filter((e) => e.kind === 'job')
+            .map((e) => ({
+              employer: e.company ?? '',
+              title: e.role ?? '',
+              location: e.location ?? '',
+              start: formatPeriod(e.start),
+              end: e.current ? 'Present' : formatPeriod(e.end),
+            })),
+        } as Parameters<typeof buildVerifiedFacts>[0])
+      : canonicalCandidate;
   // Candidate-approved answers saved by /generate-answer are confirmed truth too.
   // Without this they influence prose generation but never /autofill/plan or /choose.
   const approvedSaved = approvedAnswerEntries(candidate.confirmed_facts?.saved_answers);
@@ -252,7 +265,10 @@ async function loadVerifiedFacts(
     return hit ? [{ question: label, answer: hit.answer }] : [];
   });
   const screening = resolveAutofillScreening(typedScreening, candidate.confirmed_facts?.screeningAnswers);
-  const facts = buildVerifiedFacts(hydratedCandidate, answers, screening, demographics);
+  const facts = enforceClearedFactsBoundary(
+    buildVerifiedFacts(hydratedCandidate, answers, screening, demographics),
+    candidate.confirmed_facts,
+  );
   // cv_import is a tailorable, reviewed provenance (TAILORABLE_PROVENANCES) —
   // resume-imported skills are confirmed candidate truth and must reach the
   // planner just like manually confirmed ones. Unreviewed agent_inferred atoms
@@ -262,7 +278,7 @@ async function loadVerifiedFacts(
     if (!eligibleSkillProvenances.has(atom.provenance)) return [];
     return (atom.skills ?? []).map((skill) => skill.trim().toLowerCase()).filter((skill) => skillsAsked.has(skill));
   }));
-  if (skills.size) {
+  if (skills.size && !clearedSet.has('skills')) {
     const id = 'experience_bank.skills';
     facts.set(id, {
       id,
@@ -273,7 +289,7 @@ async function loadVerifiedFacts(
       provenance: 'user_confirmed',
     });
   }
-  return facts;
+  return enforceClearedFactsBoundary(facts, candidate.confirmed_facts);
 }
 
 /**
@@ -458,6 +474,17 @@ export async function executePlan(
   if (candidate.provenance_status !== 'confirmed' || isUnreviewedResume(candidate.confirmed_facts ?? {})) {
     throw new OrchestratorError('Save a confirmed candidate profile before using AI autofill.', 422);
   }
+  if (
+    typeof req.candidateVersion === 'number' &&
+    typeof candidate.version === 'number' &&
+    req.candidateVersion !== candidate.version
+  ) {
+    throw new OrchestratorError(
+      'Candidate profile changed since autofill began. Refresh the panel and re-run autofill.',
+      409,
+      'PROFILE_REVISION_STALE',
+    );
+  }
 
   const deadlineAt =
     options?.globalDeadlineMs !== undefined
@@ -465,7 +492,9 @@ export async function executePlan(
       : Date.now() + DEFAULT_GLOBAL_DEADLINE_MS;
 
   try {
-    const fields = (req.fields || []).filter((field) => field && !isBlockedAutofillField(field));
+    const ids = (req.fields ?? []).flatMap((field) => field?.id ? [field.id] : []);
+    if (new Set(ids).size !== ids.length) throw new OrchestratorError('Duplicate field IDs', 400, 'BAD_REQUEST');
+    const fields = (req.fields || []).filter((field) => field && !field.localDisposition && !isBlockedAutofillField(field));
     const facts = await loadVerifiedFacts(actorId, candidate, fields, db, options);
     const planResult = await planFormBatch(
       fields,
@@ -473,6 +502,7 @@ export async function executePlan(
       () => resolveProviderClient(actorId, options),
       {
         ...req.context,
+        ...(req.context?.batchSize === undefined ? { wholeForm: true } : {}),
         signal: options?.signal ?? req.context?.signal,
         deadlineAt,
         runWithRetry: (fn) =>
@@ -484,9 +514,51 @@ export async function executePlan(
           ),
       },
     );
+    const unresolvedByFieldId = new Map(
+      planResult.unresolved.flatMap((item) => (item.fieldId ? [[item.fieldId, item] as const] : [])),
+    );
+    const mapUnresolvedDecisionStatus = (reasonCode?: string) => {
+      if (
+        reasonCode === 'MISSING_FACT' ||
+        reasonCode === 'MISSING_FACTS' ||
+        reasonCode === 'SKILL_DURATION_UNKNOWN' ||
+        reasonCode === 'DEMOGRAPHIC_DISABLED_OR_UNSET' ||
+        reasonCode === 'DEMOGRAPHIC_ETHNICITY_UNCONFIRMED'
+      ) {
+        return 'missing_information' as const;
+      }
+      if (reasonCode === 'UNSUPPORTED_OPTION' || reasonCode === 'FORMAT_MISMATCH') {
+        return 'unsupported' as const;
+      }
+      return 'requires_review' as const;
+    };
     return {
       ok: true,
+      profileRevision: typeof candidate.version === 'number' ? candidate.version : null,
       plan: planResult,
+      decisions: (req.fields ?? []).map((field) => {
+        const address = { fieldId: field.id, snapshotId: field.snapshotId, label: field.label };
+        if (field.localDisposition) return { ...address, status: field.localDisposition };
+        if (isBlockedAutofillField(field)) {
+          return { ...address, status: 'blocked', reason: 'Requires manual entry' };
+        }
+        if (field.userEdited || (field.currentValue ?? field.value)?.trim()) {
+          return { ...address, status: 'preserved' };
+        }
+        if (field.id && planResult.executableFills.some((fill) => fill.fieldId === field.id)) {
+          return { ...address, status: 'planned' };
+        }
+        if (field.id && planResult.deferredFieldIds?.includes(field.id)) {
+          return { ...address, status: 'deferred' };
+        }
+        const diag = field.id ? unresolvedByFieldId.get(field.id) : undefined;
+        return {
+          ...address,
+          status: mapUnresolvedDecisionStatus(diag?.reasonCode),
+          reason: diag?.reason || 'Review this question before filling',
+          ...(diag?.reasonCode ? { reasonCode: diag.reasonCode } : {}),
+        };
+      }),
       fills: planResult.fills,
       executableFills: planResult.executableFills,
       unmapped: planResult.unmapped,
@@ -494,6 +566,7 @@ export async function executePlan(
       deferred: planResult.deferred,
       deferredFieldIds: planResult.deferredFieldIds,
       deferredPlans: planResult.deferredPlans,
+      ...(planResult.llmRequests !== undefined ? { llmRequests: planResult.llmRequests } : {}),
       telemetry: planResult.telemetry,
     };
   } catch (err: any) {
@@ -570,6 +643,17 @@ export async function executeChoose(
   }
   if (candidate.provenance_status !== 'confirmed' || isUnreviewedResume(candidate.confirmed_facts ?? {})) {
     throw new OrchestratorError('Save a confirmed candidate profile before using AI autofill.', 422);
+  }
+  if (
+    typeof req.candidateVersion === 'number' &&
+    typeof candidate.version === 'number' &&
+    req.candidateVersion !== candidate.version
+  ) {
+    throw new OrchestratorError(
+      'Candidate profile changed since autofill began. Refresh the panel and re-run autofill.',
+      409,
+      'PROFILE_REVISION_STALE',
+    );
   }
 
   const deadlineAt =

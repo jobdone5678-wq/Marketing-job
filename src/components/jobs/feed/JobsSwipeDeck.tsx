@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { Bookmark, MapPin, X, Heart, ExternalLink } from 'lucide-react';
 import type { Job } from '@/lib/jobs/nextkinhr-types';
-import { CompanyLogo } from '@/components/company-logo';
+import { CompanyLogo } from '@/components/layout/company-logo';
 import {
   getCountryFlag,
   getCountryName,

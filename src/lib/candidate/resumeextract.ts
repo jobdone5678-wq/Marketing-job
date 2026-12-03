@@ -9,9 +9,7 @@ import {
   type MacroRegion,
 } from '../identity/userprofile';
 
-export const EXTRACT_STATUS_PENDING = 'pending' as const;
 export const EXTRACT_STATUS_OK = 'ok' as const;
-export const EXTRACT_STATUS_FAILED = 'failed' as const;
 
 export const MAX_CONTACT_NAME = 200;
 export const MAX_CONTACT_EMAIL = 320;

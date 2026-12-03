@@ -1,7 +1,8 @@
 import { protectedRoute } from '@/lib/http/protected-route';
 import { database, CaptureError } from '@/lib/db/admin';
 import { candidateAccess } from '@/lib/resumes/repository';
-import { buildRtrMetadataTag, parseRtrMetadata, stripRtrMetadata } from '@/lib/rtr-metadata';
+import { buildRtrMetadataTag, parseRtrMetadata, stripRtrMetadata } from '@/lib/submissions/rtr-metadata';
+import { sanitizeRtrId } from '@/lib/submissions/rtr-id';
 import { z } from 'zod';
 
 const updateRtrSchema = z.object({
@@ -22,14 +23,6 @@ const updateRtrSchema = z.object({
   currency: z.string().optional(),
   notes: z.string().nullable().optional(),
 });
-
-function sanitizeRtrId(id: string): string {
-  const clean = id.trim();
-  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(clean)) {
-    throw new CaptureError('Invalid RTR identifier.', 400);
-  }
-  return clean;
-}
 
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
   return protectedRoute(request, async (profile) => {

@@ -6,6 +6,7 @@ import {
   matchesCountry as matchesResolvedCountry,
   resolveCountryCode,
   resolveCountryName,
+  statesEquivalent,
   US_STATE_CODES,
 } from './countryResolver';
 
@@ -267,11 +268,12 @@ export function matchChoice(answer: string, option: string, question = ''): bool
   const value = binaryChoice(answer);
   const optionLabel = normalizeLabel(option);
   if (normalizeLabel(answer) === optionLabel) return true;
-  const optionWithoutDialCode = optionLabel.replace(/\s*\(\+\d[\d -]*\)$/, '');
+  const optionWithoutDialCode = optionLabel.replace(/\s*(?:\(\+\d[\d -]*\)|[–—-]?\s*\+\d[\d -]*)$/, '');
   if (normalizeLabel(answer) === optionWithoutDialCode) return true;
   if (optionWithoutDialCode !== optionLabel && /^[A-Z]{2}$/.test(answer.trim()) &&
       matchesCountry(optionWithoutDialCode, answer)) return true;
   const fieldKey = matchFieldKey(question);
+  if (fieldKey === 'state' && statesEquivalent(answer, option)) return true;
   if ((fieldKey === 'country' || fieldKey === 'intendedWorkCountry') &&
       (matchesCountry(optionLabel, answer) || matchesCountry(normalizeLabel(answer), option.trim()))) return true;
   if ((fieldKey === 'country' || fieldKey === 'intendedWorkCountry') &&
@@ -279,11 +281,49 @@ export function matchChoice(answer: string, option: string, question = ''): bool
        (normalizeLabel(answer) === 'united states of america' && optionLabel === 'united states') ||
        (normalizeLabel(answer) === 'united kingdom' && optionLabel === 'uk') ||
        (normalizeLabel(answer) === 'uk' && optionLabel === 'united kingdom'))) return true;
+  if (fieldKey === 'city' || fieldKey === 'location') {
+    const ansParts = answer.split(',').map((p) => normalizeLabel(p)).filter(Boolean);
+    const optParts = option.split(',').map((p) => normalizeLabel(p)).filter(Boolean);
+    if (ansParts.length >= 1 && optParts.length >= ansParts.length && optParts[0] === ansParts[0]) {
+      const restMatches = ansParts.slice(1).every((part, idx) => {
+        const optPart = optParts[idx + 1] ?? '';
+        if (part === optPart) return true;
+        if (statesEquivalent(part, optPart)) return true;
+        return matchesCountry(optPart, part) || matchesCountry(part, optPart);
+      });
+      if (restMatches) return true;
+    }
+  }
   if (fieldKey === 'noticePeriod') {
     const days = normalizeLabel(answer).match(/^(\d+) days?$/)?.[1];
     const weeks = optionLabel.match(/^(\d+) weeks?$/)?.[1];
     if (days !== undefined && weeks !== undefined && Number(days) === Number(weeks) * 7) return true;
     if (days === '0' && /^(?:immediate(?:ly)?|no notice(?: period)?)$/.test(optionLabel)) return true;
+  }
+  const qNorm = normalizeLabel(question);
+  if (/\b(?:school|university|college|institution|alma mater)\b/.test(qNorm)) {
+    const ansNorm = normalizeLabel(answer);
+    if (ansNorm.length >= 10) {
+      const escaped = ansNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`^${escaped}(?:$|\\s|[,(-])`).test(optionLabel)) {
+        return true;
+      }
+    }
+  }
+  if (/\b(?:degree|highest education|highest level of education|education level|qualification)\b/.test(qNorm)) {
+    const tier = (text: string): string | undefined => {
+      const n = normalizeLabel(text);
+      if (/\b(?:ph\.?\s*d|doctorate|doctoral)\b/.test(n)) return 'doctorate';
+      if (/\bmba\b/.test(n)) return 'mba';
+      if (/\b(?:master(?:'s|s)?|m\.?\s*sc|m\.?\s*s\.?|m\.?\s*tech|m\.?\s*a\.?|m\.?\s*eng)\b/.test(n)) return 'master';
+      if (/\b(?:bachelor(?:'s|s)?|b\.?\s*sc|b\.?\s*s\.?|b\.?\s*tech|b\.?\s*a\.?|b\.?\s*eng|undergraduate)\b/.test(n)) return 'bachelor';
+      if (/\b(?:associate(?:'s|s)?)\b/.test(n)) return 'associate';
+      if (/\b(?:high school|secondary|ged)\b/.test(n)) return 'high_school';
+      return undefined;
+    };
+    const ansTier = tier(answer);
+    const optTier = tier(option);
+    if (ansTier && optTier && ansTier === optTier) return true;
   }
   if (value === undefined) return false;
   const parsed = parseChoiceAssertion(option);
@@ -341,6 +381,32 @@ export function matchFieldKey(label: string, context?: FieldMatchContext): strin
   for (const [key, synonyms] of entries) {
     if (!ANYWHERE_KEYS.has(key)) continue;
     if (synonyms.some((s) => s.length >= ANYWHERE_MIN_LEN && clauses.some((c) => opensWith(c, s)))) return key;
+  }
+
+  return matchLocationQuestionSemantic(normalized);
+}
+
+const LOCATION_NON_RESIDENCE_GUARD =
+  /\b(?:citizenship|citizen|phone|dial(?:ing)?\s*code|country\s+code|duration|how\s+long|authori[sz]|sponsor|visa|relocat|prefer|office|manager|studi(?:ed|es)|postal|zip|city)\b/i;
+
+function matchLocationQuestionSemantic(normalized: string): string | null {
+  if (LOCATION_NON_RESIDENCE_GUARD.test(normalized)) return null;
+  if (
+    /\b(?:state\s*(?:\/|or)\s*(?:canadian\s+)?province|province\s*(?:\/|or)\s*state)\b/i.test(normalized) ||
+    /^(?:which|what|in\s+which)\b[^?]*(?:\bu\.?s\.?\s+)?\b(?:state|province|region|territory)\b[^?]*(?:\b(?:reside|live|located|based)\b|$)/i.test(
+      normalized,
+    )
+  ) {
+    return 'state';
+  }
+  if (
+    /\bcountry\s+of\s+(?:current\s+)?residence\b/i.test(normalized) ||
+    (/^(?:which|in\s+which|what)\s+country\s+(?:do|are)\s+you\b[^?]*\b(?:reside|live|located|based)\b/i.test(
+      normalized,
+    ) &&
+      !/\bintend(?:ed)?\b/i.test(normalized))
+  ) {
+    return 'country';
   }
   return null;
 }

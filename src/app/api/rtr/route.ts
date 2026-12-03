@@ -2,8 +2,8 @@ import { protectedRoute } from '@/lib/http/protected-route';
 import { database, CaptureError } from '@/lib/db/admin';
 import { candidateAccess } from '@/lib/resumes/repository';
 import { ownedCandidates, ensureOwnedCandidate } from '@/lib/auth/candidate-ownership';
-import { buildRtrMetadataTag, parseRtrMetadata, stripRtrMetadata } from '@/lib/rtr-metadata';
-import { toIsoDate, todayIsoDate } from '@/lib/rtr-dates';
+import { buildRtrMetadataTag, parseRtrMetadata, stripRtrMetadata } from '@/lib/submissions/rtr-metadata';
+import { toIsoDate, todayIsoDate } from '@/lib/submissions/rtr-dates';
 import { z } from 'zod';
 
 export const runtime = 'nodejs';

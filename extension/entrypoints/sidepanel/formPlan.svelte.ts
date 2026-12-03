@@ -3,6 +3,7 @@ import { browser } from 'wxt/browser';
 import { buildPlan, markAnswered, showsApplicationForm, type ApplyPlan } from '../../lib/applyPlan';
 import { normalizeLabel } from '../../lib/fieldKeys';
 import { scopeToApplication } from '../../lib/fillPlan';
+import type { AutofillRunMetrics, FieldLifecycleRecord } from '../../../src/lib/ai/autofill-api-types';
 import type { AutofillTarget, FramedField, FramedUpload, RuntimeMessage } from '../../lib/protocol';
 import type { ApplicationPage } from '../../lib/applicationCapture';
 
@@ -58,6 +59,10 @@ export class FormPlan {
   closed = $state(false);
   /** This page's form has been read: until then `closed` is the last page's, and unknown here. */
   read = $state(false);
+  /** Authoritative 14-state lifecycle records from the latest autofill run. */
+  lifecycleFields = $state<FieldLifecycleRecord[]>([]);
+  /** Independent execution & planning metrics from the latest autofill run. */
+  lastRunMetrics = $state<AutofillRunMetrics | null>(null);
 
   // Reads of the form are serialised rather than raced. A request id (the
   // `matchRequestId` pattern) was the first attempt and it deadlocked on a real
@@ -162,10 +167,7 @@ export class FormPlan {
       this.formFields = [];
       return;
     }
-    // Scoped to the one form the upload identifies, where there is one: an
-    // application and a job-alert signup each have their own "Email". With no
-    // upload to scope by — every step of an ATS form after the first — the page's
-    // questions ARE the form.
+    // Use the same scope as the writer so unrelated signup fields do not affect progress.
     this.formFields = scopeToApplication(reply.fields, reply.uploads);
     this.plan = buildPlan(this.formFields);
   }
@@ -182,6 +184,14 @@ export class FormPlan {
     this.userEdited.clear();
     this.snapshotId = null;
     this.#seen.clear();
+    this.lifecycleFields = [];
+    this.lastRunMetrics = null;
+  }
+
+  /** Stores field lifecycle statuses and independent run metrics from `runAutofill`. */
+  setLifecycleReport(report: { fields: FieldLifecycleRecord[]; metrics: AutofillRunMetrics }) {
+    this.lifecycleFields = report.fields;
+    this.lastRunMetrics = report.metrics;
   }
 
   /** Ticks one question off the plan, narrowed by whatever address the caller
@@ -191,10 +201,9 @@ export class FormPlan {
     this.autofilled.add(normalizeLabel(label));
     if (!this.plan) return;
     const item =
-      (fieldId
+      fieldId
         ? this.plan.items.find((i) => i.fieldId === fieldId && (frame === undefined || i.frame === frame))
-        : undefined) ??
-      this.plan.items.find(
+        : this.plan.items.find(
         (i) => i.label === label && (frame === undefined || i.frame === frame) && (form === undefined || i.form === form),
       );
     if (item) this.plan = markAnswered(this.plan, item.key);

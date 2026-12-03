@@ -3,7 +3,7 @@
 import { useEffect, useState, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { createClient } from '@/lib/client';
+import { createClient } from '@/lib/supabase/client';
 import {
   CheckCircle2,
   Wand2,

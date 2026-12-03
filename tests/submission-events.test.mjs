@@ -563,7 +563,7 @@ test('Submission Events: rediscovery cannot update another candidate’s outside
       database: () => db, checkDb: assert.ifError,
       CaptureError: class extends Error { constructor(message, status) { super(message); this.status = status; } },
     },
-    '@/lib/html-sanitizer': { sanitizeJobHtml: () => null },
+    '@/lib/shared/html-sanitizer': { sanitizeJobHtml: () => null },
     '@/lib/jobs/skills-extractor': {},
     '@/lib/jobs/application-state': { applicationUrlKey }, zod: { z },
   });

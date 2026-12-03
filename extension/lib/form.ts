@@ -11,33 +11,55 @@ import { idRoot, pageForms, queryFormDom } from './formDom';
  */
 
 import { collapse, COMBO_TRIGGER, comboOptions, displayedValues, isComboWidget, isChoicePlaceholder, isOnScreen } from './comboWidget';
-import type { FieldTag, FormField, LabelFill, FillOutcome, FillStatus, OptionsState, ResumeAttachmentStatus, SavedResumeFile, Upload, WidgetType } from './protocol';
+import type { DomExclusionReason, DomScanStats } from './autofillDebug';
+import type { FieldTag, FormField, LabelFill, FillOutcome, FillStatus, OptionsState, ResumeAttachmentFailureCode, ResumeAttachmentStatus, SavedResumeFile, Upload, WidgetType } from './protocol';
 import type { AutofillProfile } from './nextkinhr';
 import { easyApplyDialog, easyApplyFieldError, isStoredResumeChoice } from './easyApply';
 import { choiceType, EDITOR, extractHelperText, extractLabel, extractPlaceholder, extractSection, precedingPrompt, textFromIds } from './formLabel';
+import { adapterSectionRepeatIndex } from './portalAdapters';
 import { demographicKey, isCommunitySelfIdQuestion } from '../../src/lib/profile/demographic-preferences';
 import { asksVisaSponsorship, binaryChoice, formatAuthorizedCountries, matchChoice, matchFieldKey, normalizeLabel, workAuthorizationCountry } from './fieldKeys';
 
 const userEditedControls = new WeakSet<Element>();
+const userEditedFingerprints = new WeakMap<Document, Set<string>>();
+const elementFingerprints = new WeakMap<Element, string>();
+const confirmedUnchecked = new WeakSet<Element>();
 let snapshotSeq = 0;
 
-/** Marks a DOM control as edited by the user so autofill will not overwrite it. */
+function recordFingerprintEdited(el: Element): void {
+  const fp = elementFingerprints.get(el);
+  if (!fp) return;
+  let set = userEditedFingerprints.get(el.ownerDocument);
+  if (!set) {
+    set = new Set<string>();
+    userEditedFingerprints.set(el.ownerDocument, set);
+  }
+  set.add(fp);
+}
+
+/** Marks a DOM control as edited or deliberately cleared by the user so autofill will not overwrite it. */
 export function markUserEdited(el: Element): void {
   userEditedControls.add(el);
+  recordFingerprintEdited(el);
+  confirmedUnchecked.delete(el);
 }
 
-/** Clears the user-edited flag on a DOM control (e.g. when emptied by the user). */
+/** Clears the user-edited flag on a DOM control (for explicit test or session resets). */
 export function clearUserEdited(el: Element): void {
   userEditedControls.delete(el);
+  const fp = elementFingerprints.get(el);
+  if (fp) userEditedFingerprints.get(el.ownerDocument)?.delete(fp);
 }
 
-/** Returns true when a DOM control was marked as user-edited. */
-export function isUserEdited(el: Element): boolean {
-  return userEditedControls.has(el);
+/** Returns true when a DOM control (or its stable fingerprint across re-renders) was manually edited or cleared. */
+export function isUserEdited(el: Element, fingerprint?: string): boolean {
+  if (userEditedControls.has(el)) return true;
+  const fp = fingerprint ?? elementFingerprints.get(el);
+  return Boolean(fp && userEditedFingerprints.get(el.ownerDocument)?.has(fp));
 }
 
 export type Fillable = HTMLElement;
-const CHOICES = 'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"]';
+const CHOICES = 'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], [role="switch"]';
 
 // Input types that are not free-fill targets.
 const SKIP_TYPES = new Set(['hidden', 'submit', 'button', 'reset', 'image', 'file']);
@@ -52,17 +74,22 @@ function buttonOptionLabel(btn: HTMLButtonElement): string {
   return collapse(btn.textContent) || collapse(btn.getAttribute('aria-label'));
 }
 
+const ACTION_BUTTON_LABELS =
+  /^(?:next|previous|prev|back|continue|save(?:\s*(?:&|and)\s*continue)?|submit|apply(?:\s+now)?|cancel|close|dismiss|add(?:\s+another)?|remove|delete|upload|attach|browse|choose file|reset|clear|edit|done|skip|sign in|log in|login|register)$/i;
+
 function isSafeSegmentedButton(btn: HTMLButtonElement): boolean {
   if (btn.matches(':disabled') || btn.closest('[aria-disabled="true"]')) return false;
   if (isHidden(btn)) return false;
   if (isComboWidget(btn) || choiceType(btn)) return false;
   if (!isSafeChoiceButton(btn)) return false;
-  const norm = normalizeLabel(buttonOptionLabel(btn));
-  return norm === 'yes' || norm === 'no';
+  const label = buttonOptionLabel(btn);
+  const norm = normalizeLabel(label);
+  if (!norm || norm.length > 60 || ACTION_BUTTON_LABELS.test(norm)) return false;
+  return true;
 }
 
 function isBooleanButtonsQuestion(controls: Fillable[]): boolean {
-  return controls.length === 2 &&
+  return controls.length >= 2 &&
     controls.every((el) => el instanceof HTMLButtonElement && !isComboWidget(el) && !choiceType(el));
 }
 
@@ -93,30 +120,60 @@ function hasFillableInnerControl(trigger: Element): boolean {
   );
 }
 
+function fillableExclusionReason(el: Fillable, includeUnavailable: boolean, easyApply: Element | null): DomExclusionReason | null {
+  if (el.closest('[inert]')) return 'inert';
+  if (!includeUnavailable && (el.matches(':disabled') || el.closest('[aria-disabled="true"]') || isReadonlyNonCombo(el))) {
+    return 'disabled_or_readonly';
+  }
+  if (el.matches(EDITOR) && (el.parentElement?.closest(EDITOR) || el.querySelector('input, select, textarea, button, [contenteditable="false"]'))) {
+    return 'nested_editor';
+  }
+  if (el instanceof HTMLButtonElement && /^(submit|reset)$/i.test(el.getAttribute('type') ?? '')) return 'submit_or_reset';
+  if (el.matches(COMBO_TRIGGER) && hasFillableInnerControl(el)) return 'combo_trigger_with_inner';
+  if (!(el instanceof HTMLInputElement) && choiceType(el) && el.querySelector(CHOICES)) return 'nested_choice';
+  if (el instanceof HTMLButtonElement && choiceType(el) && !isSafeChoiceButton(el)) return 'unsafe_choice_button';
+  if (easyApply && isStoredResumeChoice(el)) return 'stored_resume_choice';
+  if (el instanceof HTMLInputElement && SKIP_TYPES.has(el.type)) return 'non_fillable_type';
+  if (el.getAttribute('aria-hidden') === 'true' || el.closest('[aria-hidden="true"]')) return 'hidden';
+  if (
+    el instanceof HTMLInputElement &&
+    el.tabIndex < 0 &&
+    !isComboWidget(el) &&
+    el.closest('[class*="select" i]')?.querySelector('[role="combobox"], [aria-autocomplete]')
+  ) {
+    return 'hidden';
+  }
+  if (isHidden(el)) return 'hidden';
+  if (el instanceof HTMLButtonElement && !el.matches(COMBO_TRIGGER) && !choiceType(el) && booleanButtonGroup(el) === null) {
+    return 'non_boolean_button';
+  }
+  return null;
+}
+
+/** Collects fillable controls together with raw/excluded control diagnostics. */
+export function collectFillableWithStats(doc: Document, includeUnavailable = false): { fillable: Fillable[]; stats: DomScanStats } {
+  const easyApply = easyApplyDialog(doc);
+  const all = queryFormDom<Fillable>(easyApply ?? doc, `input, select, textarea, button, [role="spinbutton"], ${EDITOR}, ${COMBO_TRIGGER}, ${CHOICES}`);
+  const excluded: Partial<Record<DomExclusionReason, number>> = {};
+  const fillable: Fillable[] = [];
+  for (const el of all) {
+    const reason = fillableExclusionReason(el, includeUnavailable, easyApply);
+    if (reason) {
+      excluded[reason] = (excluded[reason] ?? 0) + 1;
+    } else {
+      fillable.push(el);
+    }
+  }
+  return { fillable, stats: { rawControls: all.length, excluded } };
+}
+
 /**
  * The ordered list of fillable controls on the page. An open Easy Apply dialog is
  * the whole application, so only its controls count: LinkedIn's search box and
  * message composer sit on the same page.
  */
-export function collectFillable(doc: Document): Fillable[] {
-  const easyApply = easyApplyDialog(doc);
-  const all = queryFormDom<Fillable>(easyApply ?? doc, `input, select, textarea, button, ${EDITOR}, ${COMBO_TRIGGER}, ${CHOICES}`);
-  return all.filter((el) => {
-    if (el.matches(':disabled') || el.closest('[inert], [aria-disabled="true"]')) return false;
-    if (isReadonlyNonCombo(el)) return false;
-    if (el.matches(EDITOR) && (el.parentElement?.closest(EDITOR) || el.querySelector('input, select, textarea, button, [contenteditable="false"]'))) return false;
-    if (el instanceof HTMLButtonElement && /^(submit|reset)$/i.test(el.getAttribute('type') ?? '')) return false;
-    if (el.matches(COMBO_TRIGGER) && hasFillableInnerControl(el)) return false;
-    if (!(el instanceof HTMLInputElement) && choiceType(el) && el.querySelector(CHOICES)) return false;
-    if (el instanceof HTMLButtonElement && choiceType(el) && !isSafeChoiceButton(el)) return false;
-    if (easyApply && isStoredResumeChoice(el)) return false;
-    if (el instanceof HTMLInputElement && SKIP_TYPES.has(el.type)) return false;
-    if (isHidden(el)) return false;
-    if (el instanceof HTMLButtonElement && !el.matches(COMBO_TRIGGER) && !choiceType(el)) {
-      return booleanButtonGroup(el) !== null;
-    }
-    return true;
-  });
+export function collectFillable(doc: Document, includeUnavailable = false): Fillable[] {
+  return collectFillableWithStats(doc, includeUnavailable).fillable;
 }
 
 /**
@@ -141,12 +198,12 @@ export interface Question {
 }
 
 /** The ordered list of questions — the index space for observe + act. */
-export function collectQuestions(doc: Document): Question[] {
+export function collectQuestions(doc: Document, includeUnavailable = false): Question[] {
   const questions: Question[] = [];
   const groups: Question[] = [];
   const byContainer = new Map<Element, Map<string, Question>>();
 
-  for (const el of collectFillable(doc)) {
+  for (const el of collectFillable(doc, includeUnavailable)) {
     const group = groupOf(el);
     if (!group) {
       questions.push({ label: extractLabel(el), controls: [el] });
@@ -192,6 +249,7 @@ function inferWidgetType(controls: Question['controls']): WidgetType {
   const choice = choiceType(el);
   if (choice === 'radio') return 'radio';
   if (choice === 'checkbox') return 'checkbox';
+  if (el instanceof HTMLInputElement && (el.type === 'date' || el.type === 'month')) return 'date';
   return 'text';
 }
 
@@ -244,7 +302,7 @@ function groupOf(el: Fillable): { container: Element; question: string; key: str
   return group ? { ...group, key: `${type} ${name}` } : null;
 }
 
-/** Segmented [Yes] / [No] button pair beneath a question prompt or labelled container. */
+/** Segmented choice pill or button group ([Yes]/[No] or multi-option selection pills with positive group evidence). */
 function booleanButtonGroup(el: HTMLButtonElement): { container: Element; question: string } | null {
   if (!isSafeSegmentedButton(el)) return null;
   for (let container = el.parentElement; container && !container.matches('form, body, [role="dialog"]'); container = container.parentElement) {
@@ -253,10 +311,21 @@ function booleanButtonGroup(el: HTMLButtonElement): { container: Element; questi
       (btn) => !btn.matches(':disabled') && !btn.closest('[aria-disabled="true"]') && !isHidden(btn),
     );
     if (buttons.length < 2) continue;
-    if (buttons.length !== 2) break;
+    if (buttons.length > 12) break;
     if (!buttons.every(isSafeSegmentedButton)) break;
     const norms = new Set(buttons.map((btn) => normalizeLabel(buttonOptionLabel(btn))));
-    if (!norms.has('yes') || !norms.has('no')) break;
+    if (norms.size !== buttons.length) break;
+    const isBinaryYesNo = buttons.length === 2 && norms.has('yes') && norms.has('no');
+    const hasChoiceContainerSemantics =
+      container.matches('fieldset, [role="radiogroup"], [role="group"]') ||
+      buttons.some(
+        (btn) =>
+          btn.hasAttribute('aria-pressed') ||
+          btn.hasAttribute('aria-checked') ||
+          btn.hasAttribute('data-selected') ||
+          btn.hasAttribute('data-active') ||
+          btn.hasAttribute('data-checked'),
+      );
 
     const first = buttons[0];
     if (!first) break;
@@ -269,6 +338,7 @@ function booleanButtonGroup(el: HTMLButtonElement): { container: Element; questi
       collapse(Array.from(container.children).find((c) => c.tagName === 'LEGEND')?.textContent);
 
     let question = ariaQuestion;
+    let explicitPromptHeading = Boolean(ariaQuestion);
     if (!question) {
       const beforeBranch: Element[] = [];
       for (const child of Array.from(container.children)) {
@@ -282,8 +352,9 @@ function booleanButtonGroup(el: HTMLButtonElement): { container: Element; questi
           return Boolean(text) && !norms.has(normalizeLabel(text));
         });
       question = collapse(heading?.textContent);
+      explicitPromptHeading = Boolean(heading && (heading.matches('label, legend, h1, h2, h3, h4, h5, h6') || /\?\s*\*?$/.test(question)));
     }
-    if (!question) {
+    if (!question && isBinaryYesNo) {
       const prefix: string[] = [];
       for (const node of container.childNodes) {
         if (node === branch || node.contains(first)) break;
@@ -296,11 +367,13 @@ function booleanButtonGroup(el: HTMLButtonElement): { container: Element; questi
       const parent = container.parentElement;
       const canWalkUp = Boolean(parent && !parent.matches('form, body, [role="dialog"]') &&
         !parent.querySelector('input:not([type="hidden"]), select, textarea, [role="combobox"], [role="radio"], [role="checkbox"]') &&
-        parent.querySelectorAll('button').length === 2);
+        parent.querySelectorAll('button').length === buttons.length);
       if (!canWalkUp) {
-        question = precedingPrompt(container, (text) => /\?\s*\*?$/.test(text));
+        question = precedingPrompt(container, (text) => /\?\s*\*?$/.test(text) || hasChoiceContainerSemantics);
+        if (question && /\?\s*\*?$/.test(question)) explicitPromptHeading = true;
       }
     }
+    if (!isBinaryYesNo && !hasChoiceContainerSemantics && !explicitPromptHeading) continue;
     if (question && question.length <= 2000 && !norms.has(normalizeLabel(question))) {
       return { container, question };
     }
@@ -348,8 +421,8 @@ function questionBeforeOptions(el: Fillable): { container: Element; question: st
       /\?\s*(?:\*\s*)?(?:please select all that apply\.?\s*)?$/i.test(text) ||
       (checkboxList && isDemographicPrompt(text)) ||
       ((sameName || checkboxList) &&
-        sibling.matches('label, legend, h1, h2, h3, h4, h5, h6, [role="heading"]') &&
-        text.length <= 300 &&
+        sibling.matches('label, legend, h1, h2, h3, h4, h5, h6, [role="heading"], .application-label') &&
+        text.length <= 400 &&
         !labels.has(normalizeLabel(text)) &&
         !/^(?:(?:please\s+)?select\s+all\s+that\s+apply\.?|error|invalid|required|loading|optional)$/i.test(text));
     const prefix: string[] = [];
@@ -430,11 +503,28 @@ export function extractForm(doc: Document): FormField[] {
   });
   const seenFieldIds = new Map<string, number>();
   const questions = collectQuestions(doc);
+  const active = new Set(questions.flatMap((q) => q.controls));
+  // Append unavailable questions so that capture and execution index live controls identically.
+  if (queryFormDom(doc, ':disabled, [readonly], [aria-disabled="true"], [aria-readonly="true"]').length) {
+    for (const question of collectQuestions(doc, true)) {
+      if (question.controls.every((control) => !active.has(control))) questions.push(question);
+    }
+  }
   const fields = questions.map((q, i) => {
     const field = describeQuestion(q, i, forms);
+    if (q.controls.every((c) => !active.has(c))) {
+      field.unavailable = q.controls.some((c) => c.matches(':disabled') || c.closest('[aria-disabled="true"]')) ? 'disabled' : 'read_only';
+    }
+    field.controlCount = q.controls.length;
     if (applicationForms[field.form]) field.applicationForm = true;
     field.snapshotId = snapshotId;
     field.fieldId = assignUniqueFieldId(q, field, seenFieldIds);
+    const fingerprint = computeControlFingerprint(q.controls[0], field);
+    field.fieldFingerprint = fingerprint;
+    for (const c of q.controls) elementFingerprints.set(c, fingerprint);
+    if (!field.userEdited && q.controls.some((c) => isUserEdited(c, fingerprint))) {
+      field.userEdited = true;
+    }
     return field;
   });
   // Upload-free screening steps often expose only their questions as application evidence.
@@ -447,6 +537,22 @@ export function extractForm(doc: Document): FormField[] {
   }
   annotateParentFieldIds(questions, fields);
   return fields;
+}
+
+function computeControlFingerprint(el: Fillable, field: FormField): string {
+  const autoId = el.getAttribute('data-automation-id')?.trim() ?? '';
+  const nameAttr = el.getAttribute('name')?.trim() ?? '';
+  const idAttr = el.id?.trim() ?? '';
+  // Omit pure numeric/hash suffixes that shift across renders.
+  const stableId = idAttr && !/^(?:react-select-\d+|:\w+:|ember\d+|\d+)$/.test(idAttr) ? idAttr : '';
+  return [
+    `f${field.form}`,
+    normalizeLabel(field.section ?? ''),
+    field.sectionIndex !== undefined ? `s${field.sectionIndex}` : 's0',
+    normalizeLabel(field.label).slice(0, 80),
+    field.widgetType ?? field.tag,
+    autoId || nameAttr || stableId || 'anon',
+  ].join('|');
 }
 
 function assignUniqueFieldId(
@@ -546,7 +652,13 @@ function uploadInputs(doc: Document) {
     .map((input) => {
       const label = [extractLabel(input), input.name, input.id].join(' ')
         .normalize('NFD').replace(/\p{M}/gu, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ');
-      const resume = /\b(?:resume|curriculum vitae|cv|lebenslauf)\b/i.test(label) &&
+      const isAutofillDropzone =
+        !input.required &&
+        !input.id &&
+        !input.name &&
+        Boolean(input.closest('[class*="autofill-pane" i], [class*="autofillPane" i]'));
+      const resume = !isAutofillDropzone &&
+        /\b(?:resume|curriculum vitae|cv|lebenslauf)\b/i.test(label) &&
         !/\b(?:cover letter|coverletter|references?|transcript|portfolio)\b/i.test(label);
       return { input, form: formIndex(input, forms), resume };
     })
@@ -555,17 +667,103 @@ function uploadInputs(doc: Document) {
       if (!resume || input.parentElement?.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
       if (Array.from(input.labels ?? []).some((label) => !isHidden(label) && label.textContent?.trim())) return true;
       const trigger = input.previousElementSibling;
-      return trigger instanceof HTMLButtonElement && trigger.type === 'button' && !trigger.disabled &&
-        !isHidden(trigger) && /upload|attach|choose file|datei hinzufügen/i.test(trigger.textContent ?? '');
+      if (
+        trigger instanceof HTMLButtonElement && trigger.type === 'button' && !trigger.disabled &&
+        !isHidden(trigger) && /upload|attach|choose file|select file|datei hinzufügen/i.test(trigger.textContent ?? '')
+      ) return true;
+      for (let box = input.parentElement, depth = 0; box && depth < 3; box = box.parentElement, depth++) {
+        if (box.matches('form, body')) break;
+        if (box.querySelectorAll('input[type="file"]').length > 1) break;
+        const buttons = Array.from(box.querySelectorAll<HTMLButtonElement>('button')).filter(
+          (b) => b.type === 'button' && !b.disabled && !isHidden(b),
+        );
+        if (buttons.some((b) => /\b(?:upload|attach|choose file|select file|browse|datei hinzufügen)\b/i.test(b.textContent ?? ''))) {
+          return true;
+        }
+      }
+      return false;
     });
 }
 
-/** Writes the caller's saved file to the one résumé input in the named form. */
-export function attachSavedResume(doc: Document, form: number, resume: SavedResumeFile): ResumeAttachmentStatus {
+export interface ResumeAttachmentOutcome {
+  status: ResumeAttachmentStatus;
+  reasonCode?: ResumeAttachmentFailureCode;
+  reason?: string;
+}
+
+function collectResumeUploadAncestors(input: HTMLInputElement): Element[] {
+  const container =
+    input.closest('.field, [class*="upload" i], [class*="resume" i], [class*="file" i]') ?? input.parentElement;
+  const ancestors: Element[] = [];
+  for (let box: Element | null = container; box && !box.matches('form, body'); box = box.parentElement) {
+    if (box.querySelectorAll('input[type="file"]').length > 1) break;
+    ancestors.push(box);
+  }
+  return ancestors;
+}
+
+function evaluateResumeUploadState(
+  input: HTMLInputElement,
+  ancestors: Element[],
+  fileName: string,
+  fileSize: number,
+): ResumeAttachmentOutcome | null {
+  if (input.getAttribute('aria-invalid') === 'true') {
+    return { status: 'failed', reasonCode: 'portal_upload_rejected', reason: 'Portal marked resume input invalid.' };
+  }
+  const connectedBoxes = ancestors.filter((box) => box.isConnected && box.querySelectorAll('input[type="file"]').length <= 1);
+  for (const box of connectedBoxes) {
+    const alertEl = box.querySelector('[role="alert"], [class*="error" i]:not(input)');
+    const text = collapse(alertEl?.textContent);
+    if (
+      alertEl &&
+      (!(alertEl instanceof HTMLElement) || !isHidden(alertEl)) &&
+      text &&
+      /\b(?:invalid|unsupported|failed|error|rejected|too large)\b/i.test(text)
+    ) {
+      return { status: 'failed', reasonCode: 'portal_upload_rejected', reason: text };
+    }
+  }
+
+  const observed = input.files?.[0];
+  if (input.isConnected && observed?.name === fileName && observed.size === fileSize) {
+    return { status: 'attached' };
+  }
+
+  for (const box of connectedBoxes) {
+    if (
+      (box.textContent ?? '').includes(fileName) ||
+      Array.from(box.querySelectorAll('button')).some(
+        (b) => !isHidden(b) && /\b(?:remove|delete|clear)\b/i.test(`${b.textContent ?? ''} ${b.getAttribute('aria-label') ?? ''}`),
+      )
+    ) {
+      return { status: 'attached' };
+    }
+  }
+
+  return null;
+}
+
+function dispatchSavedResumeUpload(
+  doc: Document,
+  form: number,
+  resume: SavedResumeFile,
+):
+  | { immediate: ResumeAttachmentOutcome }
+  | { input: HTMLInputElement; ancestors: Element[]; file: File } {
   const matches = uploadInputs(doc).filter((entry) => entry.form === form && entry.resume);
-  const input = matches.length === 1 ? matches[0]?.input : undefined;
-  if (!input?.isConnected) return 'unavailable';
-  if (input.files?.length) return 'already_attached';
+  if (matches.length === 0) {
+    return { immediate: { status: 'unavailable', reasonCode: 'missing_file_input', reason: 'No matching resume file input found.' } };
+  }
+  const visible = matches.filter((entry) => !isHidden(entry.input));
+  const input = matches.length === 1 ? matches[0]?.input : visible.length === 1 ? visible[0]?.input : undefined;
+  if (!input) {
+    return { immediate: { status: 'unavailable', reasonCode: 'ambiguous_upload_target', reason: 'Multiple resume inputs found in form.' } };
+  }
+  if (!input.isConnected) {
+    return { immediate: { status: 'unavailable', reasonCode: 'missing_file_input', reason: 'Resume input detached before upload.' } };
+  }
+  if (input.files?.length) return { immediate: { status: 'already_attached' } };
 
   const accepted = input.accept.toLowerCase().split(',').map((entry) => entry.trim()).filter(Boolean);
   const mime = resume.mimeType.toLowerCase();
@@ -573,22 +771,103 @@ export function attachSavedResume(doc: Document, form: number, resume: SavedResu
   if (accepted.length && !accepted.some((entry) =>
     entry.startsWith('.') ? name.endsWith(entry) :
       entry.endsWith('/*') ? mime.startsWith(entry.slice(0, -1)) : entry === mime,
-  )) return 'incompatible';
+  )) {
+    return {
+      immediate: {
+        status: 'incompatible',
+        reasonCode: 'incompatible_file_type',
+        reason: `Portal accepts ${input.accept || 'other file types'}, not ${resume.filename}.`,
+      },
+    };
+  }
+
+  let bytes: Uint8Array<ArrayBuffer>;
+  try {
+    bytes = Uint8Array.from(atob(resume.base64), (char) => char.charCodeAt(0));
+  } catch {
+    return { immediate: { status: 'failed', reasonCode: 'invalid_document_data', reason: 'Saved resume payload is corrupt base64.' } };
+  }
+  if (!bytes.length) {
+    return { immediate: { status: 'failed', reasonCode: 'invalid_document_data', reason: 'Saved resume file is empty.' } };
+  }
+
+  const ancestors = collectResumeUploadAncestors(input);
 
   try {
-    const bytes = Uint8Array.from(atob(resume.base64), (char) => char.charCodeAt(0));
-    if (!bytes.length) return 'failed';
     const file = new File([bytes], resume.filename, { type: mime });
     const transfer = new DataTransfer();
     transfer.items.add(file);
     input.files = transfer.files;
     input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
-    const observed = input.files?.[0];
-    return input.isConnected && observed?.name === file.name && observed.size === file.size ? 'attached' : 'failed';
+    return { input, ancestors, file };
   } catch {
-    return 'failed';
+    return {
+      immediate: {
+        status: 'failed',
+        reasonCode: 'file_assignment_failed',
+        reason: 'Browser blocked programmatic DataTransfer assignment.',
+      },
+    };
   }
+}
+
+/**
+ * Attaches the caller's saved file to the one résumé input in the named form
+ * with explicit verification and granular failure diagnostics.
+ */
+export function attachSavedResumeDetailed(
+  doc: Document,
+  form: number,
+  resume: SavedResumeFile,
+): ResumeAttachmentOutcome {
+  const prepared = dispatchSavedResumeUpload(doc, form, resume);
+  if ('immediate' in prepared) return prepared.immediate;
+  return (
+    evaluateResumeUploadState(prepared.input, prepared.ancestors, prepared.file.name, prepared.file.size) ?? {
+      status: 'failed',
+      reasonCode: 'file_assignment_failed',
+      reason: 'Portal cleared or ignored programmatic file assignment.',
+    }
+  );
+}
+
+/**
+ * Async variant for live portals (such as Greenhouse) that unmount the `<input type="file">`
+ * on `change` and asynchronously render the attached filename chip after upload completes.
+ */
+export async function attachSavedResumeVerified(
+  doc: Document,
+  form: number,
+  resume: SavedResumeFile,
+  timeoutMs = 2500,
+): Promise<ResumeAttachmentOutcome> {
+  const prepared = dispatchSavedResumeUpload(doc, form, resume);
+  if ('immediate' in prepared) return prepared.immediate;
+
+  const { input, ancestors, file } = prepared;
+  const check = () => evaluateResumeUploadState(input, ancestors, file.name, file.size);
+  const initial = check();
+  if (initial) return initial;
+
+  const budget = input.isConnected ? Math.min(timeoutMs, 450) : timeoutMs;
+  const deadline = Date.now() + budget;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const current = check();
+    if (current) return current;
+  }
+
+  return {
+    status: 'failed',
+    reasonCode: 'file_assignment_failed',
+    reason: 'Portal cleared or ignored programmatic file assignment.',
+  };
+}
+
+/** Writes the caller's saved file to the one résumé input in the named form. */
+export function attachSavedResume(doc: Document, form: number, resume: SavedResumeFile): ResumeAttachmentStatus {
+  return attachSavedResumeDetailed(doc, form, resume).status;
 }
 
 const shadowScopes = new WeakMap<ShadowRoot, number>();
@@ -655,16 +934,21 @@ function describeQuestion({ label, controls, helperText, widgetType }: Question,
     // asterisk in the question's text.
     required: controls.some((c) => ('required' in c && c.required) || c.getAttribute('aria-required') === 'true') || /\*\s*$/.test(label),
     value: 'value' in el && typeof el.value === 'string' && !booleanButtons ? el.value :
-      el.matches(EDITOR) ? el.textContent ?? '' : '',
+      el.matches(EDITOR) ? el.textContent ?? '' :
+      el.getAttribute('role') === 'spinbutton' ? (el.getAttribute('aria-valuenow') ?? collapse(el.textContent)) : '',
     combo: isComboWidget(el),
-    userEdited: controls.some(isUserEdited),
+    userEdited: controls.some((c) => isUserEdited(c)),
   };
   const resolvedHelper = helperText ?? extractHelperText(el, label);
   if (resolvedHelper) field.helperText = resolvedHelper;
   const placeholder = extractPlaceholder(el);
   if (placeholder) field.placeholder = placeholder;
   const section = extractSection(el, label);
-  if (section) field.section = section;
+  if (section) {
+    field.section = section;
+    const sectionIndex = adapterSectionRepeatIndex(el, section);
+    if (sectionIndex !== undefined) field.sectionIndex = sectionIndex;
+  }
   const invalid = fieldError(el);
   if (invalid) field.invalid = invalid;
 
@@ -686,7 +970,7 @@ function describeQuestion({ label, controls, helperText, widgetType }: Question,
   } else if (choiceType(el)) {
     // A lone box's value attribute is "on" whether or not it is ticked; the answer is
     // its state, read back the way `fillField` writes it.
-    field.value = choiceChecked(el) ? 'Yes' : '';
+    field.value = choiceChecked(el) ? 'Yes' : confirmedUnchecked.has(el) ? 'No' : '';
   } else if (el instanceof HTMLSelectElement) {
     if (el.multiple) field.multiple = true;
     field.options = Array.from(el.options).filter(isSelectableOption).map((o) => collapse(o.textContent));
@@ -713,17 +997,22 @@ function isSelectableOption(option: HTMLOptionElement): boolean {
     !isChoicePlaceholder(collapse(option.textContent));
 }
 
+const DATE_FORMAT_HINT_PATTERN =
+  /\b(?:MM\s*\/\s*DD\s*\/\s*YYYY|DD\s*\/\s*MM\s*\/\s*YYYY|YYYY\s*-\s*MM\s*-\s*DD|MM\s*\/\s*YYYY|YYYY\s*-\s*MM)\b/i;
+
 function verifyWrittenValue(
   after: FormField,
   expectedAnswer: string,
   choices?: string[],
 ): { ok: boolean; verifiedValue: string; error?: string } {
   const observed = after.value;
+  if (after.invalid) return { ok: false, verifiedValue: observed, error: after.invalid };
   if (choices?.length) {
-    const ok = observed.trim() !== '';
-    return ok
+    const normObs = normalizeLabel(observed);
+    const missing = choices.filter((choice) => !normObs.includes(normalizeLabel(choice)));
+    return missing.length === 0 && observed.trim() !== ''
       ? { ok: true, verifiedValue: observed }
-      : { ok: false, verifiedValue: observed, error: 'Selected choices were not retained in DOM' };
+      : { ok: false, verifiedValue: observed, error: `Selected choices not retained: ${missing.join(', ') || 'empty'}` };
   }
   if (after.widgetType === 'checkbox') {
     const want = binaryChoice(expectedAnswer);
@@ -733,7 +1022,7 @@ function verifyWrittenValue(
         : { ok: false, verifiedValue: observed, error: 'Checkbox did not remain checked' };
     }
     if (want === false) {
-      return observed === ''
+      return (observed === '' || observed === 'No')
         ? { ok: true, verifiedValue: observed }
         : { ok: false, verifiedValue: observed, error: 'Checkbox did not remain unchecked' };
     }
@@ -741,12 +1030,45 @@ function verifyWrittenValue(
   if (expectedAnswer.trim() && observed.trim() === '') {
     return { ok: false, verifiedValue: observed, error: 'Control value remained empty after write' };
   }
-  if (after.widgetType === 'text' || after.widgetType === 'textarea') {
-    if (observed.trim() !== expectedAnswer.trim()) {
+  if (after.widgetType === 'date') {
+    const expectedNorm = normalizeDateForInput(expectedAnswer, after.type, `${after.placeholder ?? ''} ${after.helperText ?? ''}`) ?? expectedAnswer.trim();
+    if (observed.trim() !== expectedNorm && observed.trim() !== expectedAnswer.trim()) {
       return {
         ok: false,
         verifiedValue: observed,
-        error: `DOM value mismatch: expected "${expectedAnswer.trim()}", got "${observed.trim()}"`,
+        error: `Date value mismatch: expected "${expectedNorm}", got "${observed.trim()}"`,
+      };
+    }
+  }
+  if (after.widgetType === 'select' || after.widgetType === 'radio' || after.widgetType === 'boolean_buttons') {
+    const matched =
+      normalizeLabel(observed) === normalizeLabel(expectedAnswer) ||
+      matchChoice(expectedAnswer, observed, after.label);
+    if (!matched && expectedAnswer.trim()) {
+      return {
+        ok: false,
+        verifiedValue: observed,
+        error: `Selection mismatch: expected "${expectedAnswer.trim()}", got "${observed.trim()}"`,
+      };
+    }
+  }
+  if (after.widgetType === 'text' || after.widgetType === 'textarea') {
+    const formatHint = `${after.placeholder ?? ''} ${after.helperText ?? ''}`.trim();
+    const expectedText =
+      after.widgetType === 'text' && DATE_FORMAT_HINT_PATTERN.test(formatHint)
+        ? (normalizeDateForInput(expectedAnswer, 'text', formatHint) ?? expectedAnswer.trim())
+        : expectedAnswer.trim();
+    const isPhone = after.widgetType === 'text' && (after.type === 'tel' || matchFieldKey(after.label) === 'phone');
+    const matchesPhone = isPhone && (() => {
+      const obsDigits = observed.replace(/[^\d+]/g, '');
+      const expDigits = expectedText.replace(/[^\d+]/g, '');
+      return Boolean(obsDigits) && (obsDigits === expDigits || obsDigits.replace(/^\+/, '') === expDigits.replace(/^\+/, ''));
+    })();
+    if (observed.trim() !== expectedText && !matchesPhone) {
+      return {
+        ok: false,
+        verifiedValue: observed,
+        error: `DOM value mismatch: expected "${expectedText}", got "${observed.trim()}"`,
       };
     }
   }
@@ -775,7 +1097,7 @@ export function fillByLabel(doc: Document, fills: LabelFill[]): FillOutcome[] {
   const unfillable = unfillableLabels(doc);
   const questionByFieldId = questionsById(doc, questions, forms);
 
-  return fills.map(({ fieldId, label, value, form, onlyEmpty, choices, requiresReview }) => {
+  return fills.map(({ fieldId, fieldFingerprint, label, value, form, onlyEmpty, choices, requiresReview }) => {
     const withId = fieldId ? { fieldId } : {};
     if (requiresReview) {
       return { ...withId, label, status: 'not_fillable' as const, verificationError: 'Requires manual review' };
@@ -784,28 +1106,10 @@ export function fillByLabel(doc: Document, fills: LabelFill[]): FillOutcome[] {
     let question: Question | undefined;
     if (fieldId) {
       const byId = questionByFieldId.get(fieldId);
-      // IDs are recomputed from the live DOM at fill time. A conditional field
-      // appearing or disappearing can hand its id to another question, so the
-      // label is a required part of the address — never write a planned value
-      // into a question the plan did not name. If the old id disappeared
-      // altogether (e.g. dynamic id re-render), fall back to scoped label lookup.
-      if (byId && normalizeLabel(byId.label) === normalizeLabel(label)) {
-        question = byId;
-      } else if (!byId) {
-        const resolved = findQuestion(unfillable, questions, forms, label, form);
-        if ('found' in resolved) {
-          question = resolved.found;
-        } else {
-          return { ...withId, label, status: resolved.miss };
-        }
-      } else {
-        const miss = findQuestion(unfillable, questions, forms, label, form);
-        return {
-          ...withId,
-          label,
-          status: 'miss' in miss ? miss.miss : ('not_found' as const),
-        };
+      if (!byId || normalizeLabel(byId.label) !== normalizeLabel(label)) {
+        return { ...withId, label, status: 'not_found' as const };
       }
+      question = byId;
     } else {
       const resolved = findQuestion(unfillable, questions, forms, label, form);
       if ('miss' in resolved) return { label, status: resolved.miss };
@@ -813,7 +1117,11 @@ export function fillByLabel(doc: Document, fills: LabelFill[]): FillOutcome[] {
     }
 
     const before = describeQuestion(question, 0, forms);
-    if (before.userEdited || (onlyEmpty && before.value.trim())) {
+    const liveFingerprint = computeControlFingerprint(question.controls[0], before);
+    if (fieldFingerprint && liveFingerprint !== fieldFingerprint) {
+      return { ...withId, label, status: 'not_found' as const, verificationError: 'Control fingerprint changed after planning' };
+    }
+    if (isUserEdited(question.controls[0], liveFingerprint) || before.userEdited || (onlyEmpty && before.value.trim())) {
       return { ...withId, label, status: 'not_fillable' as const };
     }
     if (question.controls.length === 1 && isComboWidget(question.controls[0])) {
@@ -822,6 +1130,9 @@ export function fillByLabel(doc: Document, fills: LabelFill[]): FillOutcome[] {
     if (choices) {
       const applied = applyExactChoices(question, choices);
       if (!applied) return { ...withId, label, status: 'no_option' as const };
+      if (question.controls.some((control) => !control.isConnected)) {
+        return { ...withId, label, status: 'not_found' as const, verificationError: 'Control was replaced during fill' };
+      }
       const after = describeQuestion(question, 0, forms);
       const verified = verifyWrittenValue(after, choices.join(', '), choices);
       if (!verified.ok) {
@@ -843,6 +1154,9 @@ export function fillByLabel(doc: Document, fills: LabelFill[]): FillOutcome[] {
     const answer = needsNumber(question, label) ? (numericAnswer(value) ?? value) : value;
     const applied = answerQuestion(question, answer);
     if (!applied) return { ...withId, label, status: 'no_option' as const };
+    if (question.controls.some((control) => !control.isConnected)) {
+      return { ...withId, label, status: 'not_found' as const, verificationError: 'Control was replaced during fill' };
+    }
     const after = describeQuestion(question, 0, forms);
     const verified = verifyWrittenValue(after, answer);
     if (!verified.ok) {
@@ -854,6 +1168,7 @@ export function fillByLabel(doc: Document, fills: LabelFill[]): FillOutcome[] {
         verificationError: verified.error,
       };
     }
+    if (after.widgetType === 'checkbox' && binaryChoice(answer) === false) confirmedUnchecked.add(question.controls[0]);
     return {
       ...withId,
       label,
@@ -888,7 +1203,9 @@ function applyExactChoices({ controls }: Question, choices: string[]): boolean {
     return exact.length ? exact : controls.filter((control) => normalizeLabel(extractLabel(control)) === normalizeLabel(choice));
   });
   if (matches.some((options) => options.length !== 1)) return false;
-  return matches.flat().every((control) => fillField(control, 'true'));
+  const selected = new Set(matches.flat());
+  if (![...selected].every((control) => fillField(control, 'true'))) return false;
+  return controls.every((control) => (isButtons ? isBooleanButtonSelected(control as HTMLButtonElement) : choiceChecked(control)) === selected.has(control));
 }
 
 /** The page's own verdict that a control's answer is wrong, as its message; '' when none. */
@@ -1088,6 +1405,103 @@ function startsWithOption(value: string, option: string): boolean {
   return tail === '' || /^\s*,/.test(tail);
 }
 
+const MONTH_NAMES = new Map(
+  ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].map((m, idx) => [
+    m,
+    String(idx + 1).padStart(2, '0'),
+  ]),
+);
+
+type ParsedDateParts = { year: string; month?: string; day?: string };
+
+function parseDateParts(raw: string): ParsedDateParts | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const isoFull = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})(?:T.*)?$/);
+  if (isoFull) return { year: isoFull[1]!, month: isoFull[2]!, day: isoFull[3]! };
+  const isoMonth = trimmed.match(/^(\d{4})-(\d{2})$/);
+  if (isoMonth) return { year: isoMonth[1]!, month: isoMonth[2]! };
+  const yearOnly = trimmed.match(/^(\d{4})$/);
+  if (yearOnly) return { year: yearOnly[1]! };
+  const slashFull = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (slashFull) {
+    const [, first = '', second = '', yyyy = ''] = slashFull;
+    const f = Number(first);
+    const s = Number(second);
+    // Preserve DMY when first > 12, otherwise interpret standard MM/DD/YYYY.
+    const month = f > 12 ? second.padStart(2, '0') : first.padStart(2, '0');
+    const day = f > 12 ? first.padStart(2, '0') : second.padStart(2, '0');
+    if (Number(month) >= 1 && Number(month) <= 12 && Number(day) >= 1 && Number(day) <= 31 && s >= 1) {
+      return { year: yyyy, month, day };
+    }
+  }
+  const slashMonth = trimmed.match(/^(\d{1,2})\/(\d{4})$/);
+  if (slashMonth) {
+    const [, mm = '', yyyy = ''] = slashMonth;
+    if (Number(mm) >= 1 && Number(mm) <= 12) return { year: yyyy, month: mm.padStart(2, '0') };
+  }
+  const monthDayYear = trimmed.match(/^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$/);
+  if (monthDayYear) {
+    const [, mon = '', dd = '', yyyy = ''] = monthDayYear;
+    const mm = MONTH_NAMES.get(mon.slice(0, 3).toLowerCase());
+    if (mm) return { year: yyyy, month: mm, day: dd.padStart(2, '0') };
+  }
+  const dayMonthYear = trimmed.match(/^(\d{1,2})\s+([A-Za-z]+),?\s+(\d{4})$/);
+  if (dayMonthYear) {
+    const [, dd = '', mon = '', yyyy = ''] = dayMonthYear;
+    const mm = MONTH_NAMES.get(mon.slice(0, 3).toLowerCase());
+    if (mm) return { year: yyyy, month: mm, day: dd.padStart(2, '0') };
+  }
+  const monthText = trimmed.match(/^([A-Za-z]+)\s+(\d{4})$/);
+  if (monthText) {
+    const [, mon = '', yyyy = ''] = monthText;
+    const mm = MONTH_NAMES.get(mon.slice(0, 3).toLowerCase());
+    if (mm) return { year: yyyy, month: mm };
+  }
+  return null;
+}
+
+/**
+ * Formats a confirmed date string for native or masked date inputs strictly using
+ * components actually present in `raw`. Never synthesizes a missing month or day.
+ */
+export function normalizeDateForInput(raw: string, type: string, formatHint = ''): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return trimmed;
+  const parts = parseDateParts(trimmed);
+  if (!parts) return type === 'date' || type === 'month' ? null : trimmed;
+
+  if (type === 'date') {
+    if (!parts.month || !parts.day) return null;
+    return `${parts.year}-${parts.month}-${parts.day}`;
+  }
+  if (type === 'month') {
+    if (!parts.month) return null;
+    return `${parts.year}-${parts.month}`;
+  }
+
+  const hint = formatHint.toUpperCase();
+  if (/\bDD\s*\/\s*MM\s*\/\s*YYYY\b/.test(hint)) {
+    return parts.month && parts.day ? `${parts.day}/${parts.month}/${parts.year}` : null;
+  }
+  if (/\bMM\s*\/\s*DD\s*\/\s*YYYY\b/.test(hint)) {
+    return parts.month && parts.day ? `${parts.month}/${parts.day}/${parts.year}` : null;
+  }
+  if (/\bYYYY\s*-\s*MM\s*-\s*DD\b/.test(hint)) {
+    return parts.month && parts.day ? `${parts.year}-${parts.month}-${parts.day}` : null;
+  }
+  if (/\bMM\s*\/\s*YYYY\b/.test(hint)) {
+    return parts.month ? `${parts.month}/${parts.year}` : null;
+  }
+  if (/\bYYYY\s*-\s*MM\b/.test(hint)) {
+    return parts.month ? `${parts.year}-${parts.month}` : null;
+  }
+  if (/\bYYYY\b/.test(hint) && !/\bM{2}\b|\bD{2}\b/.test(hint)) {
+    return parts.year;
+  }
+  return trimmed;
+}
+
 /** Writes one control, dispatching native events. Returns false if unfillable. */
 function fillField(el: Fillable, value: string, label = ''): boolean {
   const type = choiceType(el);
@@ -1108,6 +1522,22 @@ function fillField(el: Fillable, value: string, label = ''): boolean {
     return true;
   }
   if (el instanceof HTMLSelectElement) {
+    if (el.multiple) {
+      const wanted = value.split(',').map((part) => part.trim()).filter(Boolean);
+      if (!wanted.length) return false;
+      const selectable = Array.from(el.options).filter(isSelectableOption);
+      const picked: HTMLOptionElement[] = [];
+      for (const item of wanted) {
+        const hits = selectable.filter(
+          (o) => matchChoice(item, collapse(o.textContent), label) || normalizeLabel(o.value) === normalizeLabel(item),
+        );
+        if (hits.length === 1 && hits[0] && !picked.includes(hits[0])) picked.push(hits[0]);
+      }
+      if (!picked.length) return false;
+      for (const opt of selectable) opt.selected = picked.includes(opt);
+      dispatchNative(el);
+      return picked.every((opt) => opt.selected);
+    }
     const matches = Array.from(el.options).filter(
       (o) =>
         isSelectableOption(o) && (matchChoice(value, collapse(o.textContent), label) ||
@@ -1126,8 +1556,29 @@ function fillField(el: Fillable, value: string, label = ''): boolean {
     el.dispatchEvent(new Event('change', { bubbles: true }));
     return el.isConnected;
   }
+  if (el.getAttribute('role') === 'spinbutton' && !(el instanceof HTMLInputElement)) {
+    const digits = value.trim();
+    if (!digits) return false;
+    el.setAttribute('aria-valuenow', digits);
+    el.setAttribute('aria-valuetext', digits);
+    el.textContent = digits;
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: digits }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return el.isConnected;
+  }
   if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return false;
-  setNativeValue(el, value);
+  let finalValue: string | null = value;
+  if (el instanceof HTMLInputElement && (el.type === 'date' || el.type === 'month')) {
+    finalValue = normalizeDateForInput(value, el.type);
+    if (finalValue === null) return false;
+  } else if (el instanceof HTMLInputElement && (el.type === 'text' || !el.type)) {
+    const formatHint = `${el.placeholder || ''} ${el.getAttribute('aria-placeholder') || ''} ${extractHelperText(el, label)}`.trim();
+    if (DATE_FORMAT_HINT_PATTERN.test(formatHint)) {
+      finalValue = normalizeDateForInput(value, 'text', formatHint);
+      if (finalValue === null) return false;
+    }
+  }
+  setNativeValue(el, finalValue);
   return true;
 }
 
@@ -1152,10 +1603,17 @@ function dispatchNative(el: Fillable): void {
 
 /** The autofill profile as the label-keyed values `planLabelFills` fills from. */
 export function profileToValues(p: AutofillProfile): Record<string, string> {
+  const prefName = p.preferred_name?.trim() ?? '';
+  const prefTokens = prefName ? prefName.split(/\s+/).filter(Boolean) : [];
+  const prefFirst = p.preferred_first_name?.trim() || (prefTokens.length >= 1 ? prefTokens[0] ?? '' : '');
+  const prefLast = p.preferred_last_name?.trim() || (prefTokens.length > 1 ? prefTokens.slice(1).join(' ') : '');
   return {
     fullName: p.full_name,
     firstName: p.first_name,
     lastName: p.last_name,
+    preferredName: prefName,
+    preferredFirstName: prefFirst,
+    preferredLastName: prefLast,
     email: p.email,
     phone: p.phone,
     city: p.location,

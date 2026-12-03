@@ -41,21 +41,29 @@ src/
       webhooks/         process-task (pg_net worker), application-submitted
     auth/               OAuth/callback/confirmation routes
     dashboard/          candidates/, submissions/, outside-jobs/ (plus legacy routes)
-  components/           React + Tailwind v4 + @base-ui/react UI
+  components/           Domain React UI (auth/, candidate/, jobs/, layout/,
+                        profile/, submissions/, ui/ primitives)
   hooks/                use-application-realtime.ts, use-user-profile.ts, etc.
   lib/
     ai/                 Autofill orchestrator, planner, chooser, grounded validator,
                         Vercel AI SDK client, AES-GCM encryption, SSRF guard
     auth/               require-profile, candidate-ownership, oauth-registration
-    candidate/          experience.ts, answerbank.ts, resumeextract.ts
+    candidate/          candidates, candidate-input, experience, answerbank,
+                        resumeextract, candidate-resume-export
     capture/            Snapshot validation, applied-resume, CORS/extension auth helpers
     db/                 admin.ts (service role), timing.ts
     extension-answers/  Saved answers & candidate context assembly
     identity/           userprofile.ts (slugs, countries, derived location)
     ingest/             screeninganswers.ts (typed screening schema & validation)
-    jobs/               applications.ts, application-state.ts, normalize.ts, skills-extractor.ts
+    jobs/               applications, application-state, normalize, public-directory,
+                        skills-extractor
     profile/            profile-store.ts, resume-parser.ts, countries.ts
     resumes/            upload, extraction, job-match, repository
+    shared/             api-client, clean-field-label, docx-export, html-sanitizer,
+                        rate-limit
+    submissions/        submissions, submission-store, candidate-match, rtr-id,
+                        rtr-dates, rtr-metadata
+    supabase/           client, server, middleware
     tasks/              handlers.ts (resume_extract, application_answers, etc.)
     v1/                 auth.ts (Bearer/extension_credentials/cookie resolution)
 supabase/

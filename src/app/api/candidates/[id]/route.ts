@@ -1,7 +1,7 @@
 import { protectedRoute } from '@/lib/http/protected-route';
 import { database, checkDb, CaptureError } from '@/lib/db/admin';
 import { candidateAccess } from '@/lib/resumes/repository';
-import { candidateInput, candidatePayload } from '@/lib/candidate-input';
+import { candidateInput, candidatePayload } from '@/lib/candidate/candidate-input';
 import { z } from 'zod';
 type Context = { params: Promise<{ id: string }> };
 export async function GET(request: Request, context: Context) {

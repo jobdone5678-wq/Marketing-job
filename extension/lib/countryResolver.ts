@@ -10,25 +10,42 @@ export interface ResolveCountryOptions {
   stateHint?: string;
 }
 
-export const US_STATE_CODES: ReadonlySet<string> = new Set([
-  'AL', 'AK', 'AZ', 'AR', 'CA', 'CO', 'CT', 'DE', 'FL', 'GA',
-  'HI', 'ID', 'IL', 'IN', 'IA', 'KS', 'KY', 'LA', 'ME', 'MD',
-  'MA', 'MI', 'MN', 'MS', 'MO', 'MT', 'NE', 'NV', 'NH', 'NJ',
-  'NM', 'NY', 'NC', 'ND', 'OH', 'OK', 'OR', 'PA', 'RI', 'SC',
-  'SD', 'TN', 'TX', 'UT', 'VT', 'VA', 'WA', 'WV', 'WI', 'WY',
-  'DC',
-]);
+export const US_STATE_NAME_BY_CODE: Readonly<Record<string, string>> = {
+  AL: 'alabama', AK: 'alaska', AZ: 'arizona', AR: 'arkansas', CA: 'california',
+  CO: 'colorado', CT: 'connecticut', DE: 'delaware', FL: 'florida', GA: 'georgia',
+  HI: 'hawaii', ID: 'idaho', IL: 'illinois', IN: 'indiana', IA: 'iowa',
+  KS: 'kansas', KY: 'kentucky', LA: 'louisiana', ME: 'maine', MD: 'maryland',
+  MA: 'massachusetts', MI: 'michigan', MN: 'minnesota', MS: 'mississippi', MO: 'missouri',
+  MT: 'montana', NE: 'nebraska', NV: 'nevada', NH: 'new hampshire', NJ: 'new jersey',
+  NM: 'new mexico', NY: 'new york', NC: 'north carolina', ND: 'north dakota', OH: 'ohio',
+  OK: 'oklahoma', OR: 'oregon', PA: 'pennsylvania', RI: 'rhode island', SC: 'south carolina',
+  SD: 'south dakota', TN: 'tennessee', TX: 'texas', UT: 'utah', VT: 'vermont',
+  VA: 'virginia', WA: 'washington', WV: 'west virginia', WI: 'wisconsin', WY: 'wyoming',
+  DC: 'district of columbia',
+};
 
-const US_STATE_NAMES: ReadonlySet<string> = new Set([
-  'alabama', 'alaska', 'arizona', 'arkansas', 'california', 'colorado', 'connecticut',
-  'delaware', 'florida', 'georgia', 'hawaii', 'idaho', 'illinois', 'indiana', 'iowa',
-  'kansas', 'kentucky', 'louisiana', 'maine', 'maryland', 'massachusetts', 'michigan',
-  'minnesota', 'mississippi', 'missouri', 'montana', 'nebraska', 'nevada', 'new hampshire',
-  'new jersey', 'new mexico', 'new york', 'north carolina', 'north dakota', 'ohio',
-  'oklahoma', 'oregon', 'pennsylvania', 'rhode island', 'south carolina', 'south dakota',
-  'tennessee', 'texas', 'utah', 'vermont', 'virginia', 'washington', 'west virginia',
-  'wisconsin', 'wyoming', 'district of columbia',
-]);
+export const US_STATE_CODES: ReadonlySet<string> = new Set(Object.keys(US_STATE_NAME_BY_CODE));
+
+const US_STATE_NAMES: ReadonlySet<string> = new Set(Object.values(US_STATE_NAME_BY_CODE));
+
+function cleanStateToken(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\s*\([a-z]{2}\)$/i, '')
+    .replace(/^[a-z]{2}\s*[–—-]\s*/i, '')
+    .trim()
+    .toLowerCase();
+}
+
+export function statesEquivalent(a: string, b: string): boolean {
+  const normA = cleanStateToken(a);
+  const normB = cleanStateToken(b);
+  if (!normA || !normB) return false;
+  if (normA === normB) return true;
+  const fullA = US_STATE_NAME_BY_CODE[normA.toUpperCase()] ?? normA;
+  const fullB = US_STATE_NAME_BY_CODE[normB.toUpperCase()] ?? normB;
+  return fullA === fullB;
+}
 
 const COUNTRY_ALIASES: ReadonlyArray<[string, string]> = [
   ['us', 'us'],
@@ -140,11 +157,13 @@ function isUsState(raw: string): boolean {
   return US_STATE_NAMES.has(normalizeToken(trimmed));
 }
 
+const DIAL_CODE_SUFFIX = /\s*(?:\(\+\d[\d -]*\)|[–—-]?\s*\+\d[\d -]*)$/;
+
 function resolveCountryNameOrExplicitCode(
   token: string,
   allowAnyTwoLetterIso: boolean,
 ): string | undefined {
-  const trimmed = token.trim().replace(/\s*\(\+\d[\d -]*\)$/, '').trim();
+  const trimmed = token.trim().replace(DIAL_CODE_SUFFIX, '').trim();
   if (!trimmed) return undefined;
 
   const { codes, nameToCode } = getCountryVocab();
@@ -170,7 +189,7 @@ export function resolveCountryCode(
   opts?: ResolveCountryOptions,
 ): string | undefined {
   if (typeof raw !== 'string') return undefined;
-  const trimmed = raw.trim().replace(/\s*\(\+\d[\d -]*\)$/, '').trim();
+  const trimmed = raw.trim().replace(DIAL_CODE_SUFFIX, '').trim();
   if (!trimmed) return undefined;
 
   const fieldKind = opts?.fieldKind;

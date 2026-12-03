@@ -7,7 +7,7 @@ import {
   resumeRequestBody,
 } from '@/lib/extension-answers/candidate-context';
 import { approvedSavedAnswers } from '@/lib/extension-answers/saved-answers';
-import { checkRateLimit } from '@/lib/rate-limit';
+import { checkRateLimit } from '@/lib/shared/rate-limit';
 import { z } from 'zod';
 import { isAutofillProse, isPrivateAutofillField, isUrlField } from '@/lib/ai/autofill-field-safety';
 import { isUnreviewedResume } from '@/lib/candidate/confirmed-facts';
@@ -111,10 +111,14 @@ export async function PUT(request: Request) {
 
     const facts = candidate.confirmed_facts || {};
     const saved = (facts.saved_answers as Record<string, unknown>) || {};
-    // The database refreshes updated_at on every candidate write.
+    const nextVersion = typeof (candidate as { version?: number }).version === 'number'
+      ? (candidate as { version: number }).version + 1
+      : undefined;
+    // The database refreshes updated_at on every candidate write; bump version monotonically.
     const { data, error } = await database()
       .from('candidates')
       .update({
+        ...(nextVersion !== undefined ? { version: nextVersion } : {}),
         confirmed_facts: {
           ...facts,
           saved_answers: {

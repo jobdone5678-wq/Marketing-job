@@ -9,11 +9,12 @@
   import { normalizeLabel } from '../../lib/fieldKeys';
   import type { PlanItem } from '../../lib/applyPlan';
   import { runAutofill, saveChosenAnswers, type FillPanel, type AutofillDiagnostics } from '../../lib/formFill';
+  import type { AutofillDebugReport } from '../../lib/autofillDebug';
   import { FormPlan } from './formPlan.svelte';
   import { PageMatch } from './pageMatch.svelte';
   import { isApplicationPageUrl } from '../../lib/pageMatch';
   import { AppliedTracker, type CurrentTab } from './applied.svelte';
-  import { answersToOffer, type AnswerOffer } from '../../lib/answerOffer';
+  import { answersToOffer, missingProfileAnswersToOffer, type AnswerOffer } from '../../lib/answerOffer';
   import MatchTab from './MatchTab.svelte';
   import PanelHeader from './PanelHeader.svelte';
 
@@ -34,6 +35,7 @@
   let overrideFill = $state<((signal: AbortSignal) => Promise<void>) | null>(null);
   let autofillRefusal = $state<PlanRefused | null>(null);
   let autofillDiagnostics = $state<AutofillDiagnostics | null>(null);
+  let autofillDebugReport = $state<AutofillDebugReport | null>(null);
   let savingAnswers = $state(false);
 
   const pageMatch = new PageMatch((notice) => notices.push(notice));
@@ -41,7 +43,14 @@
   let currentTab = $state<CurrentTab>({ id: null, url: '' });
   const applied = new AppliedTracker(form, () => currentTab, (text) => notices.push(text));
   const asksApplied = $derived(applied.asks(autofilling));
-  const answerOffers = $derived(autofilling ? [] : answersToOffer(form.formFields, form.autofilled, form.prefilled));
+  const answerOffers = $derived(
+    autofilling
+      ? []
+      : [
+          ...missingProfileAnswersToOffer(form.formFields, form.autofilled, form.prefilled),
+          ...answersToOffer(form.formFields, form.autofilled, form.prefilled),
+        ],
+  );
 
   $effect(() => { pageMatch.keepCard = form.easyApply; });
   $effect(() => {
@@ -64,15 +73,22 @@
       if (info.status === 'complete' || info.url) refresh();
     };
     const onPageMessage = (message: RuntimeMessage, sender: { tab?: { id?: number }; frameId?: number }) => {
-      if (!user || sender.tab?.id !== currentTab.id) return;
-      if (message.kind === 'FORM_CHANGED') void refreshPlan();
-      if (message.kind === 'APPLICATION_SUBMITTING' && typeof sender.tab?.id === 'number') {
-        applied.noteSubmitting(sender.tab.id, sender.frameId ?? 0, message.form, message.page, message.answers);
+      if (!user) return;
+      if (message.kind === 'CAPTURE_STATE_CHANGED') {
+        void applied.sync();
+        return;
       }
+      if (message.kind === 'PROFILE_UPDATED') {
+        void refreshPlan();
+        return;
+      }
+      if (sender.tab?.id !== currentTab.id) return;
+      if (message.kind === 'FORM_CHANGED') void refreshPlan();
     };
     const onFocus = () => {
       if (!user) return;
       void refreshPlan();
+      void applied.sync();
       if (!settingsBusy) void syncSettings();
     };
     browser.tabs.onActivated.addListener(refresh);
@@ -129,6 +145,7 @@
       const account = token ? await fetchMe(token) : null;
       if (auth !== authGeneration || !account) return;
       user = account;
+      applied.authChanged();
       reloadPage();
       void syncSettings();
     } catch (error) {
@@ -148,6 +165,7 @@
       if (!account) throw new Error('Signed in, but could not load your account.');
       user = account;
       track('sign_in');
+      applied.authChanged();
       reloadPage();
       void syncSettings();
     } catch (error) {
@@ -175,6 +193,7 @@
     authBusy = true;
     try {
       await signOut();
+      applied.authChanged();
     } finally {
       if (auth === authGeneration) authBusy = false;
     }
@@ -227,6 +246,8 @@
     known: (label) => form.autofilled.add(normalizeLabel(label)),
     refused: (error) => (autofillRefusal = error),
     diagnostics: (report) => (autofillDiagnostics = report),
+    lifecycleReport: (report) => form.setLifecycleReport(report),
+    debugReport: (report) => (autofillDebugReport = report),
     walk: {
       filling: (label) => (form.fillingLabel = label),
       stopped: () => walkStop,
@@ -241,6 +262,7 @@
     walkStop = false;
     autofillRefusal = null;
     autofillDiagnostics = null;
+    autofillDebugReport = null;
     const controller = new AbortController();
     fillController = controller;
     try {
@@ -263,7 +285,7 @@
   async function revealItem(item: PlanItem) {
     const reply = (await browser.runtime.sendMessage({
       kind: 'REVEAL_FIELD',
-      request: { label: item.label, frame: item.frame, form: item.form, focus: true },
+      request: { fieldId: item.fieldId, label: item.label, frame: item.frame, form: item.form, focus: true },
     } satisfies RuntimeMessage)) as RuntimeMessage | undefined;
     if (reply?.kind === 'REVEAL_RESULT' && !reply.found) {
       notices.push(`"${item.label}" is no longer on this page — the form may have moved on.`);
@@ -319,12 +341,16 @@
     savingApplication={applied.saving}
     onConfirmApplication={(title, company) => applied.confirm(title, company)}
     onDismissApplication={() => applied.dismiss()}
+    captureQueue={applied.queue}
+    captureDiagnostics={applied.diagnostics}
+    onRetryCapture={(eventKey) => applied.retry(eventKey)}
     {autofilling}
     bind:walkStop
     {answerOffers}
     {savingAnswers}
     {autofillRefusal}
     {autofillDiagnostics}
+    {autofillDebugReport}
     {settingsBusy}
     hasOverrideFill={overrideFill !== null}
     onNotice={(text) => notices.push(text)}

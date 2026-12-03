@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { answersToOffer } from './answerOffer';
+import { answersToOffer, missingProfileAnswersToOffer } from './answerOffer';
 import { normalizeLabel } from './fieldKeys';
 import type { FramedField } from './protocol';
 
@@ -64,6 +64,16 @@ describe('answersToOffer', () => {
       new Set(),
     );
     expect(offers.map((o) => o.question)).toEqual(['Gender', 'Veteran status']);
+    expect(offers.map((o) => [o.target, o.profileKey])).toEqual([
+      ['demographics', 'gender'],
+      ['demographics', 'veteran'],
+    ]);
+    const ageOffers = answersToOffer([field('What is your current age?', '25–39 years old', { index: 4 })], new Set());
+    expect(ageOffers[0]).toMatchObject({
+      question: 'What is your current age?',
+      target: 'demographics',
+      profileKey: 'ageRange',
+    });
   });
 });
 
@@ -72,5 +82,40 @@ describe('answersToOffer prefill', () => {
     const offers = answersToOffer([field('Years of Python', '6')], new Set(), new Set(['years of python']));
     expect(offers[0]?.prefilled).toBe(true);
     expect(answersToOffer([field('Years of Python', '6')], new Set())[0]?.prefilled).toBeUndefined();
+  });
+
+  it('captures missing profile and screening fields entered by hand for saveback while excluding unsafe prompts', () => {
+    const offers = missingProfileAnswersToOffer(
+      [
+        field('Notice period', '30 days', { index: 0 }),
+        field('Desired salary', '150000', { index: 1 }),
+        field('Phone', '+1 555-0199', { index: 2 }),
+        field('Please solve CAPTCHA', 'ABCD', { index: 3 }),
+      ],
+      new Set(),
+    );
+    expect(offers).toEqual([
+      {
+        key: '0:0:noticePeriod',
+        question: 'Notice period',
+        answer: '30 days',
+        target: 'screening',
+        profileKey: 'noticePeriod',
+      },
+      {
+        key: '0:1:desiredSalary',
+        question: 'Desired salary',
+        answer: '150000',
+        target: 'screening',
+        profileKey: 'desiredSalary',
+      },
+      {
+        key: '0:2:phone',
+        question: 'Phone',
+        answer: '+1 555-0199',
+        target: 'profile',
+        profileKey: 'phone',
+      },
+    ]);
   });
 });

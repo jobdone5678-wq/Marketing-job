@@ -162,7 +162,7 @@ function fixture({
     '@/lib/candidate/confirmed-facts': { isUnreviewedResume },
     '@/lib/ai/ssrf-guard': { createSafeAgent: async (validatedUrl) => ({ validatedUrl }) },
     '@/lib/ai/ssrf-fetch-adapter': { createSsrfSafeFetch: () => providerFetch },
-    '@/lib/rate-limit': { checkRateLimit: () => ({ allowed: true }) },
+    '@/lib/shared/rate-limit': { checkRateLimit: () => ({ allowed: true }) },
     zod: { z },
     '@/lib/ai/provider-client': providerModule,
     '@/lib/candidate/experience': { listExperienceBank: async () => ({ atoms: experienceAtoms }) },

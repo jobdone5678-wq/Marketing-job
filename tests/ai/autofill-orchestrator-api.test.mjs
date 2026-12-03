@@ -1,9 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
-import ts from 'typescript';
 import {
   executePlan as planOnServer,
   executeChoose as chooseOnServer,
@@ -24,28 +21,11 @@ const USER_OTHER = '22222222-2222-4000-8000-222222222222';
 const CANDIDATE_OWNED = 'aaaaaaaa-aaaa-4000-8000-aaaaaaaaaaaa';
 const CANDIDATE_OTHER = 'bbbbbbbb-bbbb-4000-8000-bbbbbbbbbbbb';
 const dnsLookup = async () => [{ address: '8.8.8.8', family: 4 }];
+import { loadRouteModule } from '../helpers/module-loader.mjs';
+
 const executePlan = (request, actor, options) => planOnServer(request, actor, { dnsLookup, ...options });
 const executeChoose = (request, actor, options) => chooseOnServer(request, actor, { dnsLookup, ...options });
 const resolveProviderClient = (actor, options) => resolveOnServer(actor, { dnsLookup, ...options });
-
-function loadRouteModule(relPath, dependencies) {
-  const fileUrl = new URL(`../../${relPath}.ts`, import.meta.url);
-  const source = readFileSync(fileUrl, 'utf8');
-  const transpiled = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  const exports = {};
-  runInNewContext(transpiled, {
-    exports,
-    Response,
-    Request,
-    URL,
-    console,
-    Buffer,
-    require: (name) => dependencies[name],
-  });
-  return exports;
-}
 
 test('autofill orchestrator: server-enforced endpoints, feature flag, ownership & BYOK routing', async (t) => {
   const originalEnv = { ...process.env };
@@ -142,6 +122,7 @@ test('autofill orchestrator: server-enforced endpoints, feature flag, ownership 
         { id: 'salary', label: 'What are your annual salary expectations?', options: ['EUR 90,000 per year', 'USD 90,000 per year', 'USD 90,000 per month'] },
         { id: 'referral', label: 'How did you hear about us?', options: ['Company website', 'Referral'] },
         { id: 'experience', label: 'Do you have experience with React?', options: ['Yes', 'No'] },
+        { id: 'local', label: '', snapshotId: 's1', localDisposition: 'preserved' },
         { id: 'consent', label: 'Do you consent to the privacy policy?', options: ['Yes', 'No'] },
       ],
       answerBank: { [question]: 'Asana' },
@@ -151,6 +132,7 @@ test('autofill orchestrator: server-enforced endpoints, feature flag, ownership 
         ['age', 'No'], ['notice', '2 weeks'], ['tools', 'Jira'], ['auth', 'Yes'],
         ['salary', 'USD 90,000 per year'], ['referral', 'Company website'], ['experience', 'Yes'],
       ]);
+    assert.deepEqual(result.decisions.map(({ status }) => status), [...Array(7).fill('planned'), 'preserved', 'blocked']);
     const chosen = await executeChoose({
       candidateId: CANDIDATE_OWNED,
       question: { label: question, combo: true },
@@ -566,7 +548,7 @@ test('autofill orchestrator: server-enforced endpoints, feature flag, ownership 
       '@/lib/extension-answers/candidate-context': {
         extensionResumeActor: async () => mockActor,
       },
-      '@/lib/rate-limit': {
+      '@/lib/shared/rate-limit': {
         checkRateLimit: () => ({ allowed: true }),
       },
       '@/lib/ai/autofill-orchestrator': {
@@ -632,7 +614,7 @@ test('autofill orchestrator: server-enforced endpoints, feature flag, ownership 
       body: JSON.stringify({
         candidateId: CANDIDATE_OWNED,
         question: { label: 'Q' },
-        options: Array.from({ length: 201 }, (_, i) => `Option ${i}`),
+        options: Array.from({ length: 501 }, (_, i) => `Option ${i}`),
       }),
     }));
     assert.equal(oversizedChoose.status, 400);
@@ -1370,5 +1352,79 @@ test('autofill orchestrator: server-enforced endpoints, feature flag, ownership 
     } finally {
       process.env = savedEnv;
     }
+  });
+
+  await t.test('hydrates education & certifications from canonical confirmed_facts, preserves cleared boundaries, and avoids inventing January months', async () => {
+    const db = createMockDb(
+      {},
+      {},
+      {
+        [CANDIDATE_OWNED]: {
+          user_id: USER_OWNER,
+          full_name: 'Ada Lovelace',
+          education_history: [],
+          certifications: [],
+          confirmed_facts: {
+            education: [
+              { institution: 'Oxford University', degree: 'Bachelor of Science', major: 'Mathematics', year: '2020' },
+            ],
+            certifications: ['AWS Solutions Architect'],
+          },
+        },
+      },
+      {},
+      [],
+      [],
+    );
+    const result = await executePlan(
+      {
+        candidateId: CANDIDATE_OWNED,
+        fields: [
+          { id: 'school', label: 'University' },
+          { id: 'degree', label: 'Degree' },
+          { id: 'major', label: 'Major' },
+          { id: 'cert', label: 'Do you hold an AWS Solutions Architect certification?', type: 'radio', options: ['Yes', 'No'] },
+        ],
+      },
+      USER_OWNER,
+      { db, fetchFn: async () => assert.fail('Canonical education & certification facts should resolve deterministically') },
+    );
+    assert.equal(result.executableFills?.find((f) => f.fieldId === 'school')?.value, 'Oxford University');
+    assert.equal(result.executableFills?.find((f) => f.fieldId === 'degree')?.value, 'Bachelor of Science');
+    assert.equal(result.executableFills?.find((f) => f.fieldId === 'major')?.value, 'Mathematics');
+    assert.equal(result.executableFills?.find((f) => f.fieldId === 'cert')?.value, 'Yes');
+
+    // Explicitly cleared education/certifications must never resurrect from legacy columns or Experience Bank.
+    const clearedDb = createMockDb(
+      {},
+      {},
+      {
+        [CANDIDATE_OWNED]: {
+          user_id: USER_OWNER,
+          full_name: 'Ada Lovelace',
+          university_name: 'Legacy University',
+          education_history: [{ institution: 'Legacy University', degree: 'BSc', year: '2018' }],
+          certifications: ['Legacy Cert'],
+          confirmed_facts: {
+            explicitlyClearedFields: ['education', 'certifications'],
+          },
+        },
+      },
+    );
+    const clearedRes = await executePlan(
+      {
+        candidateId: CANDIDATE_OWNED,
+        fields: [
+          { id: 'school', label: 'University' },
+          { id: 'cert', label: 'Certifications' },
+        ],
+      },
+      USER_OWNER,
+      {
+        db: clearedDb,
+        fetchFn: async () => Response.json({ choices: [{ message: { content: '{"fills":[]}' } }] }),
+      },
+    );
+    assert.equal(clearedRes.executableFills?.length ?? 0, 0);
   });
 });

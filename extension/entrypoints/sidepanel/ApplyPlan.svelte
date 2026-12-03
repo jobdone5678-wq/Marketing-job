@@ -3,6 +3,7 @@
   import { Card } from 'nextkinhr-design-system';
   import type { ApplyPlan, PlanItem } from '../../lib/applyPlan';
   import type { AutofillDiagnostics } from '../../lib/formFill';
+  import { formatSanitizedDebugReport, type AutofillDebugReport } from '../../lib/autofillDebug';
   import { normalizeLabel } from '../../lib/fieldKeys';
 
   /**
@@ -29,6 +30,7 @@
     onReveal,
     onCancel,
     autofillDiagnostics = null,
+    autofillDebugReport = null,
   }: {
     plan: ApplyPlan;
     filling?: string | null;
@@ -36,29 +38,46 @@
     onReveal: (item: PlanItem) => void;
     onCancel: () => void;
     autofillDiagnostics: AutofillDiagnostics | null;
+    autofillDebugReport?: AutofillDebugReport | null;
   } = $props();
+
+  let copiedDebug = $state(false);
+  async function copyDebugReport() {
+    if (!autofillDebugReport || typeof navigator === 'undefined' || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(formatSanitizedDebugReport(autofillDebugReport));
+      copiedDebug = true;
+      setTimeout(() => {
+        copiedDebug = false;
+      }, 2000);
+    } catch {
+      copiedDebug = false;
+    }
+  }
 
   /** Field ids and normalised labels the last autofill could not complete. */
   let needsReview = $derived.by(() => {
     const report = autofillDiagnostics;
-    if (!report) return new Set<string>();
-    const ids = new Set<string>();
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local lookup map rebuilt per derivation
+    const ids = new Map<string, string>();
+    if (!report) return ids;
     for (const entry of [...report.requiresReview, ...report.unresolved]) {
-      if (entry.fieldId) ids.add(`id:${entry.fieldId}`);
-      if (entry.label) ids.add(`label:${normalizeLabel(entry.label)}`);
+      const key = entry.fieldId ? `id:${entry.fieldId}` : `label:${normalizeLabel(entry.label)}`;
+      ids.set(key, entry.reason || 'Review this question on the form.');
     }
     return ids;
   });
 
-  function reviewState(item: PlanItem): boolean {
-    return needsReview.has(`id:${item.fieldId}`) || needsReview.has(`label:${normalizeLabel(item.label)}`);
+  function reviewState(item: PlanItem) {
+    return !item.answered && (needsReview.get(`id:${item.frame}:${item.fieldId}`) || needsReview.get(`label:${normalizeLabel(item.label)}`));
   }
 
   /** What the icon says, for a reader that cannot see it — the icon itself is
    *  aria-hidden, so without this the state never reaches a screen reader. */
   function itemState(item: PlanItem): string {
     if (filling === item.label) return 'filling now';
-    if (reviewState(item)) return 'needs review — autofill could not complete this field';
+    const reason = reviewState(item);
+    if (reason) return reason;
     return item.answered ? 'answered' : 'not answered';
   }
 
@@ -115,7 +134,7 @@
               {/if}
             </span>
             <span class="label">{item.label}</span>
-            {#if reviewState(item)}<span class="review-tag">Review</span>{/if}
+            {#if reviewState(item)}<span class="review-tag" title={itemState(item)}>Review</span>{/if}
           </button>
         </li>
       {/each}
@@ -178,6 +197,30 @@
       {@render group('Required', required)}
       {@render group('Optional', optional, plan.optional ? `${plan.optional.answered}/${plan.optional.total}` : undefined)}
     </div>
+  {/if}
+  {#if autofillDebugReport && !walking}
+    <details class="debug-panel">
+      <summary class="debug-summary">
+        Diagnostics ({autofillDebugReport.domSummary.scopedQuestions} logical / {autofillDebugReport.domSummary.rawControls} raw)
+      </summary>
+      <div class="debug-body">
+        <div class="debug-stats">
+          <span>Run: <code>{autofillDebugReport.runId.slice(0, 8)}</code></span>
+          {#if autofillDebugReport.completionSummary}
+            <span>Req: {autofillDebugReport.completionSummary.requiredFilled}/{autofillDebugReport.completionSummary.requiredTotal} ({autofillDebugReport.completionSummary.requiredPercent}%)</span>
+            <span>New: {autofillDebugReport.completionSummary.newlyAutofilled}</span>
+            <span>Existing: {autofillDebugReport.completionSummary.preExistingFilled}</span>
+            <span>Review: {autofillDebugReport.completionSummary.requiresReview + autofillDebugReport.completionSummary.missingInformation}</span>
+          {/if}
+          <span>Plan: {autofillDebugReport.metrics.planningCoverage}%</span>
+          <span>Complete: {autofillDebugReport.metrics.overallFieldCompletionRate}%</span>
+          <span>Resume: {autofillDebugReport.resumeStatus.status}</span>
+        </div>
+        <button type="button" class="debug-copy" onclick={copyDebugReport}>
+          {copiedDebug ? 'Copied' : 'Copy Debug Report'}
+        </button>
+      </div>
+    </details>
   {/if}
 </Card>
 
@@ -418,6 +461,50 @@
 
   .label {
     min-width: 0;
+  }
+
+  .debug-panel {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+
+  .debug-summary {
+    cursor: pointer;
+    user-select: none;
+    font-weight: 500;
+  }
+
+  .debug-body {
+    margin-top: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .debug-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+  }
+
+  .debug-copy {
+    align-self: flex-start;
+    padding: 4px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--background);
+    color: var(--foreground);
+    font: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .debug-copy:hover {
+    background: var(--accent);
   }
 
   :global(.spin) {

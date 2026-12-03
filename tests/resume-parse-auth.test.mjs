@@ -28,7 +28,7 @@ function fixture({ signedIn = true, allowed = true, readRealFile = false } = {})
       protectedRoute: (_, handler) =>
         signedIn ? handler({ id: 'test-account' }) : Response.json({}, { status: 401 }),
     },
-    '@/lib/rate-limit': {
+    '@/lib/shared/rate-limit': {
       checkRateLimit(key) {
         rateKeys.push(key);
         return { allowed, resetInMs: 1250 };
@@ -39,6 +39,17 @@ function fixture({ signedIn = true, allowed = true, readRealFile = false } = {})
         parsed.push({ bytes, name, size });
         const rawText = readRealFile ? (await readResume(bytes, name)).text : 'Fixture';
         return { profile: { contacts: { fullName: 'Fixture Candidate' } }, rawText };
+      },
+    },
+    '@/lib/resumes/upload': {
+      async storeCandidateResumeBytes({ filename }) {
+        return {
+          documentId: 'doc-fixture-1',
+          taskId: null,
+          contentHash: `hash-${filename}`,
+          objectPath: `test-account/doc-fixture-1/${filename}`,
+          deduplicated: false,
+        };
       },
     },
     '@/lib/resumes/validation': { MAX_RESUME_BYTES, ResumeReadError },

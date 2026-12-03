@@ -127,6 +127,7 @@ export async function chooseComboboxOption(
     ...upstreamLocation,
   };
   const confirmed = uniqueConfirmedChoice(options, facts, descriptor);
+  if (confirmed?.requiresReview) return { choice: null, reason: 'This choice requires candidate review' };
   if (confirmed) return confirmed;
 
   if (fastChoice) {
@@ -145,7 +146,7 @@ export async function chooseComboboxOption(
       if (chosen !== undefined) {
         const matches = options.filter((option) => option === chosen);
         const grounding = validateGroundedAnswer(chosen, facts, descriptor);
-        return matches.length === 1 && grounding.valid && grounding.action === 'fill'
+        return matches.length === 1 && grounding.valid && grounding.action === 'fill' && !grounding.requiresReview
           ? { choice: chosen, evidenceIds: grounding.evidenceIds }
           : { choice: null, reason: 'Choice provider did not return a uniquely grounded option' };
       }
@@ -156,6 +157,12 @@ export async function chooseComboboxOption(
   // non-demographic field must never serialise demographics.* (or any other
   // unrelated category) into the provider payload.
   const profile = factsToProfileObject(facts, [{ ...question, options }]);
+  if (options.length > 50 && Object.keys(profile).length === 0 && !upstreamLocation.resolvedCountryCode) {
+    return {
+      choice: null,
+      reason: 'Profile lacks verified facts for this question',
+    };
+  }
 
   const userPayload = {
     question: question.label,
@@ -217,7 +224,7 @@ export async function chooseComboboxOption(
   // Validate that the choice is grounded in candidate facts
   const grounding = validateGroundedAnswer(matchedOption, facts, descriptor);
 
-  if (!grounding.valid || grounding.action === 'skip') {
+  if (!grounding.valid || grounding.action !== 'fill' || grounding.requiresReview) {
     return {
       choice: null,
       reason: grounding.reason || `Choice "${matchedOption}" is not grounded in verified facts`,

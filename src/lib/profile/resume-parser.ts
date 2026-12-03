@@ -140,12 +140,12 @@ function extractFallbackExperience(text: string): WorkExperience[] {
       if (role || company) {
         current = {
           id: `fallback_work_${Date.now()}_${experiences.length}`,
-          role: role || 'Software Professional',
-          company: company || 'Organization',
+          role,
+          company,
           location,
           start,
           end,
-          current: /present|current/i.test(end) || !end,
+          current: /present|current/i.test(end),
           achievements: [],
         };
         experiences.push(current);
@@ -156,13 +156,21 @@ function extractFallbackExperience(text: string): WorkExperience[] {
   return experiences.slice(0, 10);
 }
 
+export interface ParseResumeOptions {
+  ocrText?: string;
+}
+
 export async function parseResumeFile(
   fileBuffer: Buffer,
   filename: string,
-  fileSize: number
-): Promise<{ profile: CandidateProfileState; rawText: string }> {
+  fileSize: number,
+  options?: ParseResumeOptions,
+): Promise<{ profile: CandidateProfileState; rawText: string; links?: string[]; needsOcr?: boolean; ocrUsed?: boolean }> {
   let parsedText = '';
   let atsReadable = true;
+  let needsOcr = false;
+  let ocrUsed = false;
+  let extractedLinks: string[] = [];
 
   if (/\.txt$/i.test(filename)) {
     parsedText = fileBuffer.toString('utf-8');
@@ -170,18 +178,30 @@ export async function parseResumeFile(
     try {
       const readResult = await readResume(fileBuffer, filename);
       parsedText = readResult.text || '';
+      extractedLinks = readResult.links ?? [];
+      needsOcr = Boolean(readResult.needsOcr);
     } catch (err) {
       if (err instanceof ResumeReadError) {
         throw err;
       }
-      // Fallback: try raw text decode if mammoth/pdf failed
+      // Fallback: try raw text decode only when underlying reader threw a non-validation error
       parsedText = fileBuffer.toString('utf-8').replace(/[^\x20-\x7E\n\r\t]/g, ' ');
       atsReadable = false;
     }
   }
 
-  if (!parsedText.trim()) {
-    throw new Error('Could not extract readable text from resume. Please ensure the document contains selectable text.');
+  if ((!parsedText.trim() || needsOcr) && options?.ocrText?.trim()) {
+    parsedText = options.ocrText.trim();
+    ocrUsed = true;
+    needsOcr = false;
+  }
+
+  if (!parsedText.trim() || needsOcr) {
+    throw new ResumeReadError(
+      needsOcr
+        ? 'This PDF appears to be scanned without selectable text. Enable Vision OCR or upload a searchable PDF or DOCX.'
+        : 'Could not extract readable text from resume. Please ensure the document contains selectable text.',
+    );
   }
 
   const localExt = extractResumeLocal(parsedText);
@@ -213,17 +233,20 @@ export async function parseResumeFile(
     if (emailMatch) email = emailMatch[0].toLowerCase();
   }
 
-  // 3. Phone Extraction
+  // 3. Phone Extraction (supports US & E.164 international phone numbers)
   let phone = String(fields.phone || '').trim();
   if (!phone) {
-    const phoneMatch = parsedText.match(/(?:\+?\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}/);
-    if (phoneMatch) phone = phoneMatch[0];
+    const phoneMatch = parsedText.match(/(?:\+\d{1,3}[\s.-]?\(?\d{1,4}\)?(?:[\s.-]?\d{2,4}){2,4}|(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]?\d{4})/);
+    if (phoneMatch) phone = phoneMatch[0].trim();
   }
 
-  // 4. Links Extraction (LinkedIn, GitHub, Portfolio, Dev, etc.)
+  // 4. Links Extraction (LinkedIn, GitHub, Portfolio, Dev, and PDF/DOCX annotations)
   const linksSet = new Set<string>();
   if (fields.linkedin_url) linksSet.add(fields.linkedin_url);
   if (fields.github_url) linksSet.add(fields.github_url);
+  for (const url of extractedLinks) {
+    if (/^https?:\/\//i.test(url)) linksSet.add(url.replace(/[.,;)]+$/, ''));
+  }
 
   const urlMatches = parsedText.match(/https?:\/\/[^\s,;)]+/gi) || [];
   for (const rawUrl of urlMatches) {
@@ -245,37 +268,46 @@ export async function parseResumeFile(
   }
   const links = Array.from(linksSet);
 
-  // 5. Location Extraction
+  // 5. Location Extraction (City, State or international City, Country)
   let city = String(fields.current_city || '').trim();
   let state = String(fields.current_state || '').trim();
   let locationStr = [city, state].filter(Boolean).join(', ');
 
   if (!locationStr) {
-    const locMatch = parsedText.match(/\b([A-Z][a-zA-Z\s]+),\s*([A-Z]{2})\b/);
-    if (locMatch) {
-      city = locMatch[1].trim();
-      state = locMatch[2].trim();
+    const usMatch = parsedText.match(/\b([A-Z][a-zA-Z\s]{1,30}),\s*([A-Z]{2})\b/);
+    const intlMatch = !usMatch
+      ? parsedText.match(
+          /\b([A-Z][a-zA-Z\s.-]{1,30}),\s*(UK|United Kingdom|Canada|Germany|Deutschland|India|Australia|France|Netherlands|Singapore|Ireland|Spain|Italy|Poland|Sweden|Switzerland)\b/i,
+        )
+      : null;
+    if (usMatch) {
+      city = usMatch[1].trim();
+      state = usMatch[2].trim();
+      locationStr = `${city}, ${state}`;
+    } else if (intlMatch) {
+      city = intlMatch[1].trim();
+      state = intlMatch[2].trim();
       locationStr = `${city}, ${state}`;
     }
   }
 
-  // 6. Timezone Detection
-  let detectedTimezone = 'UTC';
-  const locCombined = `${city} ${state} ${locationStr} ${parsedText.slice(0, 1500)}`.toLowerCase();
+  // 6. Timezone Detection (derive only from observed location, never fabricate 'UTC')
+  let detectedTimezone = '';
+  const locCombined = `${city} ${state} ${locationStr}`.toLowerCase();
 
-  if (/texas|austin|dallas|houston|san antonio|chicago|illinois|minneapolis|central/i.test(locCombined)) {
+  if (/texas|austin|dallas|houston|san antonio|chicago|illinois|minneapolis/i.test(locCombined)) {
     detectedTimezone = 'America/Chicago';
-  } else if (/california|san francisco|\bsf\b|los angeles|\bla\b|seattle|washington|silicon valley|pacific/i.test(locCombined)) {
+  } else if (/california|san francisco|\bsf\b|los angeles|\bla\b|seattle|washington|silicon valley/i.test(locCombined)) {
     detectedTimezone = 'America/Los_Angeles';
-  } else if (/new york|\bnyc\b|boston|massachusetts|atlanta|georgia|florida|miami|eastern/i.test(locCombined)) {
+  } else if (/new york|\bnyc\b|boston|massachusetts|atlanta|georgia|florida|miami/i.test(locCombined)) {
     detectedTimezone = 'America/New_York';
-  } else if (/denver|colorado|utah|salt lake|mountain/i.test(locCombined)) {
+  } else if (/denver|colorado|utah|salt lake/i.test(locCombined)) {
     detectedTimezone = 'America/Denver';
   } else if (/india|bengaluru|bangalore|hyderabad|mumbai|delhi|pune|chennai|noida/i.test(locCombined)) {
     detectedTimezone = 'Asia/Calcutta';
   } else if (/united kingdom|\buk\b|london|manchester|birmingham|edinburgh/i.test(locCombined)) {
     detectedTimezone = 'Europe/London';
-  } else if (/germany|berlin|munich|frankfurt|hamburg/i.test(locCombined)) {
+  } else if (/germany|deutschland|berlin|munich|frankfurt|hamburg/i.test(locCombined)) {
     detectedTimezone = 'Europe/Berlin';
   } else if (/canada|toronto|vancouver|montreal|ontario/i.test(locCombined)) {
     detectedTimezone = 'America/Toronto';
@@ -283,28 +315,27 @@ export async function parseResumeFile(
     detectedTimezone = 'Australia/Sydney';
   }
 
-  // 7. Work Format Detection
+  // 7. Work Format Detection (only if explicitly mentioned in preference/location text; never default to 'Remote')
   const workFormats: string[] = [];
-  if (lowerText.includes('remote')) workFormats.push('Remote');
-  if (lowerText.includes('hybrid')) workFormats.push('Hybrid');
-  if (lowerText.includes('on-site') || lowerText.includes('onsite') || lowerText.includes('in-office')) workFormats.push('On-site');
-  if (workFormats.length === 0) workFormats.push('Remote');
+  if (/\b(?:open to |prefer )?remote\b/i.test(parsedText)) workFormats.push('Remote');
+  if (/\bhybrid\b/i.test(parsedText)) workFormats.push('Hybrid');
+  if (/\b(?:on-site|onsite|in-office)\b/i.test(parsedText)) workFormats.push('On-site');
 
-  // 8. Roles Detection across ALL 55 roles
+  // 8. Roles Detection strictly from job titles & headline (never guess from bare skill names or fabricate 'Software Engineering')
   const detectedRoles: string[] = [];
-  const titleText = `${fields.current_job_title || ''} ${fields.target_job_titles || ''} ${parsedText.slice(0, 800)}`.toLowerCase();
+  const titleText = `${fields.current_job_title || ''} ${fields.target_job_titles || ''}`.toLowerCase();
 
   const roleKeywords: Record<string, string[]> = {
     'Software Engineering': ['software engineer', 'software developer', 'programmer', 'swe', 'sde'],
-    'Frontend': ['frontend', 'front-end', 'ui developer', 'react', 'vue', 'angular'],
-    'Backend': ['backend', 'back-end', 'node', 'django', 'api engineer', 'server-side'],
+    'Frontend': ['frontend', 'front-end', 'ui developer'],
+    'Backend': ['backend', 'back-end', 'api engineer', 'server-side'],
     'Full-Stack': ['fullstack', 'full-stack', 'full stack'],
-    'Mobile': ['mobile', 'ios', 'android', 'react native', 'flutter', 'swift'],
-    'DevOps': ['devops', 'sre', 'site reliability', 'platform engineer', 'infrastructure', 'ci/cd', 'cloud engineer'],
-    'Data Engineering': ['data engineer', 'etl', 'data pipeline', 'spark', 'hadoop'],
+    'Mobile': ['mobile engineer', 'ios developer', 'android developer', 'flutter developer'],
+    'DevOps': ['devops', 'sre', 'site reliability', 'platform engineer', 'infrastructure engineer', 'cloud engineer'],
+    'Data Engineering': ['data engineer', 'etl', 'data pipeline'],
     'Machine Learning / AI': ['machine learning', 'ml engineer', 'ai engineer', 'deep learning', 'nlp', 'data scientist'],
-    'QA / Test': ['qa', 'test engineer', 'quality assurance', 'sdet', 'automation engineer'],
-    'Security / SOC': ['security', 'cybersecurity', 'soc analyst', 'penetration', 'infosec'],
+    'QA / Test': ['qa engineer', 'test engineer', 'quality assurance', 'sdet', 'automation engineer'],
+    'Security / SOC': ['security engineer', 'cybersecurity', 'soc analyst', 'penetration', 'infosec'],
     'Cloud Architecture': ['cloud architect', 'solutions architect', 'aws architect', 'azure architect'],
     'Product Management': ['product manager', 'technical product manager', 'product owner'],
     'UI/UX Design': ['ui/ux', 'product designer', 'ux designer', 'ui designer'],
@@ -319,30 +350,24 @@ export async function parseResumeFile(
     }
   }
 
-  if (detectedRoles.length === 0) {
-    if (lowerText.includes('react') || lowerText.includes('frontend')) detectedRoles.push('Frontend');
-    if (lowerText.includes('node') || lowerText.includes('python') || lowerText.includes('backend')) detectedRoles.push('Backend');
-    if (lowerText.includes('fullstack') || lowerText.includes('full-stack')) detectedRoles.push('Full-Stack');
-    if (detectedRoles.length === 0) detectedRoles.push('Software Engineering');
-  }
-
-  // 9. Seniority Levels
+  // 9. Seniority Levels strictly from verified experience years (> 0) or explicit title tokens (never fabricate 'Senior' or 'Junior')
   const detectedSeniorities: string[] = [];
-  const yearsExpNum = Number(fields.total_experience_years) || 0;
+  const parsedYears = Number(fields.total_experience_years);
+  const yearsExpNum = Number.isFinite(parsedYears) && parsedYears > 0 ? parsedYears : null;
 
   if (titleText.includes('intern') || titleText.includes('internship')) {
     detectedSeniorities.push('Intern');
   }
-  if (yearsExpNum < 2 || titleText.includes('junior') || titleText.includes('associate') || titleText.includes('entry level')) {
+  if ((yearsExpNum !== null && yearsExpNum < 2) || titleText.includes('junior') || titleText.includes('associate') || titleText.includes('entry level')) {
     if (!detectedSeniorities.includes('Junior')) detectedSeniorities.push('Junior');
   }
-  if ((yearsExpNum >= 2 && yearsExpNum <= 5) || titleText.includes('mid-level') || titleText.includes('intermediate')) {
+  if ((yearsExpNum !== null && yearsExpNum >= 2 && yearsExpNum <= 5) || titleText.includes('mid-level') || titleText.includes('intermediate')) {
     if (!detectedSeniorities.includes('Middle')) detectedSeniorities.push('Middle');
   }
-  if (yearsExpNum >= 5 || titleText.includes('senior') || titleText.includes('sr.') || titleText.includes('sr ')) {
+  if ((yearsExpNum !== null && yearsExpNum >= 5) || titleText.includes('senior') || titleText.includes('sr.') || titleText.includes('sr ')) {
     if (!detectedSeniorities.includes('Senior')) detectedSeniorities.push('Senior');
   }
-  if (yearsExpNum >= 8 || titleText.includes('lead') || titleText.includes('tech lead')) {
+  if ((yearsExpNum !== null && yearsExpNum >= 8) || titleText.includes('lead') || titleText.includes('tech lead')) {
     if (!detectedSeniorities.includes('Lead')) detectedSeniorities.push('Lead');
   }
   if (titleText.includes('staff')) {
@@ -353,10 +378,6 @@ export async function parseResumeFile(
   }
   if (titleText.includes('cto') || titleText.includes('vp') || titleText.includes('director') || titleText.includes('chief')) {
     if (!detectedSeniorities.includes('C-level')) detectedSeniorities.push('C-level');
-  }
-
-  if (detectedSeniorities.length === 0) {
-    detectedSeniorities.push('Senior');
   }
 
   // 10. Skills Extraction (Complete & Deduplicated)
@@ -395,12 +416,12 @@ export async function parseResumeFile(
 
       workHistory.push({
         id: `work_${Date.now()}_${idx}`,
-        company: emp.employer || 'Company',
-        role: emp.title || 'Engineer',
+        company: emp.employer || '',
+        role: emp.title || '',
         location: emp.location || '',
         start: emp.start || '',
         end: emp.end || '',
-        current: !emp.end || /present|current/i.test(String(emp.end)),
+        current: /present|current/i.test(String(emp.end ?? '')),
         achievements: bullets,
       });
     });
@@ -419,24 +440,21 @@ export async function parseResumeFile(
     localExt.educationHistory.forEach((edu: any, idx: number) => {
       education.push({
         id: `edu_${Date.now()}_${idx}`,
-        degree: edu.degree || 'Degree',
-        institution: edu.institution || 'University',
+        degree: edu.degree || '',
+        institution: edu.institution || '',
         year: edu.dates || edu.end || edu.start || '',
         yearOnly: true,
       });
     });
   }
 
-  // 14. Languages Spoken
+  // 14. Languages Spoken (never default to 'English' if unstated)
   const spokenLanguages: string[] = [];
   for (const lang of COMMON_SPOKEN_LANGUAGES) {
     const regex = new RegExp(`\\b${lang}\\b`, 'i');
     if (regex.test(parsedText)) {
       spokenLanguages.push(lang);
     }
-  }
-  if (spokenLanguages.length === 0) {
-    spokenLanguages.push('English');
   }
 
   // 15. Certifications Extraction
@@ -481,6 +499,12 @@ export async function parseResumeFile(
   const sizeMb = (fileSize / (1024 * 1024)).toFixed(1);
   const sizeFormatted = `${sizeMb} MB`;
 
+  const openToRelocationExplicit = /\bopen to relocation\b/i.test(parsedText)
+    ? true
+    : /\bnot open to relocation\b/i.test(parsedText)
+      ? false
+      : null;
+
   const profile: CandidateProfileState = {
     photoUrl: null,
     cv: {
@@ -489,9 +513,10 @@ export async function parseResumeFile(
       rawText: parsedText,
       sizeFormatted,
       atsReadable,
-      yearsExperience: yearsExpNum || (workHistory.length > 0 ? workHistory.length * 2 : 3),
+      ...(ocrUsed ? { ocrUsed: true } : {}),
+      yearsExperience: yearsExpNum,
     },
-    headline: detectedRoles[0] || '',
+    headline: String(fields.current_job_title || '').trim(),
     summary: '',
     roles: detectedRoles,
     seniorities: detectedSeniorities,
@@ -507,9 +532,9 @@ export async function parseResumeFile(
       workFormat: workFormats,
       whereBased: locationStr || city,
       timezone: detectedTimezone,
-      regions: ['Worldwide'],
+      regions: [],
       countries: [],
-      openToRelocation: false,
+      openToRelocation: openToRelocationExplicit,
     },
     skills: finalSkills,
     excludedSkills: [],
@@ -522,10 +547,11 @@ export async function parseResumeFile(
     certifications: certs,
     screeningAnswers: {
       ...DEFAULT_SCREENING_ANSWERS,
-      willing_to_relocate: 'negotiable' as any,
+      desired_salary_currency: '',
+      willing_to_relocate: openToRelocationExplicit === true ? 'yes' : openToRelocationExplicit === false ? 'no' : '',
       notice_period_days: noticePeriodDays,
     },
   };
 
-  return { profile, rawText: parsedText };
+  return { profile, rawText: parsedText, links, needsOcr: false, ocrUsed };
 }

@@ -1,10 +1,22 @@
 import { applicationConfirmationPath, applicationUrlKey } from '../jobs/application-state';
 
 const confirmationHeading =
-  /^(?:(?:thank you|thanks) for (?:applying|your application|submitting your application|your interest(?: in (?:our company|[\w\s]+))?)|(?:your )?(?:job )?(?:applications?|submissions?) (?:has been |have been |was |is |were )?(?:(?:successfully )?(?:submitted|received|sent|confirmed)|successful)|(?:(?:you (?:have )?|you've )?successfully submitted|(?:you (?:have )?|you've )submitted) (?:your |the )?(?:job )?(?:applications?|submissions?)|submissions? (?:received|confirmed|successful)|(?:we(?: have|'ve)?) (?:successfully )?received (?:your |the )?(?:job )?(?:applications?|submissions?)|(?:you(?: have|'ve) )?successfully applied|(?:you (?:have )?|you've )?applied successfully)(?=$|[.!,:]|\s+(?:to|for|successfully|at|with|and|by|on|in|we)\b)/i;
+  /^(?:(?:thank(?: you|s)) for (?:applying|your application|submitting your application|your interest(?: in (?:our company|[\w\s]+))?)|(?:your )?(?:job )?(?:applications?|submissions?) (?:has been |have been |was |is |were )?(?:(?:successfully )?(?:submitted|received|sent|confirmed)|successful)|(?:(?:you (?:have )?|you've )?successfully submitted|(?:you (?:have )?|you've )submitted) (?:your |the )?(?:job )?(?:applications?|submissions?)|submissions? (?:received|confirmed|successful)|(?:we(?: have|'ve)?) (?:successfully )?received (?:your |the )?(?:job )?(?:applications?|submissions?)|(?:you(?: have|'ve) )?successfully applied|(?:you (?:have )?|you've )?applied successfully|(?:a\s+sua\s+)?candidatura\s+(?:foi|est[áa])\s+(?:enviada|submetida|recebida)|(?:tu\s+)?solicitud\s+(?:fue|ha\s+sido)\s+(?:enviada|recibida|registrada)|(?:votre\s+)?candidature\s+a\s+[ée]t[ée]\s+(?:envoy[ée]e|re[çc]ue|soumise)|(?:ihre\s+)?bewerbung\s+wurde\s+(?:gesendet|verschickt|eingereicht|erhalten))(?=$|[.!,:]|\s+(?:to|for|at|with|and|by|on|in|we|successfully)\b)/i;
 const receiptPhrase =
-  /\b(?:(?:we(?: have|'ve)?) (?:successfully )?received (?:your |the )?(?:job )?(?:applications?|submissions?)|(?:your )?(?:job )?(?:applications?|submissions?) (?:has been|have been|was|is) (?:successfully )?(?:received|submitted)|thank you for (?:applying|your application|your interest(?: in (?:our company|[\w\s]+))?))\b/i;
+  /\b(?:(?:we(?: have|'ve)?) (?:successfully )?received (?:your |the )?(?:job )?(?:applications?|submissions?)|(?:your )?(?:job )?(?:applications?|submissions?) (?:has been|have been|was|is) (?:successfully )?(?:received|submitted|sent|confirmed)|(?:you(?: have|'ve) )?successfully (?:applied|submitted your (?:job )?application)|thank(?: you|s) for (?:applying|your application|submitting your application|your interest(?: in (?:our company|[\w\s]+))?)|(?:a\s+sua\s+)?candidatura\s+(?:foi|est[áa])\s+(?:enviada|submetida|recebida)|(?:tu\s+)?solicitud\s+(?:fue|ha\s+sido)\s+(?:enviada|recibida|registrada)|(?:votre\s+)?candidature\s+a\s+[ée]t[ée]\s+(?:envoy[ée]e|re[çc]ue|soumise)|(?:ihre\s+)?bewerbung\s+wurde\s+(?:gesendet|verschickt|eingereicht|erhalten))\b/i;
+const uncertainReceiptText =
+  /\b(?:if|once|after|when|before|until|unless)\b.{0,50}\b(?:application|submit(?:ted)?|receiv(?:e|ed))\b|\b(?:not (?:been )?(?:submitted|received|sent)|unable to submit|submission failed|not successful)\b/i;
 const pathEvidencePrefix = 'URL confirmation path: ';
+
+export function matchApplicationReceiptText(rawText: string): string | undefined {
+  const normalized = rawText.replace(/\s+/g, ' ').trim();
+  if (!normalized || uncertainReceiptText.test(normalized)) return undefined;
+  const cleaned = normalized.replace(/^[^\p{L}\p{N}]+/u, '').trim();
+  const headingMatch = cleaned.match(confirmationHeading);
+  if (headingMatch?.[0]) return headingMatch[0];
+  const phraseMatch = cleaned.match(receiptPhrase);
+  return phraseMatch?.[0] || undefined;
+}
 
 function receiptPostingMatches(receipt: URL, posting: URL) {
   const pathId = posting.pathname.split('/').at(-1);
@@ -63,7 +75,7 @@ export function allowedCaptureUrl(
       new URL(expectedKey).hash ||
       new URL(observedKey).hash ||
       !['confirmed', 'submitted'].includes(status || '') ||
-      (!confirmationHeading.test(evidence.trim()) && !receiptPhrase.test(evidence.trim())) ||
+      !matchApplicationReceiptText(evidence) ||
       !applicationConfirmationPath.test(current.pathname) ||
       !receiptPostingMatches(new URL(observedKey), new URL(expectedKey))
     )
@@ -75,17 +87,13 @@ export function allowedCaptureUrl(
     return false;
   }
 }
+
 export function validateObservation(status: string, evidence: string) {
   if (status === 'started') return false;
   if (status === 'submitted' || status === 'confirmed') {
     const text = evidence.replace(/\s+/g, ' ').trim();
-    if (
-      /\b(?:if|once|after|when|before|until|unless)\b.{0,50}\b(?:application|submit(?:ted)?|receiv(?:e|ed))\b|\b(?:not (?:been )?(?:submitted|received|sent)|unable to submit|submission failed|not successful)\b/i.test(
-        text
-      )
-    )
-      return false;
-    if (confirmationHeading.test(text) || receiptPhrase.test(text)) return true;
+    if (uncertainReceiptText.test(text)) return false;
+    if (matchApplicationReceiptText(text)) return true;
     if (
       text.startsWith(pathEvidencePrefix) &&
       applicationConfirmationPath.test(text.slice(pathEvidencePrefix.length))

@@ -61,6 +61,7 @@ export type SemanticQuestionIntent =
   | 'preferred_first_name'
   | 'last_name'
   | 'legal_last_name'
+  | 'preferred_last_name'
   | 'preferred_name'
   | 'pronunciation'
   | 'email'
@@ -158,6 +159,7 @@ export interface QuestionDescriptor {
   intent?: SemanticQuestionIntent;
   answerFormat?: 'boolean' | 'text' | 'number' | 'single_select' | 'multi_select' | 'date' | 'url';
   sponsorshipScope?: 'now' | 'future' | 'now_or_future';
+  compoundAuthSponsorship?: boolean;
   experienceMatchMode?: 'minimum' | 'exact' | 'range' | 'existence';
   skill?: string;
   requestedSkill?: string;
@@ -179,6 +181,7 @@ export interface QuestionDescriptor {
   };
   demographicKey?: DemographicKey;
   section?: string;
+  sectionIndex?: number;
   snapshotId?: string;
   dependsOnFieldId?: string;
   options?: Array<string | { label?: string; value?: string; text?: string }>;
@@ -679,6 +682,7 @@ export function uniqueConfirmedChoice(
   options: readonly string[],
   facts: Map<string, VerifiedFact>,
   question: QuestionDescriptor,
+  opts?: { includeProfileLocation?: boolean },
 ): { choice: string; evidenceIds: string[]; requiresReview?: boolean } | undefined {
   if (question.hasUnresolvedUpstreamLocation && !question.resolvedCountryCode) {
     return undefined;
@@ -689,6 +693,12 @@ export function uniqueConfirmedChoice(
       result.evidenceIds.some(
         (id) =>
           id.startsWith('screening.') ||
+          id === 'profile.preferences.preferred_locations' ||
+          (Boolean(opts?.includeProfileLocation) &&
+            (id === 'profile.location.country' ||
+              id === 'profile.location.residence_country' ||
+              id === 'profile.location.intended_work_country' ||
+              id === 'profile.location.state')) ||
           id.startsWith('country_specific_answers.') ||
           id.startsWith('answer_bank.') ||
           id.startsWith('experience_bank.'),
@@ -703,6 +713,16 @@ export function uniqueConfirmedChoice(
       : [];
   });
   return matches.length === 1 ? matches[0] : undefined;
+}
+
+export function isCompoundAuthAndSponsorshipPrompt(label: string): boolean {
+  const norm = normalizeLabel(label);
+  const hasSponsorship = /\bsponsor(?:ship)?\b/i.test(norm);
+  const hasAuth =
+    /\b(?:work\s+authori[sz]ation|authori[sz]ed\s+to\s+work|legal\s+right\s+to\s+work|(?:work\s+)?sponsorship\s+and\s+authori[sz]ation|authori[sz]ation\s+and\s+(?:work\s+)?sponsorship)\b/i.test(
+      norm,
+    );
+  return hasSponsorship && hasAuth;
 }
 
 export function experienceSkillQuestion(label: string): string | undefined {
@@ -1197,6 +1217,34 @@ function lookupAnswerBankFact(
 }
 
 /**
+ * Extracts a scalar string from a repeated history fact (`profile.education.history`
+ * or `profile.experience.employment_history`) addressed by zero-based `sectionIndex`.
+ */
+export function pickIndexedHistoryValue(
+  facts: Map<string, VerifiedFact>,
+  historyFactId: 'profile.education.history' | 'profile.experience.employment_history',
+  keys: readonly string[],
+  sectionIndex?: number,
+): { value: string; factId: string } | undefined {
+  if (sectionIndex === undefined || sectionIndex < 0) return undefined;
+  const histFact = facts.get(historyFactId);
+  if (!histFact || !Array.isArray(histFact.value)) return undefined;
+  const entry = histFact.value[sectionIndex];
+  if (!entry || typeof entry !== 'object') return undefined;
+  const record = entry as Record<string, unknown>;
+  for (const key of keys) {
+    const raw = record[key];
+    if (typeof raw === 'string' && raw.trim()) {
+      return { value: raw.trim(), factId: histFact.id };
+    }
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return { value: String(raw), factId: histFact.id };
+    }
+  }
+  return undefined;
+}
+
+/**
  * Validates a proposed answer against candidate verified facts with typed, question-specific rules.
  */
 export function validateGroundedAnswer(
@@ -1377,6 +1425,153 @@ export function validateGroundedAnswer(
   // =========================================================================
   // 2. Work Authorization & 3-State Jurisdiction-Scoped Visa Sponsorship (GR-09, GR-10, GR-11)
   // =========================================================================
+  const isCompoundWorkAuth =
+    (typeof question === 'object' && question.compoundAuthSponsorship === true) ||
+    isCompoundAuthAndSponsorshipPrompt(qText);
+
+  if (isCompoundWorkAuth) {
+    const offeredOpts = extractOptionLabels(question);
+    const format = typeof question === 'object' ? question.answerFormat : undefined;
+    if (offeredOpts.length > 0 || (format && format !== 'text')) {
+      return unresolvedResult(
+        'Authorization and sponsorship conditions require separate confirmation',
+        [],
+        'AMBIGUOUS_MATCH',
+        'work_auth',
+      );
+    }
+
+    const sponsorshipCountry = extractSponsorshipCountry(qText, question);
+    const targetCountryCode =
+      (typeof question === 'object' && question.targetCountryCode
+        ? resolveCountryCode(question.targetCountryCode, { fieldKind: 'country' })
+        : undefined) ??
+      sponsorshipCountry ??
+      resolvedCountryCode ??
+      (/\b(?:us|usa|united states)\b/i.test(normQ) ? 'us' : undefined);
+
+    if (!targetCountryCode) {
+      return unresolvedResult(
+        'Missing target country for compound work authorization and sponsorship question',
+        [],
+        'UNKNOWN_COUNTRY',
+        'work_auth',
+      );
+    }
+
+    // 1. Resolve authorization fact for targetCountryCode
+    const countriesRes = getConfirmedFact(facts, 'screening.authorized_countries');
+    const authUsaRes = getConfirmedFact(facts, 'profile.work_auth.authorized_in_usa');
+    const scopedAuth = facts.get(`country_specific_answers.${targetCountryCode}_auth`);
+    if (countriesRes.conflict || authUsaRes.conflict || scopedAuth?.conflicts?.length) {
+      return unresolvedResult('Conflicting work authorization facts', [], 'CONFLICTING_FACTS', 'work_auth');
+    }
+    const countryList =
+      Array.isArray(countriesRes.fact?.value) && countriesRes.fact.value.length > 0 ? countriesRes.fact.value : undefined;
+    const countriesAuthorized = countryList
+      ? countryList.some((c) => resolveCountryCode(String(c), { fieldKind: 'country' }) === targetCountryCode)
+      : undefined;
+    let authorized: boolean | undefined;
+    const evidenceIds: string[] = [];
+    if (scopedAuth) {
+      const saved =
+        typeof scopedAuth.value === 'boolean'
+          ? scopedAuth.value
+          : typeof scopedAuth.value === 'string'
+            ? (isNegativeStance(scopedAuth.value) ? false : isPositiveStance(scopedAuth.value) ? true : undefined)
+            : undefined;
+      if (saved !== undefined) {
+        authorized = saved;
+        evidenceIds.push(scopedAuth.id);
+      }
+    }
+    if (authorized === undefined && targetCountryCode === 'us') {
+      const usaAuth = authUsaRes.fact !== undefined ? Boolean(authUsaRes.fact.value) : undefined;
+      if (countriesAuthorized !== undefined && usaAuth !== undefined && countriesAuthorized !== usaAuth) {
+        return unresolvedResult('Conflicting US work authorization facts', [countriesRes.fact!.id, authUsaRes.fact!.id], 'CONFLICTING_FACTS', 'work_auth');
+      }
+      authorized = usaAuth ?? countriesAuthorized;
+      if (authUsaRes.fact) evidenceIds.push(authUsaRes.fact.id);
+      if (countriesRes.fact && countriesAuthorized !== undefined) evidenceIds.push(countriesRes.fact.id);
+    } else if (authorized === undefined && countriesAuthorized !== undefined) {
+      authorized = countriesAuthorized;
+      evidenceIds.push(countriesRes.fact!.id);
+    }
+
+    // 2. Resolve sponsorship fact for targetCountryCode / scope
+    const futureFactRes = getConfirmedFact(facts, 'profile.work_auth.need_sponsorship_future');
+    const nowFactRes = getConfirmedFact(facts, 'profile.work_auth.need_sponsorship_now');
+    const generalFactRes = getConfirmedFact(facts, 'screening.visa_sponsorship_needed');
+    const scopedSponsor =
+      facts.get(`country_specific_answers.${targetCountryCode}_sponsorship`) ??
+      facts.get(`country_specific_answers.${targetCountryCode}_sponsor`);
+    if (futureFactRes.conflict || nowFactRes.conflict || generalFactRes.conflict || scopedSponsor?.conflicts?.length) {
+      return unresolvedResult('Conflicting sponsorship facts', [], 'CONFLICTING_FACTS', 'sponsorship');
+    }
+
+    let requiresSponsorship: boolean | undefined;
+    if (scopedSponsor) {
+      if (typeof scopedSponsor.value === 'boolean') requiresSponsorship = scopedSponsor.value;
+      else if (typeof scopedSponsor.value === 'string') {
+        if (isPositiveStance(scopedSponsor.value)) requiresSponsorship = true;
+        else if (isNegativeStance(scopedSponsor.value)) requiresSponsorship = false;
+      }
+      if (requiresSponsorship !== undefined) evidenceIds.push(scopedSponsor.id);
+    } else if (targetCountryCode === 'us' || !sponsorshipCountry) {
+      const nowVal = nowFactRes.fact?.value;
+      const futVal = futureFactRes.fact?.value;
+      const genVal = generalFactRes.fact?.value;
+      if (typeof genVal === 'boolean' && nowVal === undefined && futVal === undefined) {
+        requiresSponsorship = genVal;
+        evidenceIds.push(generalFactRes.fact!.id);
+      } else if (nowVal === true || futVal === true) {
+        requiresSponsorship = true;
+        if (nowVal === true && nowFactRes.fact) evidenceIds.push(nowFactRes.fact.id);
+        if (futVal === true && futureFactRes.fact) evidenceIds.push(futureFactRes.fact.id);
+      } else if (nowVal === false && futVal === false && nowFactRes.fact && futureFactRes.fact) {
+        requiresSponsorship = false;
+        evidenceIds.push(nowFactRes.fact.id, futureFactRes.fact.id);
+      } else if (typeof genVal === 'boolean' && generalFactRes.fact) {
+        requiresSponsorship = genVal;
+        evidenceIds.push(generalFactRes.fact.id);
+      }
+    }
+
+    if (authorized === undefined || requiresSponsorship === undefined) {
+      return unresolvedResult(
+        'Missing confirmed facts for compound work authorization and sponsorship question',
+        evidenceIds,
+        'MISSING_FACT',
+        'work_auth',
+      );
+    }
+
+    const ansText = answer.trim();
+    const claimsNotAuth = /\b(?:not\s+authori[sz]ed|unauthorized|do\s+not\s+have\s+(?:work\s+)?authori[sz]ation|no\s+(?:work\s+)?authori[sz]ation)\b/i.test(ansText);
+    const claimsAuth = !claimsNotAuth && /\b(?:am\s+authori[sz]ed|legally\s+authori[sz]ed|have\s+(?:valid\s+)?(?:work\s+)?authori[sz]ation|authori[sz]ed\s+to\s+work)\b/i.test(ansText);
+    const claimsNoSponsor = /\b(?:do\s+not|don'?t|will\s+not|won'?t)\s+(?:now\s+or\s+in\s+the\s+future\s+)?(?:require|need)\s+(?:work\s+|visa\s+)?sponsorship\b|\bno\s+(?:work\s+|visa\s+)?sponsorship\s+(?:needed|required)\b/i.test(ansText);
+    const claimsYesSponsor = !claimsNoSponsor && /\b(?:require|need|will\s+require|will\s+need)\s+(?:work\s+|visa\s+)?sponsorship\b/i.test(ansText);
+
+    if ((!claimsAuth && !claimsNotAuth) || (!claimsYesSponsor && !claimsNoSponsor)) {
+      return unresolvedResult(
+        'Compound answer must explicitly address both work authorization and sponsorship',
+        evidenceIds,
+        'FORMAT_MISMATCH',
+        'work_auth',
+      );
+    }
+    if ((authorized && claimsNotAuth) || (!authorized && claimsAuth) || (requiresSponsorship && claimsNoSponsor) || (!requiresSponsorship && claimsYesSponsor)) {
+      return unresolvedResult(
+        'Negation reversal on compound work authorization and sponsorship answer',
+        evidenceIds,
+        'NEGATION_REVERSAL',
+        'work_auth',
+      );
+    }
+
+    return validResult([...new Set(evidenceIds)], 'verified', requiresSponsorship, 'work_auth');
+  }
+
   const isSponsorshipQuestion =
     intent === 'visa_sponsorship' ||
     canonical === 'needs_sponsorship' ||
@@ -2432,10 +2627,28 @@ export function validateGroundedAnswer(
   // =========================================================================
   // 4. Education, Degree Tiers, Major & Completion Status (GR-05)
   // =========================================================================
-  if (canonical === 'university' || canonical === 'school' || intent === 'education_university') {
+  const isUniversityQuestion =
+    canonical === 'university' ||
+    canonical === 'school' ||
+    intent === 'education_university' ||
+    (/\b(?:school|university|college|institution|alma\s+mater)\b/i.test(normQ) &&
+      !/\b(?:high\s+school|secondary\s+school|degree|major|graduation|gpa|year|transcript)\b/i.test(normQ));
+  const sectionIdx = typeof question === 'object' ? question.sectionIndex : undefined;
+  if (isUniversityQuestion) {
+    const indexedUni = pickIndexedHistoryValue(
+      facts,
+      'profile.education.history',
+      ['school', 'university', 'university_name', 'institution', 'name'],
+      sectionIdx,
+    );
     const uniRes = getConfirmedFact(facts, 'profile.education.university');
     const uniNameRes = getConfirmedFact(facts, 'profile.education.university_name');
-    const uniFact = uniRes.fact || uniNameRes.fact;
+    const uniFact =
+      indexedUni
+        ? ({ id: indexedUni.factId, value: indexedUni.value } as VerifiedFact)
+        : sectionIdx && sectionIdx > 0
+          ? undefined
+          : uniRes.fact || uniNameRes.fact;
     if (uniFact?.conflicts?.length) {
       return unresolvedResult('Conflicting university facts', [uniFact.id], 'CONFLICTING_FACTS', 'education');
     }
@@ -2443,7 +2656,12 @@ export function validateGroundedAnswer(
       return fromBank(bankLookup, 'education') ?? unresolvedResult('Missing profile.education.university fact', [], 'MISSING_FACT', 'education');
     }
     const uniNorm = normalize(uniFact.value);
-    if (uniNorm === normAns) {
+    const escapes = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (
+      uniNorm === normAns ||
+      (uniNorm.length >= 10 && new RegExp(`^${escapes(uniNorm)}(?:$|\\s|[,(-])`).test(normAns)) ||
+      (normAns.length >= 10 && new RegExp(`^${escapes(normAns)}(?:$|\\s|[,(-])`).test(uniNorm))
+    ) {
       return validResult([uniFact.id], 'verified', false, 'education');
     }
     return unresolvedResult(
@@ -2455,7 +2673,18 @@ export function validateGroundedAnswer(
   }
 
   if (canonical === 'graduation_year' || intent === 'education_graduation_year') {
-    const { fact: gradFact, conflict } = getConfirmedFact(facts, 'profile.education.graduation_year');
+    const indexedGrad = pickIndexedHistoryValue(
+      facts,
+      'profile.education.history',
+      ['graduation_year', 'graduationYear', 'end_year', 'endYear', 'end'],
+      sectionIdx,
+    );
+    const { fact: gradFactRaw, conflict } = getConfirmedFact(facts, 'profile.education.graduation_year');
+    const gradFact = indexedGrad
+      ? ({ id: indexedGrad.factId, value: indexedGrad.value } as VerifiedFact)
+      : sectionIdx && sectionIdx > 0
+        ? undefined
+        : gradFactRaw;
     if (conflict && gradFact) {
       return unresolvedResult('Conflicting graduation year facts', [gradFact.id], 'CONFLICTING_FACTS', 'education');
     }
@@ -2478,7 +2707,18 @@ export function validateGroundedAnswer(
     intent === 'education_major' ||
     /\b(?:major|field\s+of\s+study|area\s+of\s+study|concentration)\b/i.test(normQ)
   ) {
-    const { fact: majorFact, conflict } = getConfirmedFact(facts, 'profile.education.major');
+    const indexedMajor = pickIndexedHistoryValue(
+      facts,
+      'profile.education.history',
+      ['major', 'field_of_study', 'fieldOfStudy', 'discipline'],
+      sectionIdx,
+    );
+    const { fact: majorFactRaw, conflict } = getConfirmedFact(facts, 'profile.education.major');
+    const majorFact = indexedMajor
+      ? ({ id: indexedMajor.factId, value: indexedMajor.value } as VerifiedFact)
+      : sectionIdx && sectionIdx > 0
+        ? undefined
+        : majorFactRaw;
     if (conflict && majorFact) {
       return unresolvedResult('Conflicting education major facts', [majorFact.id], 'CONFLICTING_FACTS', 'education');
     }
@@ -2507,9 +2747,19 @@ export function validateGroundedAnswer(
     );
 
   if (isEducationQuestion) {
+    const indexedDeg = pickIndexedHistoryValue(
+      facts,
+      'profile.education.history',
+      ['degree', 'highest_qualification', 'qualification'],
+      sectionIdx,
+    );
     const degreeRes = getConfirmedFact(facts, 'profile.education.degree');
     const highestQualRes = getConfirmedFact(facts, 'profile.education.highest_qualification');
-    const degreeFact = degreeRes.fact || highestQualRes.fact;
+    const degreeFact = indexedDeg
+      ? ({ id: indexedDeg.factId, value: indexedDeg.value } as VerifiedFact)
+      : sectionIdx && sectionIdx > 0
+        ? undefined
+        : degreeRes.fact || highestQualRes.fact;
     if (degreeFact?.conflicts?.length) {
       return unresolvedResult('Conflicting degree facts', [degreeFact.id], 'CONFLICTING_FACTS', 'education');
     }
@@ -2860,25 +3110,78 @@ export function validateGroundedAnswer(
 
   if (
     canonical === 'preferred_name' ||
-    canonical === 'preferred_first_name' ||
-    intent === 'preferred_name' ||
-    intent === 'preferred_first_name'
+    intent === 'preferred_name'
   ) {
     const prefRes = getConfirmedFact(facts, 'profile.preferred_name');
     const prefFact = prefRes.fact;
     if (prefFact?.conflicts?.length) {
       return unresolvedResult('Conflicting preferred name facts', [prefFact.id], 'CONFLICTING_FACTS', 'profile');
     }
-    const targetFact = prefFact ?? facts.get('profile.first_name') ?? facts.get('profile.name');
-    if (!targetFact) {
+    if (!prefFact) {
       return unresolvedResult('Missing verified preferred name fact', [], 'MISSING_FACT', 'profile');
     }
-    if (normalize(targetFact.value) === normAns) {
-      return validResult([targetFact.id], 'verified', false, 'profile');
+    if (normalize(prefFact.value) === normAns) {
+      return validResult([prefFact.id], 'verified', false, 'profile');
     }
     return unresolvedResult(
-      `Answer '${answer}' does not match verified preferred name '${targetFact.value}'`,
-      [targetFact.id],
+      `Answer '${answer}' does not match verified preferred name '${prefFact.value}'`,
+      [prefFact.id],
+      'FORMAT_MISMATCH',
+      'profile',
+    );
+  }
+
+  if (canonical === 'preferred_first_name' || intent === 'preferred_first_name') {
+    const prefFirstRes = getConfirmedFact(facts, 'profile.preferred_first_name');
+    const prefFullRes = getConfirmedFact(facts, 'profile.preferred_name');
+    if (prefFirstRes.conflict || prefFullRes.conflict) {
+      return unresolvedResult('Conflicting preferred first name facts', [prefFirstRes.fact?.id ?? prefFullRes.fact!.id], 'CONFLICTING_FACTS', 'profile');
+    }
+    const firstFact = prefFirstRes.fact;
+    const fullFact = prefFullRes.fact;
+    const expected = firstFact
+      ? normalize(firstFact.value)
+      : fullFact
+        ? normalize(String(fullFact.value).trim().split(/\s+/)[0])
+        : '';
+    const evidenceFact = firstFact ?? fullFact;
+    if (!evidenceFact || !expected) {
+      return unresolvedResult('Missing verified preferred first name fact', [], 'MISSING_FACT', 'profile');
+    }
+    if (expected === normAns) {
+      return validResult([evidenceFact.id], 'verified', false, 'profile');
+    }
+    return unresolvedResult(
+      `Answer '${answer}' does not match verified preferred first name`,
+      [evidenceFact.id],
+      'FORMAT_MISMATCH',
+      'profile',
+    );
+  }
+
+  if (canonical === 'preferred_last_name' || intent === 'preferred_last_name') {
+    const prefLastRes = getConfirmedFact(facts, 'profile.preferred_last_name');
+    const prefFullRes = getConfirmedFact(facts, 'profile.preferred_name');
+    if (prefLastRes.conflict || prefFullRes.conflict) {
+      return unresolvedResult('Conflicting preferred last name facts', [prefLastRes.fact?.id ?? prefFullRes.fact!.id], 'CONFLICTING_FACTS', 'profile');
+    }
+    const lastFact = prefLastRes.fact;
+    const fullFact = prefFullRes.fact;
+    const expected = lastFact
+      ? normalize(lastFact.value)
+      : fullFact
+        ? normalize(String(fullFact.value).trim().split(/\s+/).slice(1).join(' '))
+        : '';
+    const evidenceFact = lastFact ?? fullFact;
+    if (!evidenceFact || !expected) {
+      return unresolvedResult('Missing verified preferred last name fact', [], 'MISSING_FACT', 'profile');
+    }
+    if (expected === normAns) {
+      return validResult([evidenceFact.id], 'verified', false, 'profile');
+    }
+    return unresolvedResult(
+      `Answer '${answer}' does not match verified preferred last name`,
+      [evidenceFact.id],
       'FORMAT_MISMATCH',
       'profile',
     );
@@ -3304,10 +3607,11 @@ export function validateGroundedAnswer(
     name: { factIds: ['profile.name'], kind: 'exact', stage: 'profile' },
     first_name: { factIds: ['profile.first_name'], kind: 'exact', stage: 'profile' },
     legal_first_name: { factIds: ['profile.first_name'], kind: 'exact', stage: 'profile' },
-    preferred_first_name: { factIds: ['profile.preferred_name', 'profile.first_name'], kind: 'exact', stage: 'profile' },
+    preferred_first_name: { factIds: ['profile.preferred_first_name', 'profile.preferred_name'], kind: 'exact', stage: 'profile' },
     last_name: { factIds: ['profile.last_name'], kind: 'exact', stage: 'profile' },
     legal_last_name: { factIds: ['profile.last_name'], kind: 'exact', stage: 'profile' },
-    preferred_name: { factIds: ['profile.preferred_name', 'profile.name'], kind: 'exact', stage: 'profile' },
+    preferred_last_name: { factIds: ['profile.preferred_last_name'], kind: 'exact', stage: 'profile' },
+    preferred_name: { factIds: ['profile.preferred_name'], kind: 'exact', stage: 'profile' },
     education_university: { factIds: ['profile.education.university', 'profile.education.university_name'], kind: 'exact', stage: 'education' },
     education_major: { factIds: ['profile.education.major'], kind: 'exact', stage: 'education' },
     education_graduation_year: { factIds: ['profile.education.graduation_year'], kind: 'exact', stage: 'education' },
@@ -3332,14 +3636,36 @@ export function validateGroundedAnswer(
   const spec = fieldMapping[canonical] ?? fieldMapping[intent ?? ''] ?? fieldMapping[category];
   if (spec) {
     let fact: VerifiedFact | undefined;
-    for (const fid of spec.factIds) {
-      const res = getConfirmedFact(facts, fid);
-      if (res.conflict && res.fact) {
-        return unresolvedResult(`Conflicting facts for ${fid}`, [res.fact.id], 'CONFLICTING_FACTS', spec.stage);
-      }
-      if (res.fact) {
-        fact = res.fact;
-        break;
+    if ((canonical === 'current_employer' || intent === 'current_employer') && sectionIdx !== undefined) {
+      const indexedEmp = pickIndexedHistoryValue(
+        facts,
+        'profile.experience.employment_history',
+        ['employer', 'company', 'organization'],
+        sectionIdx,
+      );
+      if (indexedEmp) fact = { id: indexedEmp.factId, value: indexedEmp.value } as VerifiedFact;
+    } else if (
+      (canonical === 'current_job_title' || canonical === 'current_title' || intent === 'current_title') &&
+      sectionIdx !== undefined
+    ) {
+      const indexedTitle = pickIndexedHistoryValue(
+        facts,
+        'profile.experience.employment_history',
+        ['title', 'role', 'job_title', 'position'],
+        sectionIdx,
+      );
+      if (indexedTitle) fact = { id: indexedTitle.factId, value: indexedTitle.value } as VerifiedFact;
+    }
+    if (!fact && !(sectionIdx && sectionIdx > 0 && (canonical === 'current_employer' || canonical === 'current_job_title' || canonical === 'current_title' || intent === 'current_employer' || intent === 'current_title'))) {
+      for (const fid of spec.factIds) {
+        const res = getConfirmedFact(facts, fid);
+        if (res.conflict && res.fact) {
+          return unresolvedResult(`Conflicting facts for ${fid}`, [res.fact.id], 'CONFLICTING_FACTS', spec.stage);
+        }
+        if (res.fact) {
+          fact = res.fact;
+          break;
+        }
       }
     }
     if (!fact) {

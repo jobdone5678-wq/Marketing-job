@@ -10,7 +10,7 @@ import { isVercelAiSdkEnabled, resolveDefaultServerAiConfig, VERCEL_AI_GATEWAY_U
 import { ServerVercelProviderClient } from './server-provider-client';
 import { createSafeAgent, SSRFError } from './ssrf-guard';
 import { createSsrfSafeFetch } from './ssrf-fetch-adapter';
-import { checkRateLimit } from '../rate-limit';
+import { checkRateLimit } from '../shared/rate-limit';
 
 export interface TestConnectionRouteOptions {
   db?: any;

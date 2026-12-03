@@ -3,10 +3,10 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useApplicationRealtime } from '@/hooks/use-application-realtime';
-import { getSubmissions, deleteSubmission } from '@/lib/submissions';
+import { getSubmissions, deleteSubmission } from '@/lib/submissions/submissions';
 import type { JobSubmission, SubmissionStatus } from '@/types/database';
 
-import { SubmissionStatusDialog } from '@/components/submission-status-dialog';
+import { SubmissionStatusDialog } from '@/components/submissions/submission-status-dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -18,7 +18,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { toast } from 'sonner';
-import { WorkspaceError, WorkspaceSkeleton } from '@/components/workspace-ui';
+import { WorkspaceError, WorkspaceSkeleton } from '@/components/layout/workspace-ui';
 import {
   SendIcon,
   SearchIcon,

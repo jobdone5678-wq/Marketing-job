@@ -29,8 +29,8 @@ import {
   DialogDescription,
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
-import { getCandidates } from '@/lib/candidates';
-import { toIsoDate } from '@/lib/rtr-dates';
+import { getCandidates } from '@/lib/candidate/candidates';
+import { toIsoDate } from '@/lib/submissions/rtr-dates';
 import type { Candidate } from '@/types/database';
 
 const MAX_DOCUMENT_BYTES = 4 * 1024 * 1024;

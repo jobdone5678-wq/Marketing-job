@@ -24,7 +24,7 @@ import {
 } from '@/components/ui/table';
 import { OutsideJob } from '../types';
 import { useOutsideJobsRealtime } from '../_hooks/use-outside-jobs-realtime';
-import { api } from '@/lib/api-client';
+import { api } from '@/lib/shared/api-client';
 
 export function OutsideJobsTable() {
   const [jobs, setJobs] = useState<OutsideJob[]>([]);

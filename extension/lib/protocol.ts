@@ -4,6 +4,72 @@
  * talks to hire's assistant over HTTP (see `lib/assistant/`), not through here.
  */
 import type { ApplicationAnswer, ApplicationPage, CapturedPosting } from './applicationCapture';
+import type { DomScanStats } from './autofillDebug';
+
+export type CaptureLifecycleState =
+  | 'DISCOVERED'
+  | 'APPLICATION_STARTED'
+  | 'SUBMIT_ATTEMPTED'
+  | 'SUCCESS_OBSERVED'
+  | 'PENDING_CONFIRMATION'
+  | 'RECEIPT_QUEUED'
+  | 'SENDING'
+  | 'DATABASE_COMMITTED'
+  | 'RETRY_PENDING'
+  | 'REQUIRES_REVIEW'
+  | 'FAILED';
+
+export type CaptureDiagnosticStage =
+  | 'POSTING_DETECTED'
+  | 'APPLICATION_STARTED'
+  | 'SUBMIT_OBSERVED'
+  | 'SUCCESS_DETECTED'
+  | 'RECEIPT_MATCHED'
+  | 'RECEIPT_QUEUED'
+  | 'WEBHOOK_REQUEST_SENT'
+  | 'WEBHOOK_RESPONSE_RECEIVED'
+  | 'AUTHENTICATION_VALIDATED'
+  | 'RECEIPT_VALIDATED'
+  | 'DATABASE_TRANSACTION_COMMITTED'
+  | 'DATABASE_TRANSACTION_FAILED';
+
+export interface CaptureDiagnosticEvent {
+  timestamp: string;
+  eventKey: string;
+  tabId: number;
+  stage: CaptureDiagnosticStage;
+  state: CaptureLifecycleState;
+  jobTitle?: string;
+  companyName?: string;
+  portalSource?: string;
+  detail?: string;
+}
+
+export interface CaptureAppliedJob {
+  eventKey: string;
+  tabId: number;
+  jobUrl: string;
+  title: string;
+  company: string;
+  portalSource?: string;
+  state: CaptureLifecycleState;
+  evidence?: string;
+  lastError?: string;
+  retryCount: number;
+  nextRetryAt?: number;
+  needsPrompt: boolean;
+  needsMetadata: boolean;
+  updatedAt: number;
+}
+
+export interface CaptureStatusSnapshot {
+  pendingForTab: CaptureAppliedJob | null;
+  activeForTab: CaptureAppliedJob | null;
+  queue: CaptureAppliedJob[];
+  diagnostics: CaptureDiagnosticEvent[];
+  saving: boolean;
+  notices: string[];
+}
 
 /** A read of whatever page the user is currently looking at. */
 export interface PageSnapshot {
@@ -31,7 +97,8 @@ export type WidgetType =
   | 'checkbox_group'
   | 'checkbox'
   | 'boolean_buttons'
-  | 'combobox';
+  | 'combobox'
+  | 'date';
 
 export type OptionsState = 'loaded' | 'deferred' | 'empty' | 'unknown';
 
@@ -42,8 +109,12 @@ export type OptionsState = 'loaded' | 'deferred' | 'empty' | 'unknown';
  */
 export interface FormField {
   applicationForm?: true;
+  controlCount?: number;
+  unavailable?: 'disabled' | 'read_only';
   /** Unique question identifier within the captured form snapshot. */
   fieldId?: string;
+  /** Stable verification fingerprint across minor DOM mutations within a step. */
+  fieldFingerprint?: string;
   /** Snapshot identifier produced by `extractForm` for staleness/recapture checks. */
   snapshotId?: string;
   /** Position in the page's question list — reported, not used to address it. */
@@ -65,6 +136,8 @@ export interface FormField {
   placeholder?: string;
   /** Nearest enclosing section heading/legend (distinct from `label`). */
   section?: string;
+  /** Zero-based index when enclosing section headings repeat (e.g. Employment History rows). */
+  sectionIndex?: number;
   /** The UI widget pattern used to render this question. */
   widgetType?: WidgetType;
   name: string;
@@ -115,6 +188,16 @@ export interface SavedResumeFile {
 
 export type ResumeAttachmentStatus = 'attached' | 'already_attached' | 'unavailable' | 'incompatible' | 'failed';
 
+export type ResumeAttachmentFailureCode =
+  | 'missing_document'
+  | 'storage_download_failed'
+  | 'invalid_document_data'
+  | 'missing_file_input'
+  | 'ambiguous_upload_target'
+  | 'incompatible_file_type'
+  | 'file_assignment_failed'
+  | 'portal_upload_rejected';
+
 /** A control plus the tab frame it lives in; 0 is the top document. */
 export interface FramedField extends FormField {
   frame: number;
@@ -143,6 +226,7 @@ export interface FramedUpload extends Upload {
  */
 export interface LabelFill {
   fieldId?: string;
+  fieldFingerprint?: string;
   label: string;
   value: string;
   frame?: number;
@@ -219,6 +303,7 @@ export interface ComboboxStep {
   onlyEmpty?: boolean;
   expectedSelections?: string[];
   exact?: boolean;
+  waitMs?: number;
 }
 
 /**
@@ -243,6 +328,7 @@ export interface ComboboxReply {
  * `outlineMs` is the borrowed outline's lifetime; only tests set it.
  */
 export interface RevealRequest {
+  fieldId?: string;
   label: string;
   /** The frame the question was read from. Without it the reveal is offered to
    *  every frame, and two frames carrying the same label would both scroll — and
@@ -278,6 +364,9 @@ export type RuntimeMessage =
       sent?: boolean;
       closed?: boolean;
       applicationPage?: ApplicationPage;
+      domStats?: DomScanStats;
+      hasNextStep?: boolean;
+      repeatableSections?: Array<{ kind: 'work_experience' | 'education'; existingCount: number; addAvailable: boolean }>;
     }
   // Reading a form and filling it both fan out across the tab's frames in the
   // background relay: an apply form is routinely served from an ATS iframe, and
@@ -294,6 +383,9 @@ export type RuntimeMessage =
       sent?: boolean;
       closed?: boolean;
       applicationPages?: (ApplicationPage & { frame: number })[];
+      domStats?: DomScanStats;
+      hasNextStep?: boolean;
+      repeatableSections?: Array<{ frame: number; kind: 'work_experience' | 'education'; existingCount: number; addAvailable: boolean }>;
     }
   // `reveal` makes a fill visible: the page scrolls to the question and outlines
   // it as the value lands, which is how the panel's walk is watched. Absent for
@@ -309,7 +401,35 @@ export type RuntimeMessage =
   // themselves. Carries nothing: the panel re-reads the form, which is the only
   // account that cannot drift.
   | { kind: 'FORM_CHANGED' }
-  | { kind: 'APPLICATION_SUBMITTING'; answers: ApplicationAnswer[]; form: number; page: ApplicationPage }
+  | { kind: 'PROFILE_UPDATED'; candidateId?: string | null; version?: number | null }
+  | {
+      kind: 'APPLICATION_OBSERVATION';
+      page: ApplicationPage;
+      form: number;
+      hasForm: boolean;
+      hasApplicationForm: boolean;
+      hasResumeUpload: boolean;
+      easyApply: boolean;
+      sent: boolean;
+      leftFormEmpty?: boolean;
+      answers: ApplicationAnswer[];
+      manualFields?: FramedField[];
+    }
+  | {
+      kind: 'APPLICATION_SUBMITTING';
+      answers: ApplicationAnswer[];
+      form: number;
+      page: ApplicationPage;
+      manualFields?: FramedField[];
+    }
+  | { kind: 'CAPTURE_GET_STATE'; tabId?: number | null }
+  | { kind: 'CAPTURE_STATE_SNAPSHOT'; snapshot: CaptureStatusSnapshot }
+  | { kind: 'CAPTURE_STATE_CHANGED'; tabId?: number | null }
+  | { kind: 'CAPTURE_CONFIRM'; tabId: number; eventKey: string; title: string; company: string }
+  | { kind: 'CAPTURE_DISMISS'; tabId: number; eventKey: string }
+  | { kind: 'CAPTURE_RETRY'; eventKey: string }
+  | { kind: 'CAPTURE_AUTH_CHANGED' }
+  | { kind: 'CAPTURE_CONSUME_NOTICES' }
   // Driving a custom-widget combobox: one step, offered to every frame, since
   // only the frame holding the widget can answer for it.
   | { kind: 'COMBOBOX_STEP'; step: ComboboxStep; target?: AutofillTarget }
@@ -322,14 +442,21 @@ export type RuntimeMessage =
       documentKey: string;
       resume: SavedResumeFile;
     }
-  | { kind: 'ATTACH_SAVED_RESUME_RESULT'; status: ResumeAttachmentStatus }
+  | {
+      kind: 'ATTACH_SAVED_RESUME_RESULT';
+      status: ResumeAttachmentStatus;
+      reasonCode?: ResumeAttachmentFailureCode;
+      reason?: string;
+    }
   // Attaches the caller's tailored CV for `jobSlug` to the page's upload field via
   // chrome.debugger — see lib/tools/attachCv.ts. Only background holds the debugger
   // and downloads permissions' actual calls, so the panel asks for this by message
   // rather than driving chrome.debugger itself.
   | { kind: 'ATTACH_TAILORED_CV'; jobSlug: string }
   | { kind: 'ATTACH_TAILORED_CV_RESULT'; ok: true }
-  | { kind: 'ATTACH_TAILORED_CV_RESULT'; ok: false; error: string };
+  | { kind: 'ATTACH_TAILORED_CV_RESULT'; ok: false; error: string }
+  | { kind: 'EXPAND_REPEATABLE_SECTION'; target: AutofillTarget; frame: number; sectionKind: 'work_experience' | 'education' }
+  | { kind: 'EXPAND_REPEATABLE_SECTION_RESULT'; added: boolean };
 
 /** An empty snapshot, used when no active tab can be read. */
 export function emptySnapshot(): PageSnapshot {

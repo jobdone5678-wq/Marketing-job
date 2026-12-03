@@ -1,6 +1,6 @@
 import { notFound } from 'next/navigation';
 import { z } from 'zod';
-import { ApplicationHandoff } from '@/components/application-handoff';
+import { ApplicationHandoff } from '@/components/submissions/application-handoff';
 import { requireProfile } from '@/lib/auth/require-profile';
 import { checkDb, database } from '@/lib/db/admin';
 import { getJobLink } from '@/lib/jobs/nextkinhr-display';

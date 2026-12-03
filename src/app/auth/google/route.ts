@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
-import { createClient } from '@/lib/server';
+import { createClient } from '@/lib/supabase/server';
 import {
   OAUTH_REGISTRATION_COOKIE,
   OAUTH_REGISTRATION_MAX_AGE,

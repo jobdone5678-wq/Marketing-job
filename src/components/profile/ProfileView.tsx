@@ -52,12 +52,17 @@ import {
 import {
   loadLocalProfile,
   fetchRemoteProfile,
-  persistProfileToServer,
+  persistProfileToServerDetailed,
   clearLocalProfile,
   clearRemoteProfile,
   DEFAULT_PROFILE,
   type EligibilityDraft,
 } from '@/lib/profile/profile-store';
+import {
+  mergeResumeExtractionWithProvenance,
+  resolveResumeConflict,
+  trackManualProfileEdits,
+} from '@/lib/profile/provenance';
 import type {
   CandidateProfileState,
   WorkExperience,
@@ -68,7 +73,7 @@ import type {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { AiProviderSettings } from '@/components/ai-provider-settings';
+import { AiProviderSettings } from '@/components/candidate/ai-provider-settings';
 import { DemographicPreferencesSection } from '@/components/profile/DemographicPreferencesSection';
 import type { DemographicPreferences } from '@/lib/profile/demographic-preferences';
 
@@ -209,8 +214,10 @@ export function ProfileView() {
   useEffect(() => {
     void Promise.resolve().then(() => {
       const local = loadLocalProfile();
-      // Only restore fields if a resume has been uploaded/parsed
-      if (!local.cv || !local.cv.filename) {
+      const hasLocalContent = Boolean(
+        local.cv?.filename || local.contacts.fullName || local.skills.length > 0 || local.workHistory.length > 0
+      );
+      if (!hasLocalContent) {
         setProfile(DEFAULT_PROFILE);
         clearLocalProfile();
       } else {
@@ -219,7 +226,13 @@ export function ProfileView() {
     });
 
     void fetchRemoteProfile().then((remote) => {
-      if (remote && remote.cv && remote.cv.filename) {
+      if (
+        remote &&
+        (remote.cv?.filename ||
+          remote.contacts.fullName ||
+          remote.skills.length > 0 ||
+          remote.workHistory.length > 0)
+      ) {
         setProfile(remote);
       } else {
         setProfile(DEFAULT_PROFILE);
@@ -240,7 +253,7 @@ export function ProfileView() {
   // Autosave / Updater
   const updateProfile = (updater: (prev: CandidateProfileState) => CandidateProfileState) => {
     setProfile((prev) => {
-      const next = updater(prev);
+      const next = trackManualProfileEdits(prev, updater(prev));
       setSaveStatus('saving');
       setSaveMessage('Saving changes...');
 
@@ -250,13 +263,25 @@ export function ProfileView() {
 
       if ((window as any).__saveTimeout) clearTimeout((window as any).__saveTimeout);
       (window as any).__saveTimeout = setTimeout(async () => {
-        const ok = await persistProfileToServer(next);
-        if (ok) {
-          setSaveStatus('saved');
-          setSaveMessage('All changes saved');
+        const result = await persistProfileToServerDetailed(next);
+        if (result.ok) {
+          if (typeof result.version === 'number') {
+            setProfile((curr) => ({ ...curr, version: result.version }));
+          }
+          if (result.syncWarnings?.length) {
+            setSaveStatus('error');
+            setSaveMessage(`Saved with sync warnings: ${result.syncWarnings[0]}`);
+          } else {
+            setSaveStatus('saved');
+            setSaveMessage('All changes saved');
+          }
         } else {
-          setSaveStatus('saved');
-          setSaveMessage('Saved locally');
+          setSaveStatus('error');
+          setSaveMessage(
+            result.conflict
+              ? result.error || 'Profile conflict detected — reload before retrying.'
+              : result.error || 'Local draft only — server sync failed',
+          );
         }
       }, 700);
 
@@ -340,45 +365,20 @@ export function ProfileView() {
 
       const parsed: CandidateProfileState = data.profile;
 
-      updateProfile((prev) => {
-        return {
-          ...prev,
-          cv: parsed.cv,
-          headline: parsed.headline || prev.headline || '',
-          summary: parsed.summary || prev.summary || '',
-          roles: parsed.roles.length > 0 ? parsed.roles : prev.roles,
-          seniorities: parsed.seniorities.length > 0 ? parsed.seniorities : prev.seniorities,
-          jobLanguages: parsed.jobLanguages.length > 0 ? parsed.jobLanguages : prev.jobLanguages,
-          contacts: {
-            fullName: parsed.contacts.fullName || prev.contacts.fullName,
-            email: parsed.contacts.email || prev.contacts.email,
-            phone: parsed.contacts.phone || prev.contacts.phone,
-            location: parsed.contacts.location || prev.contacts.location,
-            links: parsed.contacts.links.length > 0 ? parsed.contacts.links : prev.contacts.links,
-          },
-          location: {
-            workFormat: parsed.location.workFormat.length > 0 ? parsed.location.workFormat : ['Remote'],
-            whereBased: parsed.location.whereBased || prev.location.whereBased,
-            timezone: parsed.location.timezone && parsed.location.timezone !== 'UTC' ? parsed.location.timezone : prev.location.timezone || 'UTC',
-            regions: (parsed.location.regions && parsed.location.regions.length > 0) ? parsed.location.regions : (prev.location.regions || ['Worldwide']),
-            countries: (parsed.location.countries && parsed.location.countries.length > 0) ? parsed.location.countries : (prev.location.countries || []),
-            openToRelocation: typeof parsed.location.openToRelocation === 'boolean' ? parsed.location.openToRelocation : !!prev.location.openToRelocation,
-          },
-          skills: parsed.skills.length > 0 ? parsed.skills : prev.skills,
-          workHistory: parsed.workHistory.length > 0 ? parsed.workHistory : prev.workHistory,
-          projects: parsed.projects && parsed.projects.length > 0 ? parsed.projects : prev.projects,
-          education: parsed.education.length > 0 ? parsed.education : prev.education,
-          languages: parsed.languages.length > 0 ? parsed.languages : prev.languages,
-          certifications: parsed.certifications.length > 0 ? parsed.certifications : prev.certifications,
-          screeningAnswers: {
-            ...prev.screeningAnswers,
-            notice_period_days: parsed.screeningAnswers.notice_period_days || prev.screeningAnswers.notice_period_days,
-          },
-        };
-      });
+      updateProfile((prev) =>
+        mergeResumeExtractionWithProvenance(prev, parsed, {
+          documentId: data.documentId ?? parsed.cv?.documentId ?? null,
+          incomingProvenance: data.fieldProvenance,
+        }),
+      );
 
+      const storageNote = data.storagePersisted
+        ? ' Original file stored securely for extension attachment.'
+        : data.storageWarning
+          ? ` (${data.storageWarning})`
+          : '';
       setParseSuccessMessage(
-        `Resume parsed successfully! Extracted details for "${parsed.contacts.fullName || 'Candidate'}", ${parsed.skills.length} skills, and ${parsed.workHistory.length} work experience entries.`
+        `Resume parsed! Extracted details for "${parsed.contacts.fullName || 'Candidate'}", ${parsed.skills.length} skills, and ${parsed.workHistory.length} work entries.${storageNote}`
       );
     } catch (err: any) {
       console.error('Resume parse error:', err);
@@ -710,6 +710,46 @@ export function ProfileView() {
                     <Check className="size-3 text-emerald-600" /> ATS readable
                   </Badge>
                 </div>
+                {(profile.pendingConflicts?.length ?? 0) > 0 && (
+                  <div className="mt-3 space-y-2 rounded-lg border border-amber-200 bg-amber-50/70 p-3 dark:border-amber-900/60 dark:bg-amber-950/30">
+                    <p className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+                      Conflicting resume values found ({profile.pendingConflicts?.length}) — your existing manual entries were preserved:
+                    </p>
+                    <div className="space-y-1.5">
+                      {(profile.pendingConflicts ?? []).map((c) => (
+                        <div key={c.field} className="flex flex-wrap items-center justify-between gap-2 rounded bg-white/80 px-2.5 py-1.5 text-xs dark:bg-neutral-900/70">
+                          <div>
+                            <span className="font-medium text-neutral-900 dark:text-neutral-100">{c.label}:</span>{' '}
+                            <span className="text-neutral-600 dark:text-neutral-400">
+                              Kept <code>{typeof c.currentValue === 'string' ? c.currentValue : JSON.stringify(c.currentValue)}</code> vs new{' '}
+                              <code>{typeof c.incomingValue === 'string' ? c.incomingValue : JSON.stringify(c.incomingValue)}</code>
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => updateProfile((prev) => resolveResumeConflict(prev, c.field, 'keep_current'))}
+                              className="h-6 px-2 text-[11px]"
+                            >
+                              Keep current
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="default"
+                              onClick={() => updateProfile((prev) => resolveResumeConflict(prev, c.field, 'accept_incoming'))}
+                              className="h-6 bg-lime-700 px-2 text-[11px] text-white hover:bg-lime-800"
+                            >
+                              Use new CV value
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div
@@ -2487,13 +2527,14 @@ export function ProfileView() {
               onClick={async () => {
                 setSaveStatus('saving');
                 setSaveMessage('Saving to database...');
-                const ok = await persistProfileToServer(
+                const result = await persistProfileToServerDetailed(
                   { ...profile, screeningAnswers: screeningForReview },
                   eligibilityDraft,
                 );
-                if (ok) {
+                if (result.ok) {
                   setProfile((previous) => ({
                     ...previous,
+                    ...(typeof result.version === 'number' ? { version: result.version } : {}),
                     screeningAnswers: {
                       ...previous.screeningAnswers,
                       ...eligibilityDraft,
@@ -2501,9 +2542,16 @@ export function ProfileView() {
                     },
                   }));
                   setEligibilityDraft((draft) => draft === eligibilityDraft ? {} : draft);
+                  setSaveStatus(result.syncWarnings?.length ? 'error' : 'saved');
+                  setSaveMessage(
+                    result.syncWarnings?.length
+                      ? `Saved with sync warning: ${result.syncWarnings[0]}`
+                      : 'Saved successfully',
+                  );
+                } else {
+                  setSaveStatus('error');
+                  setSaveMessage(result.error || 'Could not save screening answers');
                 }
-                setSaveStatus('saved');
-                setSaveMessage(ok ? 'Saved successfully' : 'Could not save screening answers');
               }}
               className="gap-2 bg-lime-700 px-6 text-white hover:bg-lime-800"
             >

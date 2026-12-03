@@ -1,5 +1,5 @@
 import { browser } from 'wxt/browser';
-import type { AutofillTarget, LabelFill, RuntimeMessage } from './protocol';
+import type { AutofillTarget, FillOutcome, LabelFill, RuntimeMessage } from './protocol';
 import { applyStep, nextStep, skipStep, startWalk, stopWalk, type Walk } from './walk';
 
 /** What a walk tells the panel driving it, and asks of it. */
@@ -13,7 +13,9 @@ export interface WalkHooks {
   /** A question was answered; `frame` and `form` narrow it when the caller knows them. */
   answered(label: string, frame?: number, form?: number, fieldId?: string): void;
   /** A fill was attempted but the DOM refused it (`not_found`, `ambiguous`, …). */
-  unresolved?(fill: LabelFill, status: string): void;
+  unresolved?(fill: LabelFill, status: string, verificationError?: string): void;
+  /** Optional closed-loop recovery callback when an initial write does not verify. */
+  recover?(fill: LabelFill, outcome: FillOutcome | undefined): Promise<{ outcome: FillOutcome | undefined; fill?: LabelFill } | undefined>;
   /** Override the visual pause between fills (0 for a silent batch-style run). */
   delayMs?: number;
 }
@@ -51,16 +53,24 @@ export async function walkFills(fills: LabelFill[], hooks: WalkHooks, target?: A
         reveal: true,
         target,
       } satisfies RuntimeMessage)) as RuntimeMessage | undefined;
-      const outcome = applied?.kind === 'FILL_OUTCOMES' ? applied.outcomes[0] : undefined;
+      let outcome = applied?.kind === 'FILL_OUTCOMES' ? applied.outcomes[0] : undefined;
+      let appliedFill = fill;
+      if (outcome?.status !== 'filled' && hooks.recover && !hooks.stopped()) {
+        const retried = await hooks.recover(fill, outcome);
+        if (retried?.outcome) {
+          outcome = retried.outcome;
+          if (retried.fill) appliedFill = retried.fill;
+        }
+      }
       if (outcome?.status === 'filled') {
-        walk = applyStep(walk, fill);
+        walk = applyStep(walk, appliedFill);
         hooks.wrote();
         // Ticked off from what was just written, not from a fresh read: the
         // page's own change notice is debounced, so re-reading here would leave
         // the counter a step behind the value on screen.
-        hooks.answered(fill.label, fill.frame, fill.form, fill.fieldId);
+        hooks.answered(appliedFill.label, appliedFill.frame, appliedFill.form, appliedFill.fieldId);
       } else {
-        hooks.unresolved?.(fill, outcome?.status ?? 'not_found');
+        hooks.unresolved?.(appliedFill, outcome?.status ?? 'not_found', outcome?.verificationError);
         walk = skipStep(walk, fill);
       }
       if (hooks.stopped()) return stopWalk(walk);

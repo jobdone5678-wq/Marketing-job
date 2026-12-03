@@ -1,7 +1,7 @@
 import 'server-only';
 import { database, checkDb } from '@/lib/db/admin';
 import type { NormalizedJob } from './types';
-import { PUBLIC_JOB_BOARDS } from '@/lib/public-directory';
+import { PUBLIC_JOB_BOARDS } from '@/lib/jobs/public-directory';
 
 export async function persistLiveJobs(
   source: { id?: string; provider: string; board_slug: string; company: string },

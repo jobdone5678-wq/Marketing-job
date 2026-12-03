@@ -1,7 +1,7 @@
 import { protectedRoute } from '@/lib/http/protected-route';
 import { database, checkDb, CaptureError } from '@/lib/db/admin';
-import { candidateInput, candidatePayload } from '@/lib/candidate-input';
-import { checkRateLimit } from '@/lib/rate-limit';
+import { candidateInput, candidatePayload } from '@/lib/candidate/candidate-input';
+import { checkRateLimit } from '@/lib/shared/rate-limit';
 
 export async function GET(request: Request) {
   return protectedRoute(request, async (profile) => {

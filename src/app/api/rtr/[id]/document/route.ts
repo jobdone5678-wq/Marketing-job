@@ -1,15 +1,8 @@
 import { protectedRoute } from '@/lib/http/protected-route';
 import { database, CaptureError } from '@/lib/db/admin';
 import { candidateAccess } from '@/lib/resumes/repository';
-import { parseRtrMetadata } from '@/lib/rtr-metadata';
-
-function sanitizeRtrId(id: string): string {
-  const clean = id.trim();
-  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(clean)) {
-    throw new CaptureError('Invalid RTR identifier.', 400);
-  }
-  return clean;
-}
+import { parseRtrMetadata } from '@/lib/submissions/rtr-metadata';
+import { sanitizeRtrId } from '@/lib/submissions/rtr-id';
 
 /**
  * Returns the stored agreement file so the badge can open it. The document bytes are never part

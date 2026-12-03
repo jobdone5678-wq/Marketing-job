@@ -277,6 +277,9 @@ export interface AutofillProfile {
   full_name: string;
   first_name: string;
   last_name: string;
+  preferred_name?: string;
+  preferred_first_name?: string;
+  preferred_last_name?: string;
   email: string;
   phone: string;
   location: string;
@@ -293,6 +296,28 @@ export interface AutofillProfile {
   notice_period: string;
   willing_to_relocate: string;
   age_18_or_older: string;
+  university?: string;
+  degree?: string;
+  major?: string;
+  graduation_year?: string;
+  current_employer?: string;
+  current_job_title?: string;
+  certifications?: string[];
+  education_history?: Array<{
+    institution?: string;
+    degree?: string;
+    major?: string;
+    year?: string;
+    start?: string;
+    end?: string;
+  }>;
+  employment_history?: Array<{
+    employer?: string;
+    title?: string;
+    location?: string;
+    start?: string;
+    end?: string;
+  }>;
 }
 
 export function getAutofillProfile(token: string): Promise<AutofillProfile> {
@@ -335,7 +360,12 @@ export async function saveCapturedPosting(posting: CapturedPosting, token: strin
 export function getAutofillSessionProfile(token: string, signal?: AbortSignal) {
   return extensionApi<{
     data: AutofillProfile;
-    meta?: { candidateId: string | null; screening?: Parameters<typeof import('../../src/lib/ai/verified-facts').buildVerifiedFacts>[2] };
+    meta?: {
+      candidateId: string | null;
+      profileRevision?: number | null;
+      updatedAt?: string | null;
+      screening?: Parameters<typeof import('../../src/lib/ai/verified-facts').buildVerifiedFacts>[2];
+    };
   }>(
     '/api/v1/me/autofill-profile', token, 'GET', undefined, signal,
   );
@@ -412,6 +442,51 @@ export async function saveBankAnswer(question: string, answer: string, token: st
   });
   // The save is acknowledged by the HTTP status. The saved entry is unused here.
   if (!res.ok) await unwrap<never>(path, res);
+}
+
+/**
+ * Updates authoritative typed screening answers (`PUT /api/v1/me/screening-answers`)
+ * from a candidate-approved fill captured on an application form.
+ */
+export async function saveProfileScreeningAnswer(
+  patch: Record<string, unknown>,
+  token: string,
+): Promise<void> {
+  await extensionApi<{ ok?: boolean }>('/api/v1/me/screening-answers', token, 'PUT', patch);
+}
+
+/**
+ * Updates candidate profile fields (`POST /api/jobseeker/resume`) from a
+ * candidate-approved value filled on an application form.
+ */
+export async function saveProfileContactPatch(
+  patch: Record<string, unknown>,
+  token: string,
+): Promise<void> {
+  await extensionApi<{ success?: boolean }>('/api/jobseeker/resume', token, 'POST', patch);
+}
+
+/**
+ * Merges and persists one opted-in demographic preference (`gender`, `ageRange`, etc.)
+ * via `/api/v1/me/demographic-preferences`.
+ */
+export async function saveDemographicAnswer(
+  key: string,
+  answer: string,
+  token: string,
+): Promise<void> {
+  const controller = new AbortController();
+  const current = await getDemographicPreferences(token, controller.signal).catch(() => ({
+    enabled: false,
+    answers: {} as Record<string, string[]>,
+  }));
+  const clean = answer.trim();
+  if (!clean) return;
+  const nextAnswers = { ...current.answers, [key]: [clean] };
+  await extensionApi<{ ok?: boolean }>('/api/v1/me/demographic-preferences', token, 'PUT', {
+    enabled: true,
+    answers: nextAnswers,
+  });
 }
 
 /** Saves an observed or manually confirmed application in the NextKinHR Applied list. */

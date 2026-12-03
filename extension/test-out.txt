@@ -1,0 +1,209 @@
+npm notice run nextkinhr-extension@0.1.19 test
+npm notice run vitest run
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.0 [39m[90mC:/Users/bharg/OneDrive/Desktop/Marketing-job-main/extension[39m
+
+[90mstdout[2m | lib/diagnose.test.ts[2m > [22m[2mdiagnose: fixture sweep[2m > [22m[2mreports linkedin-easy-apply-step1-contact.html
+[22m[39m
+══ Field recognition: linkedin-easy-apply-step1-contact.html ══
+  questions: 3 · matched: 1 · unmatched (→AI): 2 · unfillable: 0 · excluded: 2 (unsupported-widget: 0)
+
+  ── Extracted questions ──
+    [select] "Email*" → ✓ email opts=2
+    [select] "Phone country code*" → · (AI planner) opts=249
+    [text] "Teléfono móvil*" → · (AI planner)
+
+  ── EXCLUDED controls (did not become questions) ──
+    [plain-button] <button> guess="Dismiss"
+        <button class="cfsj5c cfsj5b cfst0 cfsa26 cfsfvv cfsjpf cfsjqy cfsj5f cfsj5e cfsj5d cfsazu cfsh8u cfsh94 cfsjgl cfsji9 cfsibg cfsja8" type="button" aria-label="Dismiss"><span class="cfsj7i cfsj52 cfsj…
+    [plain-button] <button> guess="(no label)"
+        <button class="cfsj5c cfsj5b cfst0 cfsa26 cfsfvv cfsjpf cfsjqy cfsj5h cfsj5e cfsj5d cfsazu cfsh8u cfsh94 cfsf4i" type="button"><span class="cfsj7i cfsj52 cfsj5x cfsg3i cfsh8u cfst0 cfsa26 cfsazu cfsg5…
+
+[90mstdout[2m | lib/diagnose.test.ts[2m > [22m[2mdiagnose: fixture sweep[2m > [22m[2mreports linkedin-easy-apply-step2-resume.html
+[22m[39m
+══ Field recognition: linkedin-easy-apply-step2-resume.html ══
+  questions: 0 · matched: 0 · unmatched (→AI): 0 · unfillable: 0 · excluded: 10 (unsupported-widget: 0)
+
+  ── Extracted questions ──
+    (none)
+
+  ── EXCLUDED controls (did not become questions) ──
+    [plain-button] <button> guess="Dismiss"
+        <button class="cfsj5c cfsj5b cfst0 cfsa26 cfsfvv cfsjpf cfsjqy cfsj5f cfsj5e cfsj5d cfsazu cfsh8u cfsh94 cfsjgl cfsji9 cfsibg cfsja8" type="button" aria-label="Dismiss"><span class="cfsj7i cfsj52 cfsj…
+    [other] <input> guess="2026 Resume - Jane.pdf"
+        <input id="_r_27_" class="cfskek cfskej cfskei cfsjgf cfsjhb cfsjh7 cfsji3 cfsh9o cfsjrd cfsfxa cfsgdm" aria-label="2026 Resume - Jane.pdf" tabindex="0" type="radio" checked="" name="radio-group-_r_23…
+    [other] <input> guess="2026 Resume - Jane.pdf"
+        <input id="_r_2b_" class="cfskek cfskej cfskei cfsjgf cfsjhb cfsjh7 cfsji3 cfsh9o cfsjrd cfsfxa cfsgdm" aria-label="2026 Resume - Jane.pdf" tabindex="0" type="radio" name="radio-group-_r_23_" value=""…
+    [other] <input> guess="cv-jane-doe.pdf"
+        <input id="_r_2f_" class="cfskek cfskej cfskei cfsjgf cfsjhb cfsjh7 cfsji3 cfsh9o cfsjrd cfsfxa cfsgdm" aria-label="cv-jane-doe.pdf" tabindex="0" type="radio" name="radio-group-_r_23_" value="">
+    [other] <input> guess="cv-jane-doe-2026-06-02.pdf"
+        <input id="_r_2j_" class="cfskek cfskej cfskei cfsjgf cfsjhb cfsjh7 cfsji3 cfsh9o cfsjrd cfsfxa cfsgdm" aria-label="cv-jane-doe-2026-06-02.pdf" tabindex="0" type="radio" name="radio-group-_r_23_" valu…
+    [other] <input> guess="CV Jane Doe.pdf"
+        <input id="_r_2n_" class="cfskek cfskej cfskei cfsjgf cfsjhb cfsjh7 cfsji3 cfsh9o cfsjrd cfsfxa cfsgdm" aria-label="CV Jane Doe.pdf" tabindex="0" type="radio" name="radio-group-_r_23_" value="">
+    [other] <input> guess="CV Jane Doe.pdf"
+        <input id="_r_2r_" class="cfskek cfskej cfskei cfsjgf cfsjhb cfsjh7 cfsji3 cfsh9o cfsjrd cfsfxa cfsgdm" aria-label="CV Jane Doe.pdf" tabindex="0" type="radio" name="radio-group-_r_23_" value="">
+    [plain-button] <button> guess="(no label)"
+        <button class="cfsj5c cfsj5b cfst0 cfsa26 cfsfvv cfsjpf cfsjqy cfsj5h cfsj5e cfsj5d cfsazu cfsh8u cfsh94 cfsgh6 cfsh89" type="button"><span class="cfsj7i cfsj52 cfsj5x cfsg3i cfsh8u cfst0 cfsa26 cfsaz…
+    [plain-button] <button> guess="(no label)"
+        <button class="cfsj5c cfsj5b cfst0 cfsa26 cfsfvv cfsjpf cfsjqy cfsj5h cfsj5e cfsj5d cfsazu cfsh8u cfsh94 cfsjlj" type="button"><span class="cfsj7i cfsj52 cfsj5x cfsg3i cfsh8u cfst0 cfsa26 cfsazu cfsg5…
+    [plain-button] <button> guess="(no label)"
+        <button class="cfsj5c cfsj5b cfst0 cfsa26 cfsfvv cfsjpf cfsjqy cfsj5h cfsj5e cfsj5d cfsazu cfsh8u cfsh94 cfsf4i" type="button"><span class="cfsj7i cfsj52 cfsj5x cfsg3i cfsh8u cfst0 cfsa26 cfsazu cfsg5…
+
+[90mstdout[2m | lib/diagnose.test.ts[2m > [22m[2mdiagnose: fixture sweep[2m > [22m[2mreports linkedin-easy-apply-step3-questions.html
+[22m[39m
+══ Field recognition: linkedin-easy-apply-step3-questions.html ══
+  questions: 1 · matched: 1 · unmatched (→AI): 0 · unfillable: 0 · excluded: 3 (unsupported-widget: 0)
+
+  ── Extracted questions ──
+    [text] "Cuál es tu expectativa salarial" → ✓ desiredSalary
+
+  ── EXCLUDED controls (did not become questions) ──
+    [plain-button] <button> guess="Dismiss"
+        <button class="cfsj5c cfsj5b cfst0 cfsa26 cfsfvv cfsjpf cfsjqy cfsj5f cfsj5e cfsj5d cfsazu cfsh8u cfsh94 cfsjgl cfsji9 cfsibg cfsja8" type="button" aria-label="Dismiss"><span class="cfsj7i cfsj52 cfsj…
+    [plain-button] <button> guess="(no label)"
+        <button class="cfsj5c cfsj5b cfst0 cfsa26 cfsfvv cfsjpf cfsjqy cfsj5h cfsj5e cfsj5d cfsazu cfsh8u cfsh94 cfsjlj" type="button"><span class="cfsj7i cfsj52 cfsj5x cfsg3i cfsh8u cfst0 cfsa26 cfsazu cfsg5…
+    [plain-button] <button> guess="(no label)"
+        <button class="cfsj5c cfsj5b cfst0 cfsa26 cfsfvv cfsjpf cfsjqy cfsj5h cfsj5e cfsj5d cfsazu cfsh8u cfsh94 cfsf4i" type="button"><span class="cfsj7i cfsj52 cfsj5x cfsg3i cfsh8u cfst0 cfsa26 cfsazu cfsg5…
+
+[90mstdout[2m | lib/diagnose.test.ts[2m > [22m[2mdiagnose: fixture sweep[2m > [22m[2mreports personio-de.html
+[22m[39m
+══ Field recognition: personio-de.html ══
+  questions: 7 · matched: 5 · unmatched (→AI): 2 · unfillable: 0 · excluded: 5 (unsupported-widget: 0)
+
+  ── Extracted questions ──
+    [text] "Vorname" → ✓ firstName
+    [text] "Nachname" → ✓ lastName
+    [text] "E-Mail* (erforderlich)" → ✓ email
+    [text] "Telefon" → ✓ phone
+    [text] "Verfügbar ab* (erforderlich)" → · (AI planner)
+    [text] "Gehaltsvorstellung* (erforderlich)" → ✓ desiredSalary
+    [select] "Geschlecht* (erforderlich)" → · (AI planner) opts=4
+
+  ── EXCLUDED controls (did not become questions) ──
+    [plain-button] <button> guess="(no label)"
+        <button type="button" class="DynamicForm_addFileButton__3mZlN add-file-button">Datei hinzufügen</button>
+    [file-input] <input> guess="Upload Lebenslauf"
+        <input id="doc-input-cv" type="file" multiple="" class="DynamicForm_hidden__lwBPb" accept=".pdf,.docx,.doc,.png,.jpg,.jpeg,.txt,.odt" aria-label="Upload Lebenslauf" name="documents.cv">
+    [plain-button] <button> guess="(no label)"
+        <button type="button" class="DynamicForm_addFileButton__3mZlN add-file-button">Datei hinzufügen</button>
+    [file-input] <input> guess="Upload Andere"
+        <input id="doc-input-other" type="file" multiple="" class="DynamicForm_hidden__lwBPb" accept=".pdf,.docx,.doc,.png,.jpg,.jpeg,.txt,.odt" aria-label="Upload Andere" name="documents.other">
+    [disabled] <button> guess="(no label)"
+        <button class="Button_buttonWrapper___5Rvi Button_emphasized__bo9oK Button_large__Z2ozi career-btn-primary career-submit-application-btn" disabled="" type="submit">Bewerbung senden</button>
+
+[90mstdout[2m | lib/diagnose.test.ts[2m > [22m[2mdiagnose: fixture sweep[2m > [22m[2mreports softgarden-de.html
+[22m[39m
+══ Field recognition: softgarden-de.html ══
+  questions: 13 · matched: 6 · unmatched (→AI): 7 · unfillable: 3 · excluded: 3 (unsupported-widget: 0)
+
+  ── Extracted questions ──
+    [select] "Anrede" → · (AI planner) opts=3
+    [text] "Search options" → · (AI planner)  ⚠ UNFILLABLE (duplicate label)
+    [select] "Akademischer Titel" → · (AI planner)
+    [text] "Search options" → · (AI planner)  ⚠ UNFILLABLE (duplicate label)
+    [text] "Vorname *" → ✓ firstName
+    [text] "Nachname *" → ✓ lastName
+    [select] "Wie haben Sie diese Position gefunden?" → · (AI planner) opts=3
+    [text] "Search options" → · (AI planner)  ⚠ UNFILLABLE (duplicate label)
+    [text] "E-Mail *" → ✓ email
+    [text] "Telefon *" → ✓ phone
+    [textarea] "Anschreiben" → · (AI planner)
+    [text] "Wie ist Ihre Kündigungsfrist? *" → ✓ noticePeriod
+    [text] "Bitte geben Sie Ihren Gehaltswunsch an *" → ✓ desiredSalary
+
+  ── EXCLUDED controls (did not become questions) ──
+    [file-input] <input> guess="Wählen Sie eine Option, um Ihren Lebenslauf hochzuladen"
+        <input type="file" id="idd" name="cvBorder:cvBorder_body:cv:upload:oneRowPanel:cvParser:form:cvUpload">
+    [file-input] <input> guess="file upload button"
+        <input type="file" id="id11" name="attachments:uploadForm:upload" aria-label="file upload button">
+    [submit-or-reset] <button> guess="(no label)"
+        <button type="submit">Bewerbung absenden</button>
+
+ [32m✓[39m lib/form.group.test.ts [2m([22m[2m24 tests[22m[2m)[22m[33m 1889[2mms[22m[39m
+   [32m✓[39m extractForm grouping [2m(12)[22m
+     [33m[2m✓[22m[39m reports a checkbox group as one field carrying the question and its options[33m 406[2mms[22m[39m
+   [32m✓[39m fillByLabel on a group [2m(12)[22m
+     [33m[2m✓[22m[39m fills a country checkbox group from the profile ISO-code value once formatted[33m 399[2mms[22m[39m
+ [32m✓[39m lib/diagnose.test.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 2249[2mms[22m[39m
+   [32m✓[39m diagnose: fixture sweep [2m(7)[22m
+     [33m[2m✓[22m[39m reports linkedin-easy-apply-step1-contact.html[33m 1046[2mms[22m[39m
+ [32m✓[39m lib/form.fixtures.test.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 1755[2mms[22m[39m
+   [32m✓[39m Personio fixture [2m(4)[22m
+     [33m[2m✓[22m[39m observes the German labels as questions[33m 339[2mms[22m[39m
+     [33m[2m✓[22m[39m maps German labels to profile keys, and no other observed label to any key[33m 320[2mms[22m[39m
+ [32m✓[39m lib/easyApply.test.ts [2m([22m[2m32 tests[22m[2m)[22m[33m 3669[2mms[22m[39m
+   [32m✓[39m LinkedIn Easy Apply [2m(12)[22m
+     [33m[2m✓[22m[39m counts as an application although it offers no file field[33m 619[2mms[22m[39m
+     [33m[2m✓[22m[39m reads only the dialog, not the page around it[33m 840[2mms[22m[39m
+     [33m[2m✓[22m[39m is not seen once the dialog is closed[33m 306[2mms[22m[39m
+   [32m✓[39m easyApplyOnResumeStep [2m(3)[22m
+     [33m[2m✓[22m[39m step1-contact -> false[33m 342[2mms[22m[39m
+ [32m✓[39m lib/form.test.ts [2m([22m[2m69 tests[22m[2m)[22m[33m 2343[2mms[22m[39m
+ [32m✓[39m lib/formFill.test.ts [2m([22m[2m27 tests[22m[2m)[22m[33m 2383[2mms[22m[39m
+   [32m✓[39m deterministicAutofill job-alert guard [2m(26)[22m
+     [33m[2m✓[22m[39m fills optional demographic groups, intended country, age, and behavioral prose questions[33m 311[2mms[22m[39m
+     [33m[2m✓[22m[39m fills an unbranded application in a document and rescans conditional questions[33m 814[2mms[22m[39m
+     [33m[2m✓[22m[39m fills an unbranded application in a nested web component and rescans conditional questions[33m 479[2mms[22m[39m
+ [32m✓[39m lib/combobox.test.ts [2m([22m[2m45 tests[22m[2m)[22m[33m 5970[2mms[22m[39m
+   [32m✓[39m combobox.open [2m(4)[22m
+     [33m[2m✓[22m[39m reports a widget that ignores the events it can dispatch[33m 1447[2mms[22m[39m
+   [32m✓[39m combobox.select does not claim a commit it cannot see [2m(1)[22m
+     [33m[2m✓[22m[39m reports a widget that stayed open and committed nothing[33m 1291[2mms[22m[39m
+   [32m✓[39m combobox.runStep [2m(9)[22m
+     [33m[2m✓[22m[39m waits via MutationObserver up to 2s for async typeahead options and ignores loading placeholders[33m 1168[2mms[22m[39m
+ [32m✓[39m lib/fieldKeys.test.ts [2m([22m[2m22 tests[22m[2m)[22m[32m 166[2mms[22m[39m
+ [32m✓[39m lib/scraper.test.ts [2m([22m[2m13 tests[22m[2m)[22m[32m 159[2mms[22m[39m
+ [32m✓[39m lib/form.fill.test.ts [2m([22m[2m17 tests[22m[2m)[22m[33m 541[2mms[22m[39m
+ [32m✓[39m lib/tools/attachCv.test.ts [2m([22m[2m22 tests[22m[2m)[22m[32m 124[2mms[22m[39m
+ [32m✓[39m lib/countryResolver.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 132[2mms[22m[39m
+ [32m✓[39m lib/labels.test.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 162[2mms[22m[39m
+ [32m✓[39m lib/tools/executor.test.ts [2m([22m[2m32 tests[22m[2m)[22m[32m 205[2mms[22m[39m
+ [32m✓[39m lib/nextkinhr.test.ts [2m([22m[2m32 tests[22m[2m)[22m[32m 156[2mms[22m[39m
+[90mstderr[2m | lib/assistant/client.test.ts[2m > [22m[2msendTurn[2m > [22m[2mdrops a frame it cannot parse and keeps reading
+[22m[39massistant: invalid event payload SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)
+    at JSON.parse (<anonymous>)
+    at decodeEvent (C:/Users/bharg/OneDrive/Desktop/Marketing-job-main/extension/lib/assistant/client.ts:125:17)
+    at C:/Users/bharg/OneDrive/Desktop/Marketing-job-main/extension/lib/assistant/client.ts:86:23
+    at readFrames (C:/Users/bharg/OneDrive/Desktop/Marketing-job-main/extension/lib/assistant/sse.ts:58:33)
+[90m    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)[39m
+    at C:/Users/bharg/OneDrive/Desktop/Marketing-job-main/extension/lib/assistant/client.ts:85:7
+    at C:/Users/bharg/OneDrive/Desktop/Marketing-job-main/extension/lib/assistant/client.test.ts:260:5
+    at async [90mfile:///C:/Users/bharg/OneDrive/Desktop/Marketing-job-main/extension/[39mnode_modules/[4m.pnpm[24m/vitest@5.1.0_@opentelemetry_ba62f775b31f5adcda2a34a18a61b31b/node_modules/[4mvitest[24m/dist/chunks/run.CjdgFZiW.js:2801:20 {not json}
+
+ [32m✓[39m lib/assistant/client.test.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 191[2mms[22m[39m
+ [32m✓[39m lib/tools/client.test.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 258[2mms[22m[39m
+ [32m✓[39m lib/errorTelemetry.test.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 365[2mms[22m[39m
+ [32m✓[39m lib/pageMatch.test.ts [2m([22m[2m13 tests[22m[2m)[22m[32m 106[2mms[22m[39m
+ [32m✓[39m lib/formWalk.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 60[2mms[22m[39m
+ [32m✓[39m lib/applyPlan.test.ts [2m([22m[2m24 tests[22m[2m)[22m[32m 61[2mms[22m[39m
+ [32m✓[39m lib/assistant/chat.test.ts [2m([22m[2m17 tests[22m[2m)[22m[32m 67[2mms[22m[39m
+ [32m✓[39m lib/assistant/conversationRestore.test.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 43[2mms[22m[39m
+ [32m✓[39m lib/walk.test.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 60[2mms[22m[39m
+ [32m✓[39m lib/assistant/wire.test.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 61[2mms[22m[39m
+ [32m✓[39m lib/assistant/api.test.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 49[2mms[22m[39m
+ [32m✓[39m lib/answerOffer.test.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 38[2mms[22m[39m
+ [32m✓[39m lib/assistant/deck.test.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 45[2mms[22m[39m
+ [32m✓[39m lib/assistant/tool-formatters.test.ts [2m([22m[2m20 tests[22m[2m)[22m[32m 35[2mms[22m[39m
+ [32m✓[39m lib/debounce.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 37[2mms[22m[39m
+ [32m✓[39m lib/savedJobs.test.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 38[2mms[22m[39m
+ [32m✓[39m lib/assistant/jobCache.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 42[2mms[22m[39m
+ [32m✓[39m lib/assistant/pageIdentity.test.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 33[2mms[22m[39m
+ [32m✓[39m lib/analytics.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 24[2mms[22m[39m
+ [32m✓[39m lib/assistant/sse.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 25[2mms[22m[39m
+ [32m✓[39m lib/tailorProgress.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 20[2mms[22m[39m
+ [32m✓[39m lib/auth.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 21[2mms[22m[39m
+ [32m✓[39m lib/assistant/pageRead.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 17[2mms[22m[39m
+ [32m✓[39m lib/tools/readable.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 17[2mms[22m[39m
+ [32m✓[39m lib/protocol.test.ts [2m([22m[2m1 test[22m[2m)[22m[32m 13[2mms[22m[39m
+ [32m✓[39m lib/telemetry.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+ [32m✓[39m lib/addJob.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 10[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m42 passed[39m[22m[90m (42)[39m
+[2m      Tests [22m [1m[32m575 passed[39m[22m[90m (575)[39m
+[2m   Start at [22m 15:36:30
+[2m   Duration [22m 53.02s[2m (environment 85%, tests 8%, import 5%, worker 1%, transform 1%)[22m
+
+[2mEnvironment [22m [33mhappy-dom was created 42 times[39m[2m · 251.92s total, 85% of tracked time[22m
+[2m            [22m [2mcreate it once per worker with [22m[33mpool: 'vmThreads'[39m[2m (keeps per-file isolation) or [22m[33misolate: false[39m[2m (shares it across files)[22m
+[2m            [22m [2mlearn more: https://vitest.dev/guide/improving-performance#test-environments[22m
+

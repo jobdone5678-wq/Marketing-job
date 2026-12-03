@@ -59,7 +59,7 @@ test('Submission Tracking Safety & AI Settings UI Verification', async (t) => {
 
   await t.test('2. Portal settings component exists with all modes, providers, and test connection', () => {
     const componentSource = readFileSync(
-      new URL('../../src/components/ai-provider-settings.tsx', import.meta.url),
+      new URL('../../src/components/candidate/ai-provider-settings.tsx', import.meta.url),
       'utf8'
     );
 
@@ -100,14 +100,14 @@ test('Submission Tracking Safety & AI Settings UI Verification', async (t) => {
       new URL('../../extension/entrypoints/sidepanel/App.svelte', import.meta.url),
       'utf8'
     );
-    const matchTabSvelte = readFileSync(
-      new URL('../../extension/entrypoints/sidepanel/MatchTab.svelte', import.meta.url),
+    const settingsSheet = readFileSync(
+      new URL('../../extension/entrypoints/sidepanel/SettingsSheet.svelte', import.meta.url),
       'utf8'
     );
 
     assert.ok(appSvelte.includes('getAutofillSettings'), 'App.svelte must load AI settings');
     assert.ok(appSvelte.includes('saveAutofillSettings'), 'App.svelte must persist AI settings');
-    assert.ok(matchTabSvelte.includes('onModeChange'), 'MatchTab.svelte must expose mode switcher');
+    assert.ok(settingsSheet.includes('onModeChange'), 'SettingsSheet.svelte must expose mode switcher');
   });
 
   await t.test('5. Extension client synchronizes AI settings with portal endpoint', () => {

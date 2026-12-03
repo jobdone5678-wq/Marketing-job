@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { CompanyLogo } from '@/components/company-logo';
+import { CompanyLogo } from '@/components/layout/company-logo';
 import { JobSkillChip } from './JobSkillChip';
 import type { Job } from '@/lib/jobs/nextkinhr-types';
 

@@ -13,8 +13,18 @@ import {
 } from '../lib/protocol';
 import { mergeComboboxReplies, mergeFrameOutcomes } from '../lib/tools/executor';
 import { fillsForFrame } from '../lib/fillPlan';
-import { getToken } from '../lib/auth';
-import { getTailoredCVForJob, getCVPdfBytes, getAutofillProfile } from '../lib/nextkinhr';
+import { HIRE_ORIGIN, fetchMe, getToken } from '../lib/auth';
+import { mergeDomStats, type DomScanStats } from '../lib/autofillDebug';
+import {
+  getTailoredCVForJob,
+  getCVPdfBytes,
+  getAutofillProfile,
+  getAutofillSessionProfile,
+  saveApplicationReceipt,
+} from '../lib/nextkinhr';
+import { saveChosenAnswers } from '../lib/saveAnswers';
+import { BackgroundCaptureService, CAPTURE_RETRY_ALARM } from '../lib/captureService';
+import { track } from '../lib/analytics';
 import {
   uploadInputExpression,
   easyApplyUploadButtonExpression,
@@ -49,8 +59,87 @@ export default defineBackground(() => {
       .catch((err) => console.error('setPanelBehavior failed', err));
   }
 
-  browser.runtime.onMessage.addListener((message: RuntimeMessage) => {
+  const captureService = new BackgroundCaptureService({
+    origin: HIRE_ORIGIN,
+    storage: browser.storage.local,
+    scheduleRetry: (delayMs) => {
+      browser.alarms?.create(CAPTURE_RETRY_ALARM, { when: Date.now() + delayMs });
+    },
+    clearRetrySchedule: () => {
+      void browser.alarms?.clear(CAPTURE_RETRY_ALARM).catch(() => {});
+    },
+    getToken,
+    fetchMe,
+    getSessionProfile: getAutofillSessionProfile,
+    saveReceipt: saveApplicationReceipt,
+    saveManualOffers: async (offers, token) => {
+      await saveChosenAnswers(offers, token, {
+        notice: () => {},
+        saved: () => {},
+      });
+    },
+    track,
+    onStateChange: (tabId) => {
+      void browser.runtime
+        .sendMessage({ kind: 'CAPTURE_STATE_CHANGED', tabId } satisfies RuntimeMessage)
+        .catch(() => {});
+    },
+  });
+
+  // Drain any persisted due retries whenever the service worker starts or wakes.
+  void captureService.flushQueue(false);
+
+  browser.alarms?.onAlarm.addListener((alarm) => {
+    if (alarm.name === CAPTURE_RETRY_ALARM) {
+      void captureService.flushQueue(false);
+    }
+  });
+
+  browser.runtime.onStartup?.addListener(() => {
+    void captureService.flushQueue(false);
+  });
+
+  browser.tabs.onUpdated.addListener((tabId, info) => {
+    if (info.url) {
+      void captureService.handleTabUpdated(tabId, info);
+    }
+  });
+
+  browser.runtime.onMessage.addListener((message: RuntimeMessage, sender) => {
+    const senderTabId = sender.tab?.id;
+    const senderFrameId = sender.frameId ?? TOP_FRAME;
     switch (message.kind) {
+      case 'APPLICATION_OBSERVATION':
+        if (typeof senderTabId === 'number') {
+          return captureService.handleObservation(senderTabId, senderFrameId, message);
+        }
+        return undefined;
+      case 'APPLICATION_SUBMITTING':
+        if (typeof senderTabId === 'number') {
+          return captureService.handleSubmitting(senderTabId, senderFrameId, message);
+        }
+        return undefined;
+      case 'CAPTURE_GET_STATE':
+        return captureService
+          .getSnapshot(message.tabId)
+          .then((snapshot): RuntimeMessage => ({ kind: 'CAPTURE_STATE_SNAPSHOT', snapshot }));
+      case 'CAPTURE_CONSUME_NOTICES':
+        return captureService
+          .consumeNotices()
+          .then((snapshot): RuntimeMessage => ({ kind: 'CAPTURE_STATE_SNAPSHOT', snapshot }));
+      case 'CAPTURE_CONFIRM':
+        return captureService.confirmApplication(
+          message.tabId,
+          message.eventKey,
+          message.title,
+          message.company
+        );
+      case 'CAPTURE_DISMISS':
+        return captureService.dismissApplication(message.tabId, message.eventKey);
+      case 'CAPTURE_RETRY':
+        return captureService.retryReceipt(message.eventKey);
+      case 'CAPTURE_AUTH_CHANGED':
+        return captureService.handleAuthChanged();
       case 'GET_POSTING_TO_SAVE':
         return activeTabId(message.target).then((id) => id == null ? undefined :
           browser.tabs.sendMessage(id, message, { frameId: TOP_FRAME })).catch(() => undefined);
@@ -70,6 +159,8 @@ export default defineBackground(() => {
         return attachSavedResumeInFrame(message);
       case 'ATTACH_TAILORED_CV':
         return attachTailoredCV(message.jobSlug);
+      case 'EXPAND_REPEATABLE_SECTION':
+        return expandRepeatableSectionInFrame(message);
       default:
         return undefined;
     }
@@ -127,6 +218,9 @@ async function readFramedForm(target?: AutofillTarget): Promise<RuntimeMessage> 
   const fields: FramedField[] = [];
   const uploads: FramedUpload[] = [];
   const applicationPages: NonNullable<Extract<RuntimeMessage, { kind: 'FRAMED_FORM' }>['applicationPages']> = [];
+  const statsParts: DomScanStats[] = [];
+  const repeatableSections: NonNullable<Extract<RuntimeMessage, { kind: 'FRAMED_FORM' }>['repeatableSections']> = [];
+  let hasNextStep = false;
   let easyApply = false;
   let resumeStep = false;
   let sent = false;
@@ -134,14 +228,30 @@ async function readFramedForm(target?: AutofillTarget): Promise<RuntimeMessage> 
   await eachFrame({ kind: 'GET_FRAMED_FORM' }, (reply, frame) => {
     if (reply?.kind !== 'FORM') return;
     if (reply.applicationPage) applicationPages.push({ ...reply.applicationPage, frame });
+    if (reply.domStats) statsParts.push(reply.domStats);
+    for (const sec of reply.repeatableSections ?? []) repeatableSections.push({ ...sec, frame });
     for (const field of reply.fields) fields.push({ ...field, frame });
     for (const upload of reply.uploads) uploads.push({ ...upload, frame });
+    hasNextStep ||= reply.hasNextStep === true;
     easyApply ||= reply.easyApply === true;
     resumeStep ||= reply.resumeStep === true;
     sent ||= reply.sent === true;
     closed ||= reply.closed === true;
   }, undefined, target);
-  return { kind: 'FRAMED_FORM', fields, uploads, easyApply, resumeStep, sent, closed, applicationPages };
+  const domStats = statsParts.length ? mergeDomStats(statsParts) : undefined;
+  return {
+    kind: 'FRAMED_FORM',
+    fields,
+    uploads,
+    easyApply,
+    resumeStep,
+    sent,
+    closed,
+    applicationPages,
+    ...(hasNextStep ? { hasNextStep } : {}),
+    ...(repeatableSections.length ? { repeatableSections } : {}),
+    ...(domStats ? { domStats } : {}),
+  };
 }
 
 /**
@@ -259,7 +369,27 @@ async function attachSavedResumeInFrame(message: Extract<RuntimeMessage, { kind:
       // The application frame may have navigated or closed.
     }
   }
-  return { kind: 'ATTACH_SAVED_RESUME_RESULT', status: 'unavailable' };
+  return {
+    kind: 'ATTACH_SAVED_RESUME_RESULT',
+    status: 'unavailable',
+    reasonCode: 'missing_file_input',
+    reason: 'Application frame did not respond to resume attachment.',
+  };
+}
+
+async function expandRepeatableSectionInFrame(
+  message: Extract<RuntimeMessage, { kind: 'EXPAND_REPEATABLE_SECTION' }>,
+): Promise<RuntimeMessage> {
+  const tabId = await activeTabId(message.target);
+  if (tabId !== null) {
+    try {
+      const reply = (await browser.tabs.sendMessage(tabId, message, { frameId: message.frame })) as RuntimeMessage | undefined;
+      if (reply?.kind === 'EXPAND_REPEATABLE_SECTION_RESULT') return reply;
+    } catch {
+      // The application frame may have navigated or closed.
+    }
+  }
+  return { kind: 'EXPAND_REPEATABLE_SECTION_RESULT', added: false };
 }
 
 /** How long a download may sit unresolved before `resolveDownloadedPath` gives up — bounds

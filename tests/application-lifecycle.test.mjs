@@ -269,6 +269,7 @@ test('The Autofill profile endpoint returns candidate-submitted values only', as
   const { GET } = loadRoute('extension/candidates', {
     '@/lib/capture/server': { extensionRoute: (_request, work) => work(), extensionProfile: async () => actor },
     '@/lib/db/admin': { database: () => ({ from: () => query }), checkDb: assert.ifError },
+    '@/lib/candidate/confirmed-facts': loadSource('lib/candidate/confirmed-facts', {}),
     '@/lib/ai/schemas': { textFields: ['full_name', 'email', 'phone'], booleanFields: ['open_to_relocation'] }, zod: { z },
     '@/lib/extension-answers/saved-answers': { approvedSavedAnswers },
   });
@@ -295,6 +296,7 @@ test('Profile screening answers are saved using the fields the dashboard sends',
     async single() { return { data: this.candidate }; },
   };
   const { POST } = loadRoute('jobseeker/resume', {
+    '@/lib/v1/legacy-sync': { syncLegacyResumeSaveToV1Tables: async () => {} },
     '@/lib/capture/server': { cors: (_request, response) => response, extensionProfile: async () => actor },
     '@/lib/db/admin': { database: () => ({ from: () => query }), checkDb: assert.ifError },
   });
@@ -321,8 +323,9 @@ test('Profile screening answers are saved using the fields the dashboard sends',
   assert.equal(answers.authorized_in_usa, true);
   assert.equal(answers.need_sponsorship_now, false);
   assert.equal(answers.visa_status, null);
-  assert.equal(answers.veteran, 'I am not a protected veteran');
-  assert.equal(answers.disability, null);
+  assert.equal(answers.screeningAnswers.country_specific_answers.us_veteran, 'I am not a protected veteran');
+  assert.equal(answers.veteran, undefined);
+  assert.equal(answers.disability, undefined);
 });
 
 
@@ -423,7 +426,7 @@ test('Application Lifecycle: manual writes use the owned candidate and cannot se
     '@/lib/http/protected-route': { protectedRoute: (_request, work) => work({ id: actorId }) },
     '@/lib/db/admin': { database: () => ({ from: query }), checkDb: assert.ifError,
       CaptureError: class extends Error {} },
-    '@/lib/rtr-metadata': {}, '@/lib/capture/applied-resume': { appliedResumeSchema: z.unknown().optional() },
+    '@/lib/submissions/rtr-metadata': {}, '@/lib/capture/applied-resume': { appliedResumeSchema: z.unknown().optional() },
     zod: { z },
   });
   const endpoint = 'https://www.nextkinhr.com/api/submissions';

@@ -1,7 +1,8 @@
 import { parseResumeFile } from '@/lib/profile/resume-parser';
+import { storeCandidateResumeBytes } from '@/lib/resumes/upload';
 import { MAX_RESUME_BYTES, ResumeReadError } from '@/lib/resumes/validation';
 import { protectedRoute } from '@/lib/http/protected-route';
-import { checkRateLimit } from '@/lib/rate-limit';
+import { checkRateLimit } from '@/lib/shared/rate-limit';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -61,8 +62,52 @@ export async function POST(request: Request) {
     }
     if (file.size > MAX_RESUME_BYTES) return oversized();
     try {
-      const result = await parseResumeFile(Buffer.from(await file.arrayBuffer()), file.name, file.size);
-      return Response.json({ success: true, profile: result.profile, rawText: result.rawText });
+      const bytes = Buffer.from(await file.arrayBuffer());
+      const result = await parseResumeFile(bytes, file.name, file.size);
+
+      // Persist original file bytes into private Supabase Storage ('candidate-resumes') + candidate_documents
+      // so the extension can reliably attach the exact uploaded resume file.
+      let documentId: string | null = null;
+      let contentHash: string | null = null;
+      let storagePersisted = false;
+      let storageWarning: string | undefined;
+      if (/\.(?:pdf|docx)$/i.test(file.name)) {
+        try {
+          const stored = await storeCandidateResumeBytes({
+            ownerId: profile.id,
+            raw: bytes,
+            filename: file.name,
+            enqueueTask: false,
+          });
+          documentId = stored.documentId;
+          contentHash = stored.contentHash;
+          storagePersisted = true;
+        } catch (storeErr) {
+          storageWarning = storeErr instanceof Error ? storeErr.message : 'Original file storage unavailable.';
+        }
+      }
+
+      const hydratedProfile = result.profile?.cv
+        ? {
+            ...result.profile,
+            cv: {
+              ...result.profile.cv,
+              ...(documentId ? { documentId } : {}),
+              ...(contentHash ? { contentHash } : {}),
+            },
+          }
+        : result.profile;
+
+      return Response.json({
+        success: true,
+        profile: hydratedProfile,
+        rawText: result.rawText,
+        documentId,
+        contentHash,
+        storagePersisted,
+        ...(storageWarning ? { storageWarning } : {}),
+        ...(result.links?.length ? { links: result.links } : {}),
+      });
     } catch (error) {
       const message = error instanceof ResumeReadError ? error.message : 'Failed to parse resume.';
       return Response.json({ success: false, error: message }, { status: 422 });

@@ -631,10 +631,9 @@ function extractExperience(
       }
 
       if (role || company) {
-        const cleanRole = role ? clean(role.replace(/^[|,\s—–-]+|[|,\s—–-]+$/g, '')) : null;
-        const cleanCompany = company
-          ? clean(company.replace(/^[|,\s—–-]+|[|,\s—–-]+$/g, ''))
-          : null;
+        const stripEmptyParens = (val: string) => clean(val.replace(/\(\s*\)|\[\s*\]/g, '').replace(/^[|,\s—–-]+|[|,\s—–-]+$/g, ''));
+        const cleanRole = role ? stripEmptyParens(role) : null;
+        const cleanCompany = company ? stripEmptyParens(company) : null;
         current = {
           role: cleanRole || null,
           company: cleanCompany || null,
@@ -703,19 +702,69 @@ function parseResumeText(text: string): {
   };
 }
 
-function estimateExperienceYears(experience: Array<{ dates: string | null }>): number | null {
-  if (!experience.length) return null;
-  const yearRegex = /\b(19|20)\d{2}\b/g;
-  const years: number[] = [];
-  for (const e of experience) {
-    if (e.dates) {
-      const matches = e.dates.match(yearRegex);
-      if (matches) years.push(...matches.map((y) => parseInt(y, 10)));
+function parseIntervalTimestamp(raw: string | null | undefined, isEnd: boolean): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (/^(?:present|current|now|ongoing|till\s*date)$/i.test(trimmed)) {
+    return isEnd ? Date.now() : null;
+  }
+  const ym = trimmed.match(/^(\d{4})-(0[1-9]|1[0-2])(?:-\d{2})?$/);
+  if (ym) {
+    const year = Number(ym[1]);
+    const month = Number(ym[2]);
+    // Measure month-start to month-start consistently with year-only spans (e.g. 2020-01..2024-01 = 4.0 years).
+    const ts = Date.UTC(year, month - 1, 1);
+    return Number.isFinite(ts) ? Math.min(ts, Date.now()) : null;
+  }
+  const yearOnly = trimmed.match(/\b((?:19|20)\d{2})\b/);
+  if (yearOnly) {
+    const year = Number(yearOnly[1]);
+    // For year-only spans without months, measure Jan 1 start to Jan 1 end conservatively so e.g. 2018-2021 = 3.0 years.
+    const ts = Date.UTC(year, 0, 1);
+    return Number.isFinite(ts) ? Math.min(ts, Date.now()) : null;
+  }
+  return null;
+}
+
+export function calculateNonOverlappingExperienceYears(
+  entries: ReadonlyArray<{ start?: string | null; end?: string | null; dates?: string | null }>,
+): number | null {
+  const intervals: Array<[number, number]> = [];
+  const now = Date.now();
+  for (const entry of entries) {
+    let startRaw = entry.start ?? null;
+    let endRaw = entry.end ?? null;
+    if ((!startRaw || !endRaw) && entry.dates) {
+      const range = splitDateRange(entry.dates);
+      startRaw = startRaw ?? range.start;
+      endRaw = endRaw ?? range.end;
+    }
+    const startTs = parseIntervalTimestamp(startRaw, false);
+    const endTs = parseIntervalTimestamp(endRaw, true);
+    if (startTs === null || endTs === null) continue;
+    if (startTs > now || endTs < startTs) continue;
+    intervals.push([startTs, Math.min(endTs, now)]);
+  }
+  if (!intervals.length) return null;
+  intervals.sort((a, b) => a[0] - b[0]);
+  let totalMs = 0;
+  let [curStart, curEnd] = intervals[0]!;
+  for (const [nextStart, nextEnd] of intervals.slice(1)) {
+    if (nextStart <= curEnd) {
+      curEnd = Math.max(curEnd, nextEnd);
+    } else {
+      totalMs += curEnd - curStart;
+      curStart = nextStart;
+      curEnd = nextEnd;
     }
   }
-  if (years.length < 2) return experience.length * 2;
-  years.sort((a, b) => a - b);
-  return Math.round((years[years.length - 1] - years[0]) * 1.2);
+  totalMs += curEnd - curStart;
+  const years = Math.round((totalMs / 31557600000) * 10) / 10;
+  return years > 0 ? years : null;
+}
+
+function estimateExperienceYears(experience: Array<{ dates: string | null }>): number | null {
+  return calculateNonOverlappingExperienceYears(experience);
 }
 
 // Finds where a value appears in the source so the extraction can cite it.
@@ -842,28 +891,8 @@ export function extractResumeLocal(text: string): ResumeExtraction {
     open_to_relocation: null,
   };
 
-  // Calculate total experience from history
-  let expYears: number | null = null;
-
-  // Estimate from employment history dates
-  if (candidate.employment_history.length > 0) {
-    const totalYears = candidate.employment_history.reduce((sum, entry) => {
-      if (entry.start && entry.end) {
-        const startYear = parseInt(entry.start, 10);
-        const endYear = parseInt(entry.end, 10);
-        if (!isNaN(startYear) && !isNaN(endYear)) {
-          return sum + (endYear - startYear);
-        }
-      }
-      return sum;
-    }, 0);
-    if (totalYears > 0) {
-      expYears = Math.round(totalYears * 1.2);
-    } else {
-      // Fallback: estimate 2 years per position if no date ranges found
-      expYears = candidate.employment_history.length * 2;
-    }
-  }
+  // Calculate non-overlapping experience strictly from verified employment date intervals (never fabricate).
+  const expYears = calculateNonOverlappingExperienceYears(candidate.employment_history);
 
   if (expYears !== null) {
     fields.total_experience_years = String(expYears);

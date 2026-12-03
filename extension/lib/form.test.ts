@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { attachSavedResume, extractForm, extractUploads, fillByLabel, markUserEdited } from './form';
 import { revealField } from './revealField';
 import { planLabelFills, fillsForFrame, looksLikeApplication, scopeToApplication } from './fillPlan';
@@ -7,12 +9,28 @@ import { labeledInput, must, reset, formWith } from './test-utils';
 describe('extractForm', () => {
   beforeEach(reset);
 
+  it.each(['ashby', 'greenhouse', 'lever', 'workday', 'icims', 'smartrecruiters', 'taleo'])(
+    'fills only the application email in the %s fixture', (portal) => {
+      const html = readFileSync(resolve('../tests/fixtures', `${portal}-universal.html`), 'utf8');
+      document.body.innerHTML = new DOMParser().parseFromString(html, 'text/html').body.innerHTML;
+      document.body.insertAdjacentHTML('afterbegin', '<form><label>Email address<input id="newsletter" type="email"></label></form>');
+      const fields = extractForm(document).map((f) => Object.assign(f, { frame: 0 }));
+      const uploads = extractUploads(document).map((u) => Object.assign(u, { frame: 0 }));
+      const email = scopeToApplication(fields, uploads).filter((f) => f.type === 'email');
+      expect(email).toHaveLength(1);
+      const fills = planLabelFills(email, { email: 'candidate@example.test' });
+      expect(fillByLabel(document, fills)[0]?.status).toBe('filled');
+      expect(document.querySelector<HTMLInputElement>('#newsletter')?.value).toBe('');
+      expect(extractForm(document).find((f) => f.fieldId === email[0]?.fieldId)?.value).toBe('candidate@example.test');
+    },
+  );
+
   it.each(['aria-label="Employment application"', 'id="job-application-form"', 'aria-labelledby="heading"', ''])(
     'isolates an upload-free application step from a signup (%s)', (attributes) => {
       document.body.innerHTML = `<h2 id="heading">Job application</h2>
         <form aria-label="Job alerts"><label>Email<input></label><button>Subscribe</button></form>
         <form ${attributes}><label>Phone<input></label><button type="submit">${attributes ? 'Continue' : 'Submit application'}</button></form>`;
-      const fields = extractForm(document).map((field) => ({ ...field, frame: 0 }));
+      const fields = extractForm(document).map((field) => Object.assign({}, field, { frame: 0 }));
       expect(scopeToApplication(fields, []).map((field) => field.label)).toEqual(['Phone']);
     },
   );
@@ -38,14 +56,15 @@ describe('extractForm', () => {
     ]);
   });
 
-  it('skips hidden, submit and disabled controls', () => {
+  it('excludes hidden and submit controls and accounts for disabled fields', () => {
     labeledInput('a', 'Keep', { type: 'text' });
     labeledInput('b', 'Hidden', { type: 'hidden' });
     labeledInput('c', 'Submit', { type: 'submit' });
     labeledInput('d', 'Disabled', { type: 'text', disabled: '' });
 
     const fields = extractForm(document);
-    expect(fields.map((f) => f.label)).toEqual(['Keep']);
+    expect(fields.map((f) => f.label)).toEqual(['Keep', 'Disabled']);
+    expect(fields[1]?.unavailable).toBe('disabled');
   });
 
   it('skips controls the user cannot see', () => {
@@ -149,6 +168,14 @@ describe('looksLikeApplication', () => {
 });
 
 describe('scopeToApplication', () => {
+  it('includes the marked screening form and excludes an unrelated newsletter', () => {
+    const fields = [
+      { frame: 0, form: 0, label: 'Email' },
+      { frame: 1, form: 0, label: 'Phone', applicationForm: true as const },
+      { frame: 1, form: 1, label: 'Newsletter email' },
+    ];
+    expect(scopeToApplication(fields, [{ frame: 0, form: 0, resume: true }])).toEqual(fields.slice(0, 2));
+  });
   const fields = [
     { frame: 0, form: 1, label: 'First Name' },
     { frame: 0, form: 1, label: 'Email' },
@@ -178,6 +205,10 @@ describe('scopeToApplication', () => {
 });
 
 describe('planLabelFills', () => {
+  it('preserves identical local ids belonging to different frames', () => {
+    const fields = [0, 1].map((frame) => ({ frame, fieldId: 'f0:email', label: 'Email' }));
+    expect(planLabelFills(fields, { email: 'a@example.com' }).map((f) => f.frame)).toEqual([0, 1]);
+  });
   const values = { firstName: 'Ilya', email: 'ilya@example.com', github: '' };
 
   it('addresses each recognised question by its own label', () => {
@@ -950,6 +981,16 @@ describe('control naming', () => {
     expect(second.value).toBe('');
   });
 
+  it('refuses a same-label replacement when the addressed control disappears', () => {
+    reset();
+    const original = labeledInput('original', 'Years', { type: 'text' });
+    const [field] = extractForm(document);
+    original.remove();
+    const sibling = labeledInput('other', 'Years', { type: 'text' });
+    expect(fillByLabel(document, [{ fieldId: field?.fieldId, label: 'Years', value: '3' }])[0]?.status).toBe('not_found');
+    expect(sibling.value).toBe('');
+  });
+
   it('reports DOM verification failure when a controlled input reverts its written value', () => {
     reset();
     const input = labeledInput('reverted', 'City', { type: 'text' });
@@ -1035,5 +1076,333 @@ describe('control naming', () => {
     expect(fields.find((f) => f.label === 'Office location')).toMatchObject({ combo: true });
     expect(fields.find((f) => f.label === 'Gender Identity')?.options).toEqual(['Female', 'Male']);
     expect(fields.find((f) => f.label === 'Veteran Status')?.options).toEqual(['Yes', 'No']);
+  });
+
+  it('extracts and toggles [role="switch"] controls as checkbox widgets', () => {
+    reset();
+    const form = document.createElement('form');
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.setAttribute('role', 'switch');
+    toggle.setAttribute('aria-checked', 'false');
+    toggle.setAttribute('aria-label', 'Willing to relocate');
+    toggle.addEventListener('click', () => {
+      const next = toggle.getAttribute('aria-checked') !== 'true';
+      toggle.setAttribute('aria-checked', String(next));
+    });
+    form.append(toggle);
+    document.body.append(form);
+
+    const fields = extractForm(document);
+    expect(fields).toHaveLength(1);
+    expect(fields[0]).toMatchObject({
+      label: 'Willing to relocate',
+      type: 'checkbox',
+      widgetType: 'checkbox',
+      value: '',
+    });
+
+    const [outcome] = fillByLabel(document, [
+      { fieldId: fields[0]?.fieldId, label: 'Willing to relocate', value: 'Yes' },
+    ]);
+    expect(outcome?.status).toBe('filled');
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('tracks repeated Work History cards via sectionIndex and distinguishes duplicate card labels by fieldId', () => {
+    reset();
+    const form = document.createElement('form');
+    const sec1 = document.createElement('section');
+    sec1.setAttribute('aria-label', 'Work Experience');
+    sec1.innerHTML = `
+      <fieldset data-automation-id="workExperience-1">
+        <legend>Work Experience 1</legend>
+        <label for="c1">Company</label><input id="c1" name="company_0" type="text" />
+        <label for="s1">Start Date</label><input id="s1" name="start_0" type="month" />
+      </fieldset>
+      <fieldset data-automation-id="workExperience-2">
+        <legend>Work Experience 2</legend>
+        <label for="c2">Company</label><input id="c2" name="company_1" type="text" />
+        <label for="s2">Start Date</label><input id="s2" name="start_1" type="month" />
+      </fieldset>
+    `;
+    form.append(sec1);
+    document.body.append(form);
+
+    const fields = extractForm(document);
+    const companies = fields.filter((f) => f.label === 'Company');
+    const starts = fields.filter((f) => f.label === 'Start Date');
+    expect(companies).toHaveLength(2);
+    expect(starts).toHaveLength(2);
+    expect(companies.map((c) => c.sectionIndex)).toEqual([0, 1]);
+    expect(starts[0]?.widgetType).toBe('date');
+
+    const outcomes = fillByLabel(document, [
+      { fieldId: companies[0]?.fieldId, label: 'Company', value: 'Acme Corp' },
+      { fieldId: companies[1]?.fieldId, label: 'Company', value: 'Globex Inc' },
+      { fieldId: starts[0]?.fieldId, label: 'Start Date', value: '2022-03-15' },
+    ]);
+    expect(outcomes.map((o) => o.status)).toEqual(['filled', 'filled', 'filled']);
+    expect((document.getElementById('c1') as HTMLInputElement).value).toBe('Acme Corp');
+    expect((document.getElementById('c2') as HTMLInputElement).value).toBe('Globex Inc');
+    expect((document.getElementById('s1') as HTMLInputElement).value).toBe('2022-03');
+  });
+
+  it('fills <select multiple> with choices and verifies all chosen options are selected', () => {
+    reset();
+    const form = document.createElement('form');
+    form.innerHTML = `
+      <label for="langs">Spoken Languages</label>
+      <select id="langs" name="languages" multiple>
+        <option value="en">English</option>
+        <option value="es">Spanish</option>
+        <option value="de">German</option>
+      </select>
+    `;
+    document.body.append(form);
+
+    const fields = extractForm(document);
+    expect(fields[0]?.widgetType).toBe('select');
+    const [outcome] = fillByLabel(document, [
+      { fieldId: fields[0]?.fieldId, label: 'Spoken Languages', value: 'English', choices: ['English', 'German'] },
+    ]);
+    expect(outcome?.status).toBe('filled');
+    const sel = document.getElementById('langs') as HTMLSelectElement;
+    expect(Array.from(sel.selectedOptions).map((o) => o.textContent)).toEqual(['English', 'German']);
+  });
+
+  it('recognizes dropzone-wrapped hidden file inputs and React async S3 upload clearing on change', () => {
+    reset();
+    const form = document.createElement('form');
+    form.innerHTML = `
+      <div class="field file-upload">
+        <span id="cv_lbl">Resume/CV*</span>
+        <button type="button">Attach</button>
+        <div class="hidden-file-wrap">
+          <input id="resume" type="file" hidden aria-labelledby="cv_lbl" accept=".pdf,.docx" />
+        </div>
+      </div>
+    `;
+    document.body.append(form);
+    const input = document.getElementById('resume') as HTMLInputElement;
+    const wrapper = form.querySelector('.file-upload') as HTMLElement;
+    input.addEventListener('change', () => {
+      // Simulate React dropzone immediately consuming the File and rendering an uploaded pill
+      input.value = '';
+      const pill = document.createElement('span');
+      pill.textContent = 'Resume.docx';
+      wrapper.append(pill);
+    });
+
+    expect(extractUploads(document)).toEqual([{ form: 0, resume: true }]);
+    expect(
+      attachSavedResume(document, 0, {
+        filename: 'Resume.docx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        base64: btoa('PK\u0003\u0004'),
+      }),
+    ).toBe('attached');
+  });
+
+  it('reports granular resume failure reason codes and DOM exclusion stats', async () => {
+    const { attachSavedResumeDetailed, collectFillableWithStats } = await import('./form');
+    reset();
+    document.body.innerHTML = `
+      <form>
+        <label for="first">First Name</label>
+        <input id="first" type="text" />
+        <input id="secret" type="hidden" value="x" />
+        <button type="submit">Submit</button>
+        <label for="cv">Resume</label>
+        <input id="cv" type="file" accept=".pdf" />
+      </form>
+    `;
+    const statsResult = collectFillableWithStats(document);
+    expect(statsResult.stats.rawControls).toBe(4);
+    expect(statsResult.stats.excluded.non_fillable_type).toBe(2);
+    expect(statsResult.stats.excluded.submit_or_reset).toBe(1);
+
+    expect(
+      attachSavedResumeDetailed(document, 0, {
+        filename: 'Resume.docx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        base64: btoa('PK\u0003\u0004'),
+      }),
+    ).toMatchObject({ status: 'incompatible', reasonCode: 'incompatible_file_type' });
+
+    expect(
+      attachSavedResumeDetailed(document, 0, {
+        filename: 'Resume.pdf',
+        mimeType: 'application/pdf',
+        base64: '!!!invalid!!!',
+      }),
+    ).toMatchObject({ status: 'failed', reasonCode: 'invalid_document_data' });
+
+    const cvInput = document.getElementById('cv') as HTMLInputElement;
+    cvInput.addEventListener('change', () => {
+      cvInput.setAttribute('aria-invalid', 'true');
+    });
+    expect(
+      attachSavedResumeDetailed(document, 0, {
+        filename: 'Resume.pdf',
+        mimeType: 'application/pdf',
+        base64: btoa('%PDF-1.4'),
+      }),
+    ).toMatchObject({ status: 'failed', reasonCode: 'portal_upload_rejected' });
+  });
+
+  it('verifies formatted phone read-back and excludes React-Select aria-hidden/dummy validator inputs', () => {
+    document.body.innerHTML = `
+      <form>
+        <label for="phone">Phone*</label>
+        <input id="phone" type="tel" required />
+        <label for="country">Country*</label>
+        <div class="select__control">
+          <input id="country" role="combobox" aria-expanded="false" />
+          <input class="required-dummy" tabindex="-1" aria-hidden="true" required />
+        </div>
+      </form>
+    `;
+    const phone = document.getElementById('phone') as HTMLInputElement;
+    phone.addEventListener('change', () => {
+      phone.value = '+1 415-555-0199';
+    });
+
+    const extracted = extractForm(document);
+    expect(extracted.map((f) => f.label)).toEqual(['Phone*', 'Country*']);
+
+    const outcomes = fillByLabel(document, [{ fieldId: extracted[0]?.fieldId, label: 'Phone*', value: '+1 415 555 0199' }]);
+    expect(outcomes).toEqual([{ fieldId: extracted[0]?.fieldId, label: 'Phone*', status: 'filled', verifiedValue: '+1 415-555-0199' }]);
+  });
+
+  it('verifies async Greenhouse-style file upload after input unmounts and renders filename in outer .file-upload container', async () => {
+    document.body.innerHTML = `
+      <form>
+        <div class="file-upload">
+          <div class="file-upload__wrapper">
+            <div class="button-container">
+              <div class="secondary-button">
+                <div>
+                  <button type="button" class="btn">Attach</button>
+                  <label for="resume">Resume/CV*</label>
+                  <input id="resume" type="file" accept=".pdf,.docx" />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </form>
+    `;
+    const input = document.getElementById('resume') as HTMLInputElement;
+    const wrapper = document.querySelector('.file-upload__wrapper')!;
+    input.addEventListener('change', () => {
+      wrapper.innerHTML = '';
+      setTimeout(() => {
+        wrapper.innerHTML = '<span>Ada_Lovelace_Resume.pdf</span><button type="button" aria-label="Remove file"></button>';
+      }, 120);
+    });
+
+    const { attachSavedResumeVerified } = await import('./form');
+    const result = await attachSavedResumeVerified(document, 0, {
+      filename: 'Ada_Lovelace_Resume.pdf',
+      mimeType: 'application/pdf',
+      base64: btoa('%PDF-1.4\n'),
+    }, 1000);
+    expect(result).toEqual({ status: 'attached' });
+  });
+
+  it('extracts human-readable labels for Lever custom select, checkbox, and radio cards instead of raw cards[UUID] names', () => {
+    document.body.innerHTML = `
+      <form id="application-form">
+        <ul>
+          <li class="application-question custom-question">
+            <div>
+              <div class="application-label full-width multiple-select">
+                <div class="text">Language Skill(s) (Check all that apply)<span class="required">✱</span></div>
+              </div>
+              <div class="application-field full-width required-field">
+                <ul data-qa="checkboxes">
+                  <li><label><input type="checkbox" name="cards[a69a985a][field0]" value="English (ENG)" required><span>English (ENG)</span></label></li>
+                  <li><label><input type="checkbox" name="cards[a69a985a][field0]" value="Hindi (HIN)" required><span>Hindi (HIN)</span></label></li>
+                </ul>
+              </div>
+            </div>
+          </li>
+          <li class="application-question custom-question">
+            <div>
+              <div class="application-label full-width dropdown">
+                <div class="text">Which university are you currently attending or did you last attend? Please select "Other (School Not Listed)" if your school is not listed.<span class="required">✱</span></div>
+              </div>
+              <div class="application-field full-width required-field">
+                <div class="application-dropdown">
+                  <select name="cards[3da58b41-acf5-40a1-945e-c7f047ef8050][field0]" required>
+                    <option value="">Select...</option>
+                    <option value="MIT">MIT</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </li>
+          <li class="application-question custom-question">
+            <div>
+              <div class="application-label full-width dropdown">
+                <div class="text">Please tell us how you heard about this opportunity.<span class="required">✱</span></div>
+              </div>
+              <div class="application-field full-width required-field">
+                <div class="application-dropdown">
+                  <select name="cards[a6197d84-549e-4a91-8bb0-6af972510013][field0]" required>
+                    <option value="">Select...</option>
+                    <option value="LinkedIn">LinkedIn</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </li>
+          <li class="application-question custom-question">
+            <div>
+              <div class="application-label full-width multiple-choice">
+                <div class="text">As part of our interview process, we may use AI notetakers to transcribe conversations for accuracy and efficiency. Your decision to opt in or out of this tooling will not impact your candidacy.<span class="required">✱</span></div>
+              </div>
+              <div class="application-field full-width required-field">
+                <ul data-qa="multiple-choice">
+                  <li><label><input type="radio" name="cards[73796cde][field0]" value="Yes, I consent" required><span>Yes, I consent</span></label></li>
+                  <li><label><input type="radio" name="cards[73796cde][field0]" value="No, I do not consent" required><span>No, I do not consent</span></label></li>
+                </ul>
+              </div>
+            </div>
+          </li>
+        </ul>
+      </form>
+    `;
+
+    const fields = extractForm(document);
+    expect(fields.map((f) => f.label)).toEqual([
+      'Language Skill(s) (Check all that apply)✱',
+      'Which university are you currently attending or did you last attend? Please select "Other (School Not Listed)" if your school is not listed.✱',
+      'Please tell us how you heard about this opportunity.✱',
+      'As part of our interview process, we may use AI notetakers to transcribe conversations for accuracy and efficiency. Your decision to opt in or out of this tooling will not impact your candidacy.✱',
+    ]);
+    expect(fields.some((f) => f.label.startsWith('cards['))).toBe(false);
+  });
+
+  it('ignores Ashby autofill-pane dropzones so extractUploads finds a single application resume input', () => {
+    document.body.innerHTML = `
+      <form>
+        <div class="_autofillPane_1dcj3_450 ashby-application-form-autofill-pane">
+          <div role="presentation" class="_root_xd2v0_1">
+            <input type="file" accept=".pdf,.docx" tabindex="-1">
+            <div>Autofill from resume<button type="button">Upload file</button></div>
+          </div>
+        </div>
+        <label for="_systemfield_resume">Resume</label>
+        <div role="presentation">
+          <input type="file" id="_systemfield_resume" required accept=".pdf,.docx">
+          <button type="button">Upload File</button>
+        </div>
+      </form>
+    `;
+
+    const uploads = extractUploads(document);
+    expect(uploads.filter((u) => u.resume)).toEqual([{ form: 0, resume: true }]);
   });
 });
