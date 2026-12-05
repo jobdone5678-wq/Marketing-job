@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import { CheckCircle2, Loader2, RotateCcw, ShieldCheck, AlertCircle } from 'lucide-react';
 import {
   demographicFields,
@@ -71,6 +72,7 @@ export function DemographicPreferencesSection({ onStatusChange }: DemographicPre
     setSaving(true);
     setErrorMessage(null);
     setStatusMessage('Saving to Supabase...');
+    const id = toast.loading('Saving demographic preferences…', { id: 'demographic-preferences' });
 
     try {
       const res = await fetch('/api/v1/me/demographic-preferences', {
@@ -88,11 +90,14 @@ export function DemographicPreferencesSection({ onStatusChange }: DemographicPre
         setPrefs(saved);
         onStatusChange?.(saved);
         setStatusMessage('Saved to Supabase');
+        toast.success('Demographic preferences saved', { id });
       }
     } catch (err) {
       if (seq === saveSeqRef.current) {
         setStatusMessage(null);
-        setErrorMessage(err instanceof Error ? err.message : 'Could not save demographic preferences.');
+        const message = err instanceof Error ? err.message : 'Could not save demographic preferences.';
+        setErrorMessage(message);
+        toast.error('Could not save demographic preferences', { id, description: message });
       }
     } finally {
       if (seq === saveSeqRef.current) setSaving(false);
@@ -122,6 +127,7 @@ export function DemographicPreferencesSection({ onStatusChange }: DemographicPre
     setSaving(true);
     setErrorMessage(null);
     setStatusMessage('Clearing preferences...');
+    const id = toast.loading('Clearing demographic preferences…', { id: 'demographic-preferences' });
     try {
       const res = await fetch('/api/v1/me/demographic-preferences', {
         method: 'DELETE',
@@ -135,11 +141,14 @@ export function DemographicPreferencesSection({ onStatusChange }: DemographicPre
         setPrefs(EMPTY_PREFS);
         onStatusChange?.(EMPTY_PREFS);
         setStatusMessage('Saved preferences cleared');
+        toast.success('Demographic preferences cleared', { id });
       }
     } catch (err) {
       if (seq === saveSeqRef.current) {
         setStatusMessage(null);
-        setErrorMessage(err instanceof Error ? err.message : 'Could not clear demographic preferences.');
+        const message = err instanceof Error ? err.message : 'Could not clear demographic preferences.';
+        setErrorMessage(message);
+        toast.error('Could not clear demographic preferences', { id, description: message });
       }
     } finally {
       if (seq === saveSeqRef.current) setSaving(false);

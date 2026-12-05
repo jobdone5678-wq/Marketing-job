@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
 
 const migrationSql = readFileSync(
-  new URL('../../supabase/migrations/20261124000200_user_ai_provider_configs.sql', import.meta.url),
+  new URL('../fixtures/supabase-legacy/20261124000200_user_ai_provider_configs.sql', import.meta.url),
   'utf8'
 );
 

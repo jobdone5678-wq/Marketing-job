@@ -313,8 +313,9 @@ test('VerifiedFact builder: candidate schema mapping & typed evidence generation
     // Phase A isPrivateAutofillField still blocks EEO fields
     assert.equal(fieldSafety.isPrivateAutofillField({ label: 'Race', options: ['Asian', 'White'] }), true);
 
-    // Blocked PII, consent, marketing, future opportunities
-    assert.equal(fieldSafety.isBlockedAutofillField({ label: 'Date of birth' }), true);
+    // DOB is private and can only be filled by the deterministic profile flow.
+    assert.equal(fieldSafety.isBlockedAutofillField({ label: 'Date of birth' }), false);
+    assert.equal(fieldSafety.isPrivateAutofillField({ label: 'Date of birth' }), true);
     assert.equal(fieldSafety.isBlockedAutofillField({ label: 'Contact me about future job opportunities' }), true);
     assert.equal(fieldSafety.isBlockedAutofillField({ label: 'I agree to the privacy policy' }), true);
     assert.equal(fieldSafety.isBlockedAutofillField({ type: 'password', label: 'Account password' }), true);

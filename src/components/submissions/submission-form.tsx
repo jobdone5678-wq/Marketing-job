@@ -134,6 +134,14 @@ export function SubmissionForm({
       });
 
       const json = await res.json();
+      if (json.extraction_status === 'unmatched' || (res.status === 422 && json.manual_review)) {
+        toast.warning('Manual RTR review required', {
+          description:
+            json.error ||
+            'No verifiable RTR agreement details were detected in this file. Enter fields manually.',
+        });
+        return;
+      }
       if (!res.ok) throw new Error(json.error || 'Failed to scan RTR.');
 
       const ext = json.extracted || {};
@@ -174,7 +182,7 @@ export function SubmissionForm({
         vendor_contact_phone: ext.vendor_contact_phone || null,
         rtr_type: ext.rtr_type || 'vendor_rtr',
         rtr_status: ext.rtr_status || 'received',
-        rtr_date: ext.rtr_date || new Date().toISOString().slice(0, 10),
+        rtr_date: ext.rtr_date || '',
         expiration_date: ext.expiration_date || null,
         hourly_rate: ext.hourly_rate || null,
         currency: ext.currency || 'USD',
@@ -186,9 +194,16 @@ export function SubmissionForm({
       setData(nextData);
       setDuplicate(false);
 
-      toast.success('RTR details auto-filled into form!', {
-        description: `Client: ${ext.company_name || 'Extracted'} | Vendor: ${ext.vendor_name || 'Direct'} | Rate: ${ext.hourly_rate ? `$${ext.hourly_rate}/hr` : 'N/A'}`,
-      });
+      const summaryDescription = `Client: ${ext.company_name || 'Needs review'} | Vendor: ${ext.vendor_name || 'Needs review'} | Rate: ${ext.hourly_rate ? `$${ext.hourly_rate}/hr` : 'N/A'}`;
+      if (json.manual_review || json.extraction_status === 'partial') {
+        toast.warning('Partial RTR scan — verify blank fields manually', {
+          description: summaryDescription,
+        });
+      } else {
+        toast.success('RTR details auto-filled into form!', {
+          description: summaryDescription,
+        });
+      }
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : 'RTR scan failed');
     } finally {

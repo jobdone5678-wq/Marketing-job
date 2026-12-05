@@ -36,6 +36,9 @@ export async function GET(request: Request) {
       );
     }
 
+    if (typeof query.limit === 'function') {
+      query = query.limit(500);
+    }
     const { data, error } = await query;
     checkDb(error);
     const postings = new Map<string, NonNullable<typeof data>[number]>();

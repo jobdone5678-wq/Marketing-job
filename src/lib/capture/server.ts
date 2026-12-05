@@ -15,9 +15,10 @@ export async function extensionProfile(request: Request): Promise<ExtensionProfi
   if (!/^Bearer [A-Za-z0-9_-]{20,128}$/.test(header)) {
     throw new CaptureError('Authentication required. Missing or malformed extension token.', 401);
   }
-  const { data, error } = await database()
+  const db = database();
+  const { data, error } = await db
     .from('extension_credentials')
-    .select('owner_id,expires_at,revoked_at')
+    .select('owner_id,expires_at,revoked_at,profile:profiles!inner(id,status,role)')
     .eq('token_hash', tokenHash(header.slice(7)))
     .maybeSingle();
   checkDb(error);
@@ -25,17 +26,24 @@ export async function extensionProfile(request: Request): Promise<ExtensionProfi
     owner_id: string;
     expires_at: string;
     revoked_at: string | null;
+    profile?: ExtensionProfile | ExtensionProfile[] | null;
   } | null;
   if (!credential || credential.revoked_at || Date.parse(credential.expires_at) <= Date.now()) {
     throw new CaptureError('Extension session expired or revoked. Please pair again.', 401);
   }
-  const { data: profileData, error: profileError } = await database()
-    .from('profiles')
-    .select('id,status,role')
-    .eq('id', credential.owner_id)
-    .single();
-  checkDb(profileError);
-  const profile = profileData as ExtensionProfile | null;
+  const embeddedProfile = Array.isArray(credential.profile)
+    ? credential.profile[0] ?? null
+    : credential.profile ?? null;
+  let profile = embeddedProfile;
+  if (!profile) {
+    const { data: profileData, error: profileError } = await db
+      .from('profiles')
+      .select('id,status,role')
+      .eq('id', credential.owner_id)
+      .single();
+    checkDb(profileError);
+    profile = profileData as ExtensionProfile | null;
+  }
   if (!profile || profile.status !== 'active') {
     throw new CaptureError('Active user profile required to use the extension.', 403);
   }
@@ -151,12 +159,16 @@ export async function recordObservation(actor: string, body: unknown, manual = f
   const snapshot = snapshotResult.value;
   return { status: input.status === 'confirmed' && applied ? 'confirmed' : data, snapshot };
 }
-export async function extensionRoute(request: Request, work: () => Promise<unknown>) {
+export async function extensionRoute(
+  request: Request,
+  work: () => Promise<unknown>,
+  corsOptions?: { methods?: string; credentials?: boolean }
+) {
   try {
-    return cors(request, Response.json(await work()));
+    return cors(request, Response.json(await work()), corsOptions);
   } catch (e) {
     if (e instanceof z.ZodError || e instanceof SyntaxError)
-      return cors(request, Response.json({ error: 'Invalid capture request.' }, { status: 400 }));
-    return cors(request, errorResponse(e));
+      return cors(request, Response.json({ error: 'Invalid capture request.' }, { status: 400 }), corsOptions);
+    return cors(request, errorResponse(e), corsOptions);
   }
 }

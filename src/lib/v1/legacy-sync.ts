@@ -2,6 +2,9 @@ import { upsertUserProfile } from '../identity/userprofile';
 import {
   extractStructuredResume,
   normalizeContactsInput,
+  parsePeriodDate,
+  sanitizePeriodDate,
+  type PeriodDate,
   type ResumeStructured,
 } from '../candidate/resumeextract';
 import { importResumeToExperienceBank } from '../candidate/experience';
@@ -11,6 +14,15 @@ import { database } from '../db/admin';
 export interface LegacySyncResult {
   ok: boolean;
   warnings: string[];
+}
+
+function toPeriodDate(value: unknown): PeriodDate | null {
+  if (value && typeof value === 'object' && 'year' in value) {
+    return sanitizePeriodDate(value as PeriodDate);
+  }
+  return typeof value === 'string' || typeof value === 'number'
+    ? parsePeriodDate(String(value))
+    : null;
 }
 
 function buildManualResumeStructured(body: Record<string, any>, rawText: string): ResumeStructured | null {
@@ -35,8 +47,8 @@ function buildManualResumeStructured(body: Record<string, any>, rawText: string)
     company: String(item.company || item.employer || '').trim(),
     title: String(item.role || item.title || '').trim(),
     location: String(item.location || '').trim(),
-    start: String(item.start || '').trim() || null,
-    end: item.current ? null : (String(item.end || '').trim() || null),
+    start: toPeriodDate(item.start),
+    end: item.current ? null : toPeriodDate(item.end),
     current: Boolean(item.current),
     summary: '',
     highlights: Array.isArray(item.achievements)
@@ -50,8 +62,8 @@ function buildManualResumeStructured(body: Record<string, any>, rawText: string)
     institution: String(ed.institution || '').trim(),
     degree: String(ed.degree || '').trim(),
     field: '',
-    start: String(ed.start || '').trim() || null,
-    end: String(ed.end || ed.year || '').trim() || null,
+    start: toPeriodDate(ed.start),
+    end: toPeriodDate(ed.end || ed.year),
   }));
 
   const projectRows = Array.isArray(body.projects) ? body.projects : [];

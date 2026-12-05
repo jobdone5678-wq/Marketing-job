@@ -187,7 +187,7 @@ Staff Backend Engineer at Monzo Bank (2020-01 - 2024-01)
   assert.ok(result.profile.skills.includes('TypeScript'));
   assert.equal(result.profile.skills.includes('COBOL-HALLUCINATED'), false);
   assert.deepEqual(result.profile.certifications, []);
-  assert.equal(result.profile.cv?.yearsExperience, 4);
+  assert.equal(result.profile.cv?.yearsExperience, 4.1);
   assert.equal(result.fieldProvenance['headline']?.confirmationStatus, 'draft');
 });
 
@@ -343,6 +343,7 @@ test('Phase 0.6: explicit clearing (0, false, [], null, "") and legacy-sync pres
         email: 'ada@example.com',
         phone: '+1 555-0100',
         skills: ['Rust', 'TypeScript'],
+        certifications: ['AWS Certified Solutions Architect – Associate'],
         raw_text: 'Ada Lovelace\nJava Developer at Company A 2020-2023',
         filename: 'ada.pdf',
         workHistory: [{ id: 'w1', company: 'Company A', role: 'Senior Java Developer', start: '2020', end: '2023', achievements: [] }],
@@ -357,8 +358,12 @@ test('Phase 0.6: explicit clearing (0, false, [], null, "") and legacy-sync pres
   assert.equal(candidateRow.notice_period, '0');
   assert.equal(candidateRow.expected_salary, '0');
   assert.equal(candidateRow.open_to_relocation, false);
+  assert.equal(candidateRow.certifications, 'AWS Certified Solutions Architect – Associate');
+  assert.deepEqual(candidateRow.confirmed_facts.certifications, [candidateRow.certifications]);
   // Verify legacy-sync used manual 'Senior Java Developer' & 'Rust' instead of raw text 'Java Developer'
   assert.equal(importedStructured.experience[0].title, 'Senior Java Developer');
+  assert.deepEqual(importedStructured.experience[0].start, { year: 2020 });
+  assert.deepEqual(importedStructured.experience[0].end, { year: 2023 });
   assert.deepEqual(syncedUserProfile.skills, ['Rust', 'TypeScript']);
 
   // 2. Concurrent stale version save must fail with 409
@@ -385,6 +390,7 @@ test('Phase 0.6: explicit clearing (0, false, [], null, "") and legacy-sync pres
         roles: [],
         workHistory: [],
         education: [],
+        certifications: [],
         location: { whereBased: '', openToRelocation: null },
         screeningAnswers: { notice_period_days: '', desired_salary_amount: '' },
         explicitlyClearedFields: [
@@ -402,6 +408,8 @@ test('Phase 0.6: explicit clearing (0, false, [], null, "") and legacy-sync pres
   assert.equal(candidateRow.phone, null);
   assert.equal(candidateRow.primary_skills, null);
   assert.deepEqual(candidateRow.employment_history, []);
+  assert.equal(candidateRow.certifications, null);
+  assert.deepEqual(candidateRow.confirmed_facts.certifications, []);
   assert.equal(candidateRow.notice_period, null);
   assert.equal(candidateRow.expected_salary, null);
   assert.equal(candidateRow.open_to_relocation, null);
@@ -464,6 +472,7 @@ test('Phase 0.7: unified storage deduplication + extension resume attachment + c
               (d) =>
                 (!filters.owner_id || d.owner_id === filters.owner_id) &&
                 (!filters.content_hash || d.content_hash === filters.content_hash) &&
+                (!filters.status || d.status === filters.status) &&
                 (!filters['!status'] || d.status !== filters['!status']),
             );
             return { data: hit ?? null, error: null };
@@ -523,6 +532,18 @@ test('Phase 0.7: unified storage deduplication + extension resume attachment + c
   assert.equal(second.deduplicated, true);
   assert.equal(second.documentId, first.documentId);
   assert.equal(bucketObjects.size, 1);
+
+  docs[0].status = 'confirmed';
+  const draft = await uploadMod.storeCandidateResumeBytes({
+    ownerId: 'owner-1',
+    raw: rawPdf,
+    filename: 'ada-resume.pdf',
+    enqueueTask: false,
+  });
+  assert.notEqual(draft.documentId, first.documentId);
+  assert.equal(draft.contentHash, first.contentHash);
+  assert.equal(docs[1].status, 'review');
+  assert.equal(bucketObjects.size, 2);
 
   // Verify extension attachment route returns exact bytes to owner and blocks intruder (404)
   let currentActorId = 'owner-1';

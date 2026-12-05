@@ -35,6 +35,22 @@ import type { Candidate } from '@/types/database';
 
 const MAX_DOCUMENT_BYTES = 4 * 1024 * 1024;
 
+const OCR_REVIEW_FIELD_LABELS: Record<string, string> = {
+  candidate_name: 'Candidate Name',
+  company_name: 'End Client / Company',
+  job_title: 'Job Title',
+  vendor_name: 'Staffing Agency / Vendor',
+  vendor_contact_email: 'Vendor Contact Email',
+  rtr_date: 'Agreement Date',
+  rate: 'Hourly / Contract Rate',
+};
+
+interface OcrReviewNotice {
+  mode: 'partial' | 'unmatched';
+  message: string;
+  missingFields: string[];
+}
+
 interface RTRItem {
   id: string;
   submission_id?: string | null;
@@ -87,6 +103,7 @@ export default function RTRManagementPage() {
   const [ocrFile, setOcrFile] = React.useState<File | null>(null);
   const [extractedData, setExtractedData] = React.useState<Partial<RTRItem>>({});
   const [selectedCandidateId, setSelectedCandidateId] = React.useState<string>('');
+  const [ocrReviewNotice, setOcrReviewNotice] = React.useState<OcrReviewNotice | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
   const fetchRtrDocuments = React.useCallback(async () => {
@@ -117,6 +134,7 @@ export default function RTRManagementPage() {
 
   // Handle OCR File Upload & Extraction
   async function handleOcrUpload(file: File) {
+    if (uploadingOcr) return;
     if (file.size > MAX_DOCUMENT_BYTES) {
       toast.error('That document is larger than 4 MB.', {
         description: 'Upload a compressed PDF or a lower resolution scan and try again.',
@@ -124,6 +142,8 @@ export default function RTRManagementPage() {
       return;
     }
     setOcrFile(file);
+    setExtractedData({ filename: file.name, mime_type: file.type });
+    setOcrReviewNotice(null);
     setUploadingOcr(true);
     try {
       const formData = new FormData();
@@ -136,6 +156,23 @@ export default function RTRManagementPage() {
       });
 
       const json = await res.json();
+      const missingFields = Array.isArray(json.missing_fields)
+        ? json.missing_fields.filter((item: unknown): item is string => typeof item === 'string')
+        : [];
+
+      if (json.extraction_status === 'unmatched' || (res.status === 422 && json.manual_review)) {
+        const message =
+          json.error ||
+          'No verifiable RTR agreement details were detected. Enter the agreement fields manually below.';
+        setOcrReviewNotice({
+          mode: 'unmatched',
+          message,
+          missingFields,
+        });
+        toast.warning('Manual review required', { description: message });
+        return;
+      }
+
       if (!res.ok) throw new Error(json.error || 'OCR extraction failed.');
 
       const ext = json.extracted || {};
@@ -151,7 +188,7 @@ export default function RTRManagementPage() {
         vendor_contact_phone: ext.vendor_contact_phone || '',
         rtr_type: ext.rtr_type || 'vendor_rtr',
         rtr_status: ext.rtr_status || 'received',
-        rtr_date: toIsoDate(ext.rtr_date) || new Date().toISOString().slice(0, 10),
+        rtr_date: toIsoDate(ext.rtr_date) || '',
         expiration_date: toIsoDate(ext.expiration_date) || '',
         hourly_rate: ext.hourly_rate || '',
         daily_rate: ext.daily_rate || '',
@@ -168,7 +205,25 @@ export default function RTRManagementPage() {
         if (found) setSelectedCandidateId(found.id);
       }
 
-      toast.success('Document scanned! Review the extracted fields below.');
+      if (json.manual_review || json.extraction_status === 'partial') {
+        const readableMissing = missingFields
+          .map((field: string) => OCR_REVIEW_FIELD_LABELS[field] || field)
+          .join(', ');
+        const noticeMsg = readableMissing
+          ? `Uncertain or missing fields were left blank for manual review: ${readableMissing}.`
+          : 'Some agreement fields could not be verified and require manual review.';
+        setOcrReviewNotice({
+          mode: 'partial',
+          message: noticeMsg,
+          missingFields,
+        });
+        toast.warning('Partial extraction — manual review required', {
+          description: noticeMsg,
+        });
+      } else {
+        setOcrReviewNotice(null);
+        toast.success('Document scanned! Review the extracted fields below.');
+      }
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : 'OCR processing failed.');
     } finally {
@@ -226,6 +281,7 @@ export default function RTRManagementPage() {
       setOcrModalOpen(false);
       setExtractedData({});
       setOcrFile(null);
+      setOcrReviewNotice(null);
       void fetchRtrDocuments();
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : 'Save error');
@@ -678,6 +734,22 @@ export default function RTRManagementPage() {
 
           {/* Extracted Fields Form */}
           <form onSubmit={handleSaveRtr} className="space-y-4 pt-2">
+            {ocrReviewNotice && (
+              <div
+                role="status"
+                className="flex items-start gap-2.5 rounded-[10px] border border-amber-500/40 bg-amber-500/10 p-3 text-[12px] text-amber-900 dark:text-amber-200"
+              >
+                <AlertCircle className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <div className="space-y-1">
+                  <div className="font-medium">
+                    {ocrReviewNotice.mode === 'unmatched'
+                      ? 'Manual Entry Required — No Agreement Terms Verified'
+                      : 'Partial Extraction — Manual Review Required'}
+                  </div>
+                  <p className="opacity-90">{ocrReviewNotice.message}</p>
+                </div>
+              </div>
+            )}
             <div className="grid grid-cols-1 gap-3 text-[13px] sm:grid-cols-2">
               {/* Company / Client */}
               <div className="space-y-1">

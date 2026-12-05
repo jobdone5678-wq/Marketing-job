@@ -21,8 +21,10 @@ import { retrieveSemanticAnswers } from '@/lib/ai/semantic-answers';
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 
+const corsOptions = { methods: 'POST, PUT, OPTIONS' };
+
 export async function OPTIONS(request: Request) {
-  return cors(request, new Response(null, { status: 204 }));
+  return cors(request, new Response(null, { status: 204 }), corsOptions);
 }
 
 function isCompanySpecificQuestion(question?: string, companyName?: string): boolean {
@@ -141,14 +143,16 @@ export async function PUT(request: Request) {
     if (!data) throw new CaptureError('Candidate facts changed. Retry saving your answer.', 409);
 
     return { ok: true, saved: true, key: cacheKey };
-  });
+  }, corsOptions);
 }
 
 export async function POST(request: Request) {
-  return extensionRoute(request, async () => {
+  let retryAfter = 60;
+  const response = await extensionRoute(request, async () => {
     const actor = await extensionResumeActor(request);
     const limit = checkRateLimit(`gen-answer:${actor.id}`, { windowMs: 60000, max: 60 });
     if (!limit.allowed) {
+      retryAfter = Math.ceil(limit.resetInMs / 1000);
       throw new CaptureError('Rate limit exceeded. Please wait a moment.', 429);
     }
 
@@ -186,28 +190,27 @@ export async function POST(request: Request) {
     const globalKey = normalizeQuestionKey(questionText);
     const confirmedFacts = candidate.confirmed_facts || {};
     const candidateSaved = approvedSavedAnswers(confirmedFacts.saved_answers);
-    const semantic = !isCompanySpecificQuestion(questionText, companyName)
-      ? await retrieveSemanticAnswers(actor.id, [questionText], { db: database() })
-      : new Map();
-    const bankAnswer = !isCompanySpecificQuestion(questionText, companyName)
-      ? findReusableAnswer(questionText, await listScreeningAnswerBank(actor.id, { sendableOnly: true }))?.answer ??
-        semantic.get(questionText)?.answer
-      : undefined;
+    const reusableAcrossJobs = !isCompanySpecificQuestion(questionText, companyName);
+    const usableAnswer = (answer?: string) => !answer || !choiceMode
+      ? answer
+      : options.find((option) => option.toLowerCase().trim() === answer.toLowerCase().trim());
     const savedAnswer =
       (scopedKey ? candidateSaved[scopedKey]?.answer : undefined) ||
-      (!isCompanySpecificQuestion(questionText, companyName)
-        ? candidateSaved[globalKey]?.answer
-        : undefined) || bankAnswer;
-
-    if (savedAnswer) {
-      if (!choiceMode) {
-        return { ok: true, answer: savedAnswer, stored: true };
-      }
-      const normalizedAnswer = savedAnswer.toLowerCase().trim();
-      const match = options.find((option) => option.toLowerCase().trim() === normalizedAnswer);
-      if (match) {
-        return { ok: true, answer: match, stored: true };
-      }
+      (reusableAcrossJobs ? candidateSaved[globalKey]?.answer : undefined);
+    const savedMatch = usableAnswer(savedAnswer);
+    if (savedMatch) return { ok: true, answer: savedMatch, stored: true };
+    const [entries, semantic, prefetchedExperience] = await Promise.all([
+      reusableAcrossJobs && !savedAnswer
+        ? listScreeningAnswerBank(actor.id, { sendableOnly: true })
+        : Promise.resolve([]),
+      reusableAcrossJobs && !savedAnswer && process.env.EMBEDDING_API_KEY?.trim()
+        ? retrieveSemanticAnswers(actor.id, [questionText], { db: database(), signal: request.signal })
+        : Promise.resolve(new Map()),
+      !choiceMode ? listExperienceBank(actor.id, { tailorableOnly: true }) : Promise.resolve(undefined),
+    ]);
+    if (reusableAcrossJobs && !savedAnswer) {
+      const match = usableAnswer(findReusableAnswer(questionText, entries)?.answer);
+      if (match) return { ok: true, answer: match, stored: true };
     }
 
     const profile = normalizeCandidate(candidate);
@@ -225,16 +228,29 @@ export async function POST(request: Request) {
       return { ok: true, answer: String(candSummary).trim(), stored: true };
     }
 
-    const experience = choiceMode ? undefined : await listExperienceBank(actor.id, { tailorableOnly: true });
-    const evidence = experience?.atoms
-      .slice(0, 20)
-      .map(({ claim, context, skills }) => ({ claim, context, skills }));
-    const systemPrompt = choiceMode
-      ? `You are a job application assistant. Select the single best answer for the candidate from the provided options, based strictly on their resume.
+    if (reusableAcrossJobs && !savedAnswer) {
+      const match = usableAnswer(semantic.get(questionText)?.answer);
+      if (match) return { ok: true, answer: match, stored: true };
+    }
+
+    let rawAnswer: string;
+    const timeout = AbortSignal.timeout(30_000);
+    const signal = AbortSignal.any([request.signal, timeout]);
+    try {
+      const client = await resolveProviderClient(actor.id, { signal });
+      const experience = prefetchedExperience;
+      if (/recraft|dall-e|midjourney|flux|stable-diffusion/i.test(client.model)) {
+        throw new CaptureError('The configured model generates images. Select a text model.', 422);
+      }
+      const evidence = experience?.atoms
+        .slice(0, 20)
+        .map(({ claim, context, skills }) => ({ claim, context, skills }));
+      const systemPrompt = choiceMode
+        ? `You are a job application assistant. Select the single best answer for the candidate from the provided options, based strictly on their resume.
 Candidate: ${candName} (${candTitle})
 Key Skills: ${skillsStr}
 Respond with ONLY the exact text of one chosen option — no explanation, no quotes, no extra words.`
-      : `You are an expert career copilot. Write a concise, compelling, first-person ("I") answer (2-3 sentences, maximum 60 words) for a job application field.
+        : `You are an expert career copilot. Write a concise, compelling, first-person ("I") answer (2-3 sentences, maximum 60 words) for a job application field.
 Candidate: ${candName} (${candTitle})
 Key Skills: ${skillsStr}
 ${candSummary ? `Candidate Summary: ${candSummary}` : ''}
@@ -247,20 +263,12 @@ Strict Rules:
 - Do NOT include quotation marks, markdown headings, or bullet points.
 - Keep the response under 60 words, direct and natural.`;
 
-    const userPrompt = choiceMode
-      ? `Question: "${fieldLabel || prompt || 'Application question'}". Options: ${JSON.stringify(options)}. Return exactly one option label.`
-      : fieldType === 'textarea' || jobDescription
-        ? JSON.stringify({ question: fieldLabel || prompt || 'Bio / Cover Letter', jobDescription })
-        : prompt || `Write a professional response for application field: "${fieldLabel || 'Bio / Cover Letter'}"`;
+      const userPrompt = choiceMode
+        ? `Question: "${fieldLabel || prompt || 'Application question'}". Options: ${JSON.stringify(options)}. Return exactly one option label.`
+        : fieldType === 'textarea' || jobDescription
+          ? JSON.stringify({ question: fieldLabel || prompt || 'Bio / Cover Letter', jobDescription })
+          : prompt || `Write a professional response for application field: "${fieldLabel || 'Bio / Cover Letter'}"`;
 
-    let rawAnswer: string;
-    const timeout = AbortSignal.timeout(45_000);
-    const signal = AbortSignal.any([request.signal, timeout]);
-    try {
-      const client = await resolveProviderClient(actor.id);
-      if (/recraft|dall-e|midjourney|flux|stable-diffusion/i.test(client.model)) {
-        throw new CaptureError('The configured model generates images. Select a text model.', 422);
-      }
       const completion = await withUpstreamTransientRetry(
         () => client.generateChatCompletion(
           [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }],
@@ -306,5 +314,10 @@ Strict Rules:
     }
 
     return { ok: true, answer, stored: false };
-  });
+  }, corsOptions);
+  if (response.status === 429) {
+    response.headers.set('Retry-After', String(retryAfter));
+    response.headers.set('Access-Control-Expose-Headers', 'Retry-After');
+  }
+  return response;
 }

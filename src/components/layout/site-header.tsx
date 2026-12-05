@@ -11,7 +11,6 @@ const titles: Record<string, string> = {
   '/dashboard/candidates': 'My Profile',
   '/dashboard/submissions': 'Applications',
   '/dashboard/jobs': 'Current Jobs',
-  '/dashboard/outside-jobs': 'Captured Jobs',
   '/dashboard/rtr': 'My RTR',
   '/dashboard/email-confirmations': 'Email Sync',
 };

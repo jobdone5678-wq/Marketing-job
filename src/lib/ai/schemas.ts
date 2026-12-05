@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { calculateNonOverlappingExperienceYears } from '@/lib/resumes/local-extract';
 export const textFields = [
   'full_name',
   'email',
@@ -60,6 +61,7 @@ export const employmentEntry = z
     start: z.string().nullable(),
     end: z.string().nullable(),
     location: z.string().nullable(),
+    bullets: z.array(z.string()).optional(),
     evidence: z.string(),
   })
   .strict();
@@ -166,8 +168,9 @@ export function validateResumeExtraction(input: unknown, source: string): Resume
     ...object,
     fields: { ...emptyCandidateFields(), ...object.fields },
   });
+  const normalizedSource = norm(source);
   const supported = parsed.evidence.filter((evidence) =>
-    norm(source).includes(norm(evidence.snippet))
+    normalizedSource.includes(norm(evidence.snippet))
   );
   const fields = parsed.fields as Record<string, unknown>;
   // Core facts: name, email, phone, linkedin, location - accept if found anywhere in source
@@ -208,6 +211,13 @@ export function validateResumeExtraction(input: unknown, source: string): Resume
       norm(source).includes(norm(entry.evidence)) &&
       (entry.employer || entry.title || entry.start || entry.end)
   );
+  for (const entry of parsed.employmentHistory) {
+    if (entry.bullets) {
+      entry.bullets = entry.bullets.filter(
+        (bullet) => bullet.trim() && normalizedSource.includes(norm(bullet))
+      );
+    }
+  }
   // Filter education history: require evidence with degree OR institution OR date
   parsed.educationHistory = parsed.educationHistory.filter(
     (entry) =>
@@ -234,32 +244,15 @@ export function estimateExperience(
         !entry.start ||
         !entry.end ||
         !/^\d{4}-(?:0[1-9]|1[0-2])(?:-\d{2})?$/.test(entry.start) ||
-        !/^\d{4}-(?:0[1-9]|1[0-2])(?:-\d{2})?$/.test(entry.end)
+        (entry.end !== 'Present' && !/^\d{4}-(?:0[1-9]|1[0-2])(?:-\d{2})?$/.test(entry.end))
     )
   )
     return null;
-  const intervals = entries
-    .map((entry) => [
-      Date.parse(entry.start!.slice(0, 7) + '-01'),
-      Date.parse(entry.end!.slice(0, 7) + '-01'),
-    ])
-    .sort((a, b) => a[0] - b[0]);
-  if (
-    intervals.some(
-      ([start, end]) =>
-        !Number.isFinite(start) || !Number.isFinite(end) || end < start || end > Date.now()
-    )
-  )
-    return null;
-  let total = 0;
-  let [start, end] = intervals[0];
-  for (const [nextStart, nextEnd] of intervals.slice(1)) {
-    if (nextStart <= end) end = Math.max(end, nextEnd);
-    else {
-      total += end - start;
-      start = nextStart;
-      end = nextEnd;
-    }
+  const now = Date.now();
+  for (const entry of entries) {
+    const start = Date.parse(entry.start!.slice(0, 7) + '-01');
+    const end = entry.end === 'Present' ? now : Date.parse(entry.end!.slice(0, 7) + '-01');
+    if (end < start || end > now) return null;
   }
-  return Math.round(((total + end - start) / 31557600000) * 10) / 10;
+  return calculateNonOverlappingExperienceYears(entries);
 }

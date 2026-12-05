@@ -97,6 +97,9 @@ export type SemanticQuestionIntent =
   | 'relocation_without_assistance'
   | 'preferred_work_type'
   | 'preferred_locations'
+  | 'employment_types'
+  | 'languages'
+  | 'skills_list'
   | 'age_18_or_older'
   | 'total_experience_years'
   | 'relevant_experience_years'
@@ -106,11 +109,18 @@ export type SemanticQuestionIntent =
   | 'current_title'
   | 'employment_status'
   | 'employment_history'
+  | 'employment_location'
+  | 'employment_start_date'
+  | 'employment_end_date'
+  | 'employment_current'
   | 'target_job_titles'
   | 'education_degree'
   | 'education_major'
   | 'education_university'
   | 'education_graduation_year'
+  | 'education_start_date'
+  | 'education_end_date'
+  | 'education_location'
   | 'education_history'
   | 'certification'
   | 'salary_expectation'
@@ -158,6 +168,7 @@ export interface QuestionDescriptor {
   canonical_name?: string;
   intent?: SemanticQuestionIntent;
   answerFormat?: 'boolean' | 'text' | 'number' | 'single_select' | 'multi_select' | 'date' | 'url';
+  datePrecision?: 'day' | 'month' | 'year';
   sponsorshipScope?: 'now' | 'future' | 'now_or_future';
   compoundAuthSponsorship?: boolean;
   experienceMatchMode?: 'minimum' | 'exact' | 'range' | 'existence';
@@ -1251,6 +1262,7 @@ export function validateGroundedAnswer(
   answer: string,
   facts: Map<string, VerifiedFact>,
   question: QuestionDescriptor | string,
+  deterministicScreening?: { value?: string; evidenceIds: string[] },
 ): GroundingResult {
   const unresolvedResult = (
     reason: string,
@@ -1299,6 +1311,12 @@ export function validateGroundedAnswer(
       'EMPTY_ANSWER',
       'input_validation',
     );
+  }
+
+  if (deterministicScreening) {
+    return answer === deterministicScreening.value && deterministicScreening.evidenceIds.length
+      ? validResult(deterministicScreening.evidenceIds)
+      : unresolvedResult('Answer does not match the confirmed screening fact.');
   }
 
   if (!facts || !(facts instanceof Map) || facts.size === 0) {
@@ -1355,8 +1373,28 @@ export function validateGroundedAnswer(
         stage,
       );
     }
-    if (lookup.fact && typeof lookup.fact.value === 'string' && matchChoice(lookup.fact.value, answer, qText)) {
-      return validResult(lookup.evidenceIds, 'answer_bank', false, stage);
+    if (lookup.fact && typeof lookup.fact.value === 'string') {
+      if (matchChoice(lookup.fact.value, answer, qText)) {
+        return validResult(lookup.evidenceIds, 'answer_bank', false, stage);
+      }
+      const offered = extractOptionLabels(question);
+      const isMulti =
+        typeof question === 'object' &&
+        (question.answerFormat === 'multi_select' ||
+          question.widgetType === 'checkbox_group' ||
+          Boolean((question as Record<string, unknown>).multiple));
+      if (isMulti && offered.length > 0) {
+        const ansChoices = splitOfferedAnswers(answer, offered);
+        const bankChoices = splitOfferedAnswers(lookup.fact.value, offered) ??
+          lookup.fact.value.split(',').map((s) => s.trim()).filter(Boolean);
+        if (
+          ansChoices?.length &&
+          bankChoices.length &&
+          ansChoices.every((choice) => bankChoices.some((b) => matchChoice(b, choice, qText)))
+        ) {
+          return validResult(lookup.evidenceIds, 'answer_bank', false, stage);
+        }
+      }
     }
     return undefined;
   };
@@ -1388,23 +1426,40 @@ export function validateGroundedAnswer(
   }
 
   if (
+    intent === 'available_to_join' ||
+    canonical === 'available_to_join' ||
     canonical === 'notice_period' ||
     intent === 'notice_period' ||
-    /\bnotice period\b|^how much notice\b/.test(normQ) ||
+    /\bnotice period\b|^how much notice\b|\bavailable\s+to\s+join\b|\bavailability\s+to\s+start\b/.test(normQ) ||
     (!bankLookup.fact && /\b(?:earliest\s+start\s+date|when\s+can\s+you\s+start)\b/.test(normQ))
   ) {
+    const isAvailToJoin = intent === 'available_to_join' || canonical === 'available_to_join' || /\bavailable\s+to\s+join\b|\bavailability\s+to\s+start\b/.test(normQ);
+    if (isAvailToJoin) {
+      const availRes = getConfirmedFact(facts, 'profile.availability.available_to_join');
+      if (availRes.conflict && availRes.fact) {
+        return unresolvedResult('Conflicting available_to_join facts', [availRes.fact.id], 'CONFLICTING_FACTS', 'profile');
+      }
+      if (availRes.fact) {
+        return normalize(availRes.fact.value) === normAns
+          ? validResult([availRes.fact.id], 'verified', false, 'profile')
+          : unresolvedResult('Answer must match confirmed availability to join', [availRes.fact.id], 'FORMAT_MISMATCH', 'profile');
+      }
+    }
     const { fact: noticeDaysFact, conflict: daysConflict } = getConfirmedFact(facts, 'screening.notice_period_days');
     if (daysConflict && noticeDaysFact) {
       return unresolvedResult('Conflicting notice period facts', [noticeDaysFact.id], 'CONFLICTING_FACTS', 'profile');
     }
     if (noticeDaysFact) {
-      const duration = answer.trim().match(/^(\d+)\s*(days?|weeks?)$/i);
+      const duration = answer.trim().match(/^(\d+)\s*(days?|weeks?|months?)$/i);
+      const asksDays =
+        /\b(?:in days|number of days|days)\b/.test(normQ) ||
+        (typeof question === 'object' && (question.type === 'number' || question.type === 'spinbutton' || question.answerFormat === 'number'));
       const days =
         duration?.[2]
-          ? Number(duration[1]) * (/^week/i.test(duration[2]) ? 7 : 1)
+          ? Number(duration[1]) * (/^week/i.test(duration[2]) ? 7 : /^month/i.test(duration[2]) ? 30 : 1)
           : /^(?:immediate(?:ly)?|available immediately|no notice(?: period)?)$/i.test(answer.trim())
             ? 0
-            : /^\d+$/.test(normAns) && /\b(?:in days|number of days)\b/.test(normQ)
+            : /^\d+$/.test(normAns) && asksDays
               ? Number(normAns)
               : null;
       return days === noticeDaysFact.value
@@ -1570,6 +1625,58 @@ export function validateGroundedAnswer(
     }
 
     return validResult([...new Set(evidenceIds)], 'verified', requiresSponsorship, 'work_auth');
+  }
+
+  const isAuthorizedCountriesQuestion =
+    intent === 'authorized_countries' || canonical === 'authorized_countries';
+
+  if (isAuthorizedCountriesQuestion) {
+    const countriesRes = getConfirmedFact(facts, 'screening.authorized_countries');
+    const authUsaRes = getConfirmedFact(facts, 'profile.work_auth.authorized_in_usa');
+    if (countriesRes.conflict && countriesRes.fact) {
+      return unresolvedResult('Conflicting authorized_countries facts', [countriesRes.fact.id], 'CONFLICTING_FACTS', 'work_auth');
+    }
+    if (authUsaRes.conflict && authUsaRes.fact) {
+      return unresolvedResult('Conflicting authorized_in_usa facts', [authUsaRes.fact.id], 'CONFLICTING_FACTS', 'work_auth');
+    }
+    const confirmedCodes = new Set<string>();
+    const evidenceIds: string[] = [];
+    if (Array.isArray(countriesRes.fact?.value) && countriesRes.fact.value.length > 0) {
+      for (const raw of countriesRes.fact.value) {
+        const code = resolveCountryCode(String(raw), { fieldKind: 'country' }) ?? String(raw).trim().toLowerCase();
+        if (code) confirmedCodes.add(code);
+      }
+      evidenceIds.push(countriesRes.fact.id);
+    }
+    if (authUsaRes.fact?.value === true) {
+      confirmedCodes.add('us');
+      evidenceIds.push(authUsaRes.fact.id);
+    }
+    if (confirmedCodes.size === 0) {
+      return (
+        fromBank(bankLookup, 'work_auth') ??
+        unresolvedResult('Missing confirmed authorized countries fact', [], 'MISSING_FACT', 'work_auth')
+      );
+    }
+    const offered = extractOptionLabels(question);
+    const ansParts =
+      (offered.length > 0 ? splitOfferedAnswers(answer, offered) : null) ??
+      answer.split(',').map((s) => s.trim()).filter(Boolean);
+    if (!ansParts.length) {
+      return unresolvedResult('Empty authorized countries answer', evidenceIds, 'EMPTY_ANSWER', 'work_auth');
+    }
+    const allMatch = ansParts.every((part) => {
+      const code = resolveCountryCode(part, { fieldKind: 'country' }) ?? part.trim().toLowerCase();
+      return confirmedCodes.has(code);
+    });
+    return allMatch
+      ? validResult([...new Set(evidenceIds)], 'verified', false, 'work_auth')
+      : unresolvedResult(
+          `Authorized countries answer '${answer}' includes unconfirmed countries`,
+          evidenceIds,
+          'COUNTRY_MISMATCH',
+          'work_auth',
+        );
   }
 
   const isSponsorshipQuestion =
@@ -2264,6 +2371,54 @@ export function validateGroundedAnswer(
   // =========================================================================
   // 3. Experience & Numeric Ceilings / Thresholds / Ranges (GR-01, GR-02, GR-03, GR-04)
   // =========================================================================
+  if (intent === 'skills_list' || canonical === 'skills_list') {
+    const offered = extractOptionLabels(question);
+    const ansParts =
+      (offered.length > 0 ? splitOfferedAnswers(answer, offered) : null) ??
+      answer.split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean);
+    if (!ansParts.length) {
+      return unresolvedResult('Empty skills selection', [], 'EMPTY_ANSWER', 'experience');
+    }
+    const listFact = facts.get('profile.skills.list');
+    const expBank = facts.get('experience_bank.skills');
+    const knownSkillKeys = new Set<string>();
+    if (Array.isArray(listFact?.value)) {
+      for (const item of listFact.value) knownSkillKeys.add(normalizeSkillKey(String(item)));
+    }
+    if (Array.isArray(expBank?.value)) {
+      for (const item of expBank.value) knownSkillKeys.add(normalizeSkillKey(String(item)));
+    }
+    const evidenceIds: string[] = [];
+    for (const part of ansParts) {
+      const key = normalizeSkillKey(part);
+      if (!key) {
+        return unresolvedResult(`Unrecognized skill '${part}'`, [], 'MISSING_FACT', 'experience');
+      }
+      const hasFact =
+        facts.get(`profile.skills.${key}.has_experience`) ??
+        facts.get(`profile.skills.${key}.years`) ??
+        facts.get(`profile.skills.${key}`);
+      if (hasFact) {
+        evidenceIds.push(hasFact.id);
+        continue;
+      }
+      if (knownSkillKeys.has(key)) {
+        if (listFact) evidenceIds.push(listFact.id);
+        if (expBank) evidenceIds.push(expBank.id);
+        continue;
+      }
+      return unresolvedResult(
+        `Unconfirmed skill '${part}' in multi-select answer`,
+        evidenceIds,
+        'MISSING_FACT',
+        'experience',
+      );
+    }
+    return evidenceIds.length
+      ? validResult([...new Set(evidenceIds)], 'verified', false, 'experience')
+      : unresolvedResult('Missing verified skills facts', [], 'MISSING_FACT', 'experience');
+  }
+
   const skillAsked = experienceSkillQuestion(qText);
   const experienceBank = facts.get('experience_bank.skills');
   const isExperienceQuestion =
@@ -2281,7 +2436,11 @@ export function validateGroundedAnswer(
       canonical !== 'current_title' &&
       canonical !== 'employment_status' &&
       canonical !== 'target_job_titles' &&
-      canonical !== 'employment_history') ||
+      canonical !== 'employment_history' &&
+      canonical !== 'employment_location' &&
+      canonical !== 'employment_start_date' &&
+      canonical !== 'employment_end_date' &&
+      canonical !== 'employment_current') ||
     Boolean(skillAsked) ||
     /\b(years?\s+of\s+(?:[\w.+#-]+\s+)?experience|total\s+experience|relevant\s+(?:professional\s+)?experience|how\s+many\s+years|experience\s+(?:with|in|using))\b/i.test(
       normQ,
@@ -2737,14 +2896,18 @@ export function validateGroundedAnswer(
   }
 
   const isEducationQuestion =
-    intent === 'education_degree' ||
-    canonical === 'highest_education' ||
-    canonical === 'highest_qualification' ||
-    canonical === 'education_degree' ||
-    category === 'education' ||
-    /\b(highest\s+level\s+of\s+(?:completed\s+)?education|highest\s+degree|degree\s+level|level\s+of\s+completed\s+education|bachelor|master|doctorate|ph\s*d|high\s+school\s+diploma|associate\s+degree)\b/i.test(
-      normQ,
-    );
+    (intent === 'education_degree' ||
+      canonical === 'highest_education' ||
+      canonical === 'highest_qualification' ||
+      canonical === 'education_degree' ||
+      (category === 'education' &&
+        intent !== 'education_start_date' &&
+        intent !== 'education_end_date' &&
+        canonical !== 'education_start_date' &&
+        canonical !== 'education_end_date') ||
+      /\b(highest\s+level\s+of\s+(?:completed\s+)?education|highest\s+degree|degree\s+level|level\s+of\s+completed\s+education|bachelor|master|doctorate|ph\s*d|high\s+school\s+diploma|associate\s+degree)\b/i.test(
+        normQ,
+      ));
 
   if (isEducationQuestion) {
     const indexedDeg = pickIndexedHistoryValue(
@@ -3592,6 +3755,163 @@ export function validateGroundedAnswer(
     );
   }
 
+  const historyRowIdx = sectionIdx ?? 0;
+
+  if (
+    intent === 'education_location' ||
+    canonical === 'education_location'
+  ) {
+    const indexedEduLoc = pickIndexedHistoryValue(
+      facts,
+      'profile.education.history',
+      ['location', 'city'],
+      historyRowIdx,
+    );
+    if (!indexedEduLoc) {
+      return unresolvedResult('Missing education location fact for row', [], 'MISSING_FACT', 'education');
+    }
+    if (matchesCityValue(answer, indexedEduLoc.value) || normalize(indexedEduLoc.value) === normAns) {
+      return validResult([indexedEduLoc.factId], 'verified', false, 'education');
+    }
+    return unresolvedResult(
+      `Answer '${answer}' does not match verified education location '${indexedEduLoc.value}'`,
+      [indexedEduLoc.factId],
+      'FORMAT_MISMATCH',
+      'education',
+    );
+  }
+
+  if (
+    intent === 'employment_location' ||
+    canonical === 'employment_location'
+  ) {
+    const indexedLoc = pickIndexedHistoryValue(
+      facts,
+      'profile.experience.employment_history',
+      ['location', 'city'],
+      historyRowIdx,
+    );
+    if (!indexedLoc) {
+      return unresolvedResult('Missing employment location fact for row', [], 'MISSING_FACT', 'experience');
+    }
+    if (matchesCityValue(answer, indexedLoc.value) || normalize(indexedLoc.value) === normAns) {
+      return validResult([indexedLoc.factId], 'verified', false, 'experience');
+    }
+    return unresolvedResult(
+      `Answer '${answer}' does not match verified employment location '${indexedLoc.value}'`,
+      [indexedLoc.factId],
+      'FORMAT_MISMATCH',
+      'experience',
+    );
+  }
+
+  const requiredDatePrecision: 'day' | 'month' | 'year' | undefined =
+    typeof question === 'object' ? question.datePrecision : undefined;
+
+  const parseDatePrecisionParts = (
+    val: string,
+  ): { year: string; month?: string; day?: string } | null => {
+    const s = val.trim();
+    if (!s) return null;
+    const iso = s.match(/^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?$/);
+    if (iso?.[1]) {
+      return {
+        year: iso[1],
+        ...(iso[2] ? { month: iso[2] } : {}),
+        ...(iso[3] ? { day: iso[3] } : {}),
+      };
+    }
+    const slashMonth = s.match(/^(\d{1,2})\/(\d{4})$/);
+    if (slashMonth?.[1] && slashMonth[2]) {
+      return { year: slashMonth[2], month: slashMonth[1].padStart(2, '0') };
+    }
+    const slashFull = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (slashFull?.[1] && slashFull[2] && slashFull[3]) {
+      const a = Number(slashFull[1]);
+      const b = Number(slashFull[2]);
+      const month = a > 12 ? String(b).padStart(2, '0') : String(a).padStart(2, '0');
+      const day = a > 12 ? String(a).padStart(2, '0') : String(b).padStart(2, '0');
+      return { year: slashFull[3], month, day };
+    }
+    return null;
+  };
+
+  const matchesHistoryDate = (proposedRaw: string, verifiedRaw: string): boolean => {
+    const p = parseDatePrecisionParts(proposedRaw);
+    const v = parseDatePrecisionParts(verifiedRaw);
+    if (requiredDatePrecision === 'day') {
+      if (!p?.day || !v?.day || !p.month || !v.month) return false;
+      return p.year === v.year && p.month === v.month && p.day === v.day;
+    }
+    if (requiredDatePrecision === 'month') {
+      if (!p?.month || !v?.month) return false;
+      return p.year === v.year && p.month === v.month && (!p.day || !v.day || p.day === v.day);
+    }
+    if (normalize(proposedRaw) === normalize(verifiedRaw)) return true;
+    if (!p || !v || p.year !== v.year) return false;
+    if (p.month && v.month && p.month !== v.month) return false;
+    if (p.month && !v.month) return false;
+    if (p.day && v.day && p.day !== v.day) return false;
+    if (p.day && !v.day) return false;
+    return true;
+  };
+
+  if (
+    intent === 'employment_start_date' ||
+    canonical === 'employment_start_date' ||
+    intent === 'employment_end_date' ||
+    canonical === 'employment_end_date' ||
+    intent === 'education_start_date' ||
+    canonical === 'education_start_date' ||
+    intent === 'education_end_date' ||
+    canonical === 'education_end_date'
+  ) {
+    const isEdu = intent === 'education_start_date' || canonical === 'education_start_date' || intent === 'education_end_date' || canonical === 'education_end_date';
+    const isStart = intent === 'employment_start_date' || canonical === 'employment_start_date' || intent === 'education_start_date' || canonical === 'education_start_date';
+    const histId = isEdu ? 'profile.education.history' : 'profile.experience.employment_history';
+    const keys = isStart ? ['start', 'start_date', 'startDate'] : ['end', 'end_date', 'endDate', 'year'];
+    const indexedDate = pickIndexedHistoryValue(facts, histId, keys, historyRowIdx);
+    const stage: GroundingStage = isEdu ? 'education' : 'experience';
+    if (!indexedDate) {
+      return unresolvedResult(`Missing ${isStart ? 'start' : 'end'} date fact for row`, [], 'MISSING_FACT', stage);
+    }
+    if (matchesHistoryDate(answer, indexedDate.value)) {
+      return validResult([indexedDate.factId], 'verified', false, stage);
+    }
+    return unresolvedResult(
+      `Answer '${answer}' does not match verified date '${indexedDate.value}'`,
+      [indexedDate.factId],
+      'FORMAT_MISMATCH',
+      stage,
+    );
+  }
+
+  if (intent === 'employment_current' || canonical === 'employment_current') {
+    const histFact = facts.get('profile.experience.employment_history');
+    const entry = Array.isArray(histFact?.value) ? histFact.value[historyRowIdx] : undefined;
+    if (!histFact || !entry || typeof entry !== 'object') {
+      return unresolvedResult('Missing employment history entry for current role check', [], 'MISSING_FACT', 'experience');
+    }
+    const rec = entry as Record<string, unknown>;
+    const endStr = typeof rec.end === 'string' ? rec.end.trim().toLowerCase() : '';
+    const isCurrent =
+      typeof rec.current === 'boolean'
+        ? rec.current
+        : typeof rec.is_current === 'boolean'
+          ? rec.is_current
+          : endStr === 'present' || endStr === 'current'
+            ? true
+            : endStr
+              ? false
+              : undefined;
+    if (isCurrent === undefined) {
+      return unresolvedResult('Employment row lacks confirmed current status', [histFact.id], 'MISSING_FACT', 'experience');
+    }
+    if (isCurrent && isPositiveStance(answer)) return validResult([histFact.id], 'verified', false, 'experience');
+    if (!isCurrent && isNegativeStance(answer)) return validResult([histFact.id], 'verified', false, 'experience');
+    return unresolvedResult('Current employment stance conflicts with verified history', [histFact.id], 'NEGATION_REVERSAL', 'experience');
+  }
+
   // Typed Profile & Contact & Availability Field Mapping (GR-07)
   const fieldMapping: Record<string, { factIds: string[]; kind: 'exact' | 'postal' | 'email' | 'phone' | 'url' | 'state' | 'city' | 'street' | 'list'; stage: GroundingStage }> = {
     current_city: { factIds: ['profile.location.city'], kind: 'city', stage: 'location' },
@@ -3629,13 +3949,27 @@ export function validateGroundedAnswer(
     target_job_titles: { factIds: ['profile.experience.target_job_titles'], kind: 'list', stage: 'experience' },
     available_to_join: { factIds: ['profile.availability.available_to_join'], kind: 'exact', stage: 'profile' },
     interview_availability: { factIds: ['profile.availability.interview_availability'], kind: 'exact', stage: 'profile' },
-    preferred_work_type: { factIds: ['profile.preferences.preferred_work_type'], kind: 'exact', stage: 'profile' },
+    preferred_work_type: { factIds: ['profile.preferences.preferred_work_type'], kind: 'list', stage: 'profile' },
+    employment_types: { factIds: ['profile.preferences.employment_types'], kind: 'list', stage: 'profile' },
+    languages: { factIds: ['profile.languages'], kind: 'list', stage: 'profile' },
     visa_status: { factIds: ['profile.work_auth.visa_status'], kind: 'exact', stage: 'work_auth' },
   };
 
   const spec = fieldMapping[canonical] ?? fieldMapping[intent ?? ''] ?? fieldMapping[category];
   if (spec) {
     let fact: VerifiedFact | undefined;
+    const isIndexedRowOnly =
+      sectionIdx !== undefined &&
+      sectionIdx > 0 &&
+      (canonical === 'current_employer' ||
+        canonical === 'current_job_title' ||
+        canonical === 'current_title' ||
+        intent === 'current_employer' ||
+        intent === 'current_title' ||
+        canonical === 'university' ||
+        canonical === 'education_major' ||
+        canonical === 'highest_qualification' ||
+        canonical === 'graduation_year');
     if ((canonical === 'current_employer' || intent === 'current_employer') && sectionIdx !== undefined) {
       const indexedEmp = pickIndexedHistoryValue(
         facts,
@@ -3655,8 +3989,40 @@ export function validateGroundedAnswer(
         sectionIdx,
       );
       if (indexedTitle) fact = { id: indexedTitle.factId, value: indexedTitle.value } as VerifiedFact;
+    } else if (canonical === 'university' && sectionIdx !== undefined) {
+      const indexedUni = pickIndexedHistoryValue(
+        facts,
+        'profile.education.history',
+        ['institution', 'school', 'university', 'college'],
+        sectionIdx,
+      );
+      if (indexedUni) fact = { id: indexedUni.factId, value: indexedUni.value } as VerifiedFact;
+    } else if (canonical === 'highest_qualification' && sectionIdx !== undefined) {
+      const indexedDeg = pickIndexedHistoryValue(
+        facts,
+        'profile.education.history',
+        ['degree', 'highest_qualification'],
+        sectionIdx,
+      );
+      if (indexedDeg) fact = { id: indexedDeg.factId, value: indexedDeg.value } as VerifiedFact;
+    } else if (canonical === 'education_major' && sectionIdx !== undefined) {
+      const indexedMajor = pickIndexedHistoryValue(
+        facts,
+        'profile.education.history',
+        ['major', 'field_of_study', 'field'],
+        sectionIdx,
+      );
+      if (indexedMajor) fact = { id: indexedMajor.factId, value: indexedMajor.value } as VerifiedFact;
+    } else if (canonical === 'graduation_year' && sectionIdx !== undefined) {
+      const indexedGrad = pickIndexedHistoryValue(
+        facts,
+        'profile.education.history',
+        ['graduation_year', 'graduationYear', 'end_year', 'endYear', 'end', 'year'],
+        sectionIdx,
+      );
+      if (indexedGrad) fact = { id: indexedGrad.factId, value: indexedGrad.value } as VerifiedFact;
     }
-    if (!fact && !(sectionIdx && sectionIdx > 0 && (canonical === 'current_employer' || canonical === 'current_job_title' || canonical === 'current_title' || intent === 'current_employer' || intent === 'current_title'))) {
+    if (!fact && !isIndexedRowOnly) {
       for (const fid of spec.factIds) {
         const res = getConfirmedFact(facts, fid);
         if (res.conflict && res.fact) {
@@ -3704,9 +4070,14 @@ export function validateGroundedAnswer(
         break;
       }
       case 'list': {
-        const items = Array.isArray(fact.value) ? fact.value.map((v) => normalize(v)) : [normalize(factStr)];
+        const items = Array.isArray(fact.value)
+          ? fact.value.map((v) => normalize(v)).filter(Boolean)
+          : factStr
+              .split(/[,;\n|]+/)
+              .map((s) => normalize(s))
+              .filter(Boolean);
         const ansItems = answer
-          .split(',')
+          .split(/[,;\n]+/)
           .map((s) => normalize(s))
           .filter(Boolean);
         matched = ansItems.length > 0 && ansItems.every((a) => items.includes(a));

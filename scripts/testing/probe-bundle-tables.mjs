@@ -1,7 +1,7 @@
 import {readFile,readdir} from 'node:fs/promises';
 import {recruitingDatabase} from '../../tests/helpers/recruiting-db.mjs';
 
-const migrations=new URL('../../supabase/migrations/',import.meta.url);
+const migrations=new URL('../../tests/fixtures/supabase-legacy/',import.meta.url);
 const bundle=new URL('../../supabase/recruiting-operations-update.sql',import.meta.url);
 
 const prior=(await readdir(migrations)).filter(name=>/^20261009\d{6}_/.test(name)&&!name.includes('foundation')).sort();

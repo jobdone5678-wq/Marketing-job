@@ -12,20 +12,16 @@ export interface OwnedCandidate {
 export async function ownedCandidates(profile: UserProfile): Promise<OwnedCandidate[]> {
   const db = database();
   const owned = new Map<string, OwnedCandidate>();
-  const { data: byUser, error: userError } = await db
-    .from('candidates')
-    .select('id, full_name, user_id, email')
-    .eq('user_id', profile.id);
-  checkDb(userError);
-  for (const row of byUser || []) owned.set(row.id, row as OwnedCandidate);
-  if (profile.email) {
-    const { data: byEmail, error: emailError } = await db
-      .from('candidates')
-      .select('id, full_name, user_id, email')
-      .eq('email', profile.email);
-    checkDb(emailError);
-    for (const row of byEmail || []) owned.set(row.id, row as OwnedCandidate);
-  }
+  const [userResult, emailResult] = await Promise.all([
+    db.from('candidates').select('id, full_name, user_id, email').eq('user_id', profile.id),
+    profile.email
+      ? db.from('candidates').select('id, full_name, user_id, email').eq('email', profile.email)
+      : Promise.resolve({ data: null, error: null }),
+  ]);
+  checkDb(userResult.error);
+  checkDb(emailResult.error);
+  for (const row of userResult.data || []) owned.set(row.id, row as OwnedCandidate);
+  for (const row of emailResult.data || []) owned.set(row.id, row as OwnedCandidate);
   return [...owned.values()];
 }
 

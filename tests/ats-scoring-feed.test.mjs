@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { compareResumeToJob, computeUnifiedJobMatch } from '../src/lib/resumes/job-match.ts';
 import { applicationUrlKey } from '../src/lib/jobs/application-state.ts';
+import { formatJobSalary } from '../src/lib/jobs/nextkinhr-display.ts';
 
 test('compareResumeToJob computes high match score for matching resume skills', () => {
   const resumeText = 'Senior Full Stack Engineer with 5+ years of React, TypeScript, Next.js, and Node.js experience.';
@@ -48,6 +50,23 @@ test('computeUnifiedJobMatch produces identical 50% score and matched skills for
   assert.equal(result.matchedSkills.length, 3);
   assert.deepEqual(result.matchedSkills.slice().sort(), ['api', 'java', 'spring'].sort());
   assert.deepEqual(result.missingSkills.slice().sort(), ['developer-experience', 'kotlin', 'salesforce'].sort());
+});
+
+test('SSR job count and salary formatting pin explicit en-US locale to avoid hydration mismatch', () => {
+  assert.equal(
+    formatJobSalary({
+      enrichment: { salary_min: 120000, salary_max: 8220220, salary_currency: 'USD', salary_period: 'year' },
+    }),
+    'USD 120,000 – USD 8,220,220 / year'
+  );
+  for (const rel of [
+    '../src/components/jobs/feed/JobsToolbar.tsx',
+    '../src/components/jobs/feed/JobsPagination.tsx',
+  ]) {
+    const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
+    assert.equal(src.includes('.toLocaleString()'), false, `${rel} must pass an explicit locale`);
+    assert.ok(src.includes(".toLocaleString('en-US')"), `${rel} must use en-US formatting`);
+  }
 });
 
 test('word-boundary prevents false positive substring matching', () => {

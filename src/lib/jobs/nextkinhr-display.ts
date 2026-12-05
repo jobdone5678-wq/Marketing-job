@@ -8,7 +8,7 @@ export function formatJobSalary(job: Job): string | null {
     salary_period: period,
   } = job.enrichment ?? {};
   const format = (amount: number) => {
-    const value = amount.toLocaleString();
+    const value = amount.toLocaleString('en-US');
     return currency ? `${currency.toUpperCase()} ${value}` : value;
   };
 

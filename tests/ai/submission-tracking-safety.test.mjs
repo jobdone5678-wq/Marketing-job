@@ -83,15 +83,15 @@ test('Submission Tracking Safety & AI Settings UI Verification', async (t) => {
     assert.ok(componentSource.includes('Test Connection'), 'Must render Test Connection button');
   });
 
-  await t.test('3. Portal settings component is integrated into candidate profile edit page', () => {
+  await t.test('3. Portal settings component is integrated into candidate profile view', () => {
     const pageSource = readFileSync(
-      new URL('../../src/app/dashboard/candidates/[id]/edit/page.tsx', import.meta.url),
+      new URL('../../src/components/profile/ProfileView.tsx', import.meta.url),
       'utf8'
     );
 
     assert.ok(
       pageSource.includes('AiProviderSettings') || pageSource.includes('ai-provider-settings'),
-      'EditCandidatePage must render AiProviderSettings'
+      'ProfileView must render AiProviderSettings'
     );
   });
 

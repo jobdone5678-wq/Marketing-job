@@ -20,6 +20,15 @@ interface SyncConnection {
 
 export async function syncEmailConnection(ownerId: string, connectionId: string) {
   const db = adminClient();
+  const { data: ownedConnection, error: ownershipError } = await db
+    .from('email_connections')
+    .select('id')
+    .eq('id', connectionId)
+    .eq('owner_id', ownerId)
+    .maybeSingle();
+  checkDb(ownershipError);
+  if (!ownedConnection) throw new CaptureError('Mailbox not found.', 404);
+
   const lease = randomUUID();
   const { data, error } = await db.rpc('claim_email_sync', {
     p_connection: connectionId,

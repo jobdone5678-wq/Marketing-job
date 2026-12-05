@@ -8,7 +8,7 @@ import {readFile} from 'node:fs/promises';
 // candidate profile can be created or edited. This reproduces the defect,
 // applies the repair migration, and checks that a profile can be saved.
 
-const repairUrl=new URL('../../supabase/migrations/20261113000100_repair_candidate_writes.sql',import.meta.url);
+const repairUrl=new URL('../../tests/fixtures/supabase-legacy/20261113000100_repair_candidate_writes.sql',import.meta.url);
 const db=new PGlite();
 await db.exec(`CREATE ROLE anon;CREATE ROLE authenticated;CREATE ROLE service_role;CREATE SCHEMA auth;
   CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$ SELECT nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;

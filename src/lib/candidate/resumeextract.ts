@@ -1,7 +1,7 @@
 import { US_STATE_CODES } from '../profile/base-country';
 import { z } from 'zod';
 import rawCountries from '../profile-countries.json';
-import { extractResumeLocal } from '../resumes/local-extract';
+import { extractResumeLocal, extractResumeSummary } from '../resumes/local-extract';
 import { DomainValidationError, getDbClient } from '../v1/auth';
 import {
   normalizeSkillSlug,
@@ -285,25 +285,21 @@ export function extractStructuredResume(rawText: string): ExtractedResumeBundle 
 
   const experience: StructuredExperienceItem[] = (extracted.employmentHistory || [])
     .slice(0, MAX_EXPERIENCE)
-    .map((emp: any) => {
+    .map((emp) => {
       const start = parsePeriodDate(emp.start);
       const end = parsePeriodDate(emp.end);
-      const current = !emp.end || /present|current|now|ongoing/i.test(String(emp.end));
-      const bullets: string[] = Array.isArray(emp.bullets)
-        ? emp.bullets
-            .map((b: unknown) => trimTruncateRunes(String(b), MAX_ENTRY_SUMMARY_RUNES))
-            .filter(Boolean)
-            .slice(0, MAX_HIGHLIGHTS)
-        : emp.evidence
-          ? [trimTruncateRunes(String(emp.evidence), MAX_ENTRY_SUMMARY_RUNES)].filter(Boolean)
-          : [];
+      const current = emp.end === 'Present';
+      const bullets = (emp.bullets ?? [])
+        .map((bullet) => trimTruncateRunes(bullet, MAX_ENTRY_SUMMARY_RUNES))
+        .filter(Boolean)
+        .slice(0, MAX_HIGHLIGHTS);
       const stack = skills
         .filter((sk) => bullets.join(' ').toLowerCase().includes(sk))
         .slice(0, MAX_SKILLS_EXTRACT);
 
       return {
         title: trimTruncateRunes(emp.title || '', MAX_SHORT_RUNES),
-        company: trimTruncateRunes(emp.employer || emp.company || '', MAX_SHORT_RUNES),
+        company: trimTruncateRunes(emp.employer || '', MAX_SHORT_RUNES),
         location: trimTruncateRunes(emp.location || '', MAX_SHORT_RUNES),
         start,
         end: current ? null : end,
@@ -372,10 +368,7 @@ export function extractStructuredResume(rawText: string): ExtractedResumeBundle 
     fields.current_job_title || experience[0]?.title || '',
     MAX_HEADLINE_RUNES
   );
-  const summarySection = rawText.match(
-    /(?:professional\s+summary|summary|profile|about\s+me)\s*:?\s*\n([\s\S]*?)(?=\n\s*(?:work\s+experience|experience|education|skills|projects|certifications)|$)/i
-  );
-  const summary = trimTruncateRunes(summarySection?.[1]?.replace(/\s+/g, ' ') || '', MAX_SUMMARY_RUNES);
+  const summary = trimTruncateRunes(extractResumeSummary(rawText), MAX_SUMMARY_RUNES);
 
   const resume_structured: ResumeStructured = {
     full_name: fullName,

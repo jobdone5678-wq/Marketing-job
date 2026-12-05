@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 
-const migration = (name) => readFileSync(new URL('../supabase/migrations/' + name + '.sql', import.meta.url), 'utf8');
+const migration = (name) => readFileSync(new URL('./fixtures/supabase-legacy/' + name + '.sql', import.meta.url), 'utf8');
 const actor = '10000000-0000-4000-8000-000000000001';
 const candidate = '10000000-0000-4000-8000-000000000002';
 const event = '10000000-0000-4000-8000-000000000003';

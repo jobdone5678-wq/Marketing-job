@@ -26,7 +26,7 @@ const tokens = (value: string): string[] => [
 const SKILL_TERMS = [
   'JavaScript', 'TypeScript', 'Java', 'Python', 'C++', 'C#', 'Go', 'Rust', 'Ruby', 'PHP',
   'React', 'React Native', 'Flutter', 'Angular', 'Vue', 'Next.js', 'Node.js', 'Spring Boot', 'Django', 'Flask', 'FastAPI', '.NET',
-  'SQL', 'PostgreSQL', 'MySQL', 'MongoDB', 'Redis', 'DynamoDB', 'Snowflake', 'Spark', 'Kafka',
+  'SQL', 'PostgreSQL', 'MySQL', 'MongoDB', 'Redis', 'DynamoDB', 'Snowflake', 'Spark', 'Kafka', 'Maven',
   'AWS', 'Azure', 'GCP', 'Docker', 'Kubernetes', 'Terraform', 'Linux', 'Git', 'Jenkins', 'CI/CD',
   'GraphQL', 'REST APIs', 'Microservices', 'HTML', 'CSS', 'Jest', 'JUnit', 'Selenium', 'Machine Learning', 'Full Stack', 'Tailwind CSS',
   'Project Management', 'Agile', 'Scrum', 'Jira', 'UX Design', 'Product Management', 'Data Analysis',
@@ -39,6 +39,8 @@ const ALIASES: Record<string, string[]> = {
   'Node.js': ['NodeJS'],
   PostgreSQL: ['Postgres'],
   Kubernetes: ['K8s'],
+  Kafka: ['Apache Kafka'],
+  Maven: ['Apache Maven'],
   'REST APIs': ['RESTful APIs', 'REST API'],
 };
 

@@ -182,7 +182,7 @@ export async function GET(request: Request) {
       candidateIdFilter = candidateId;
     }
 
-    // 1. Fetch from job_submissions (portal/inside applications)
+    // 1 & 2. Fetch job_submissions and outside_jobs in parallel.
     let submissionsQuery = database()
       .from('job_submissions')
       .select(columns)
@@ -195,10 +195,6 @@ export async function GET(request: Request) {
       submissionsQuery = submissionsQuery.in('candidate_id', ownedIds);
     }
 
-    const { data: portalSubmissions, error } = await submissionsQuery.limit(500);
-    checkDb(error);
-
-    // 2. Fetch from outside_jobs (extension-captured external applications)
     let outsideQuery = database()
       .from('outside_jobs')
       .select(
@@ -213,7 +209,11 @@ export async function GET(request: Request) {
       outsideQuery = outsideQuery.in('candidate_id', ownedIds);
     }
 
-    const { data: outsideJobs, error: outsideError } = await outsideQuery.limit(500);
+    const [
+      { data: portalSubmissions, error },
+      { data: outsideJobs, error: outsideError },
+    ] = await Promise.all([submissionsQuery.limit(500), outsideQuery.limit(500)]);
+    checkDb(error);
     checkDb(outsideError);
 
     // 3. Transform and merge

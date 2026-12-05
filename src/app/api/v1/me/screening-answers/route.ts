@@ -1,10 +1,15 @@
 import {
+  OPTIONS as handleOPTIONS,
   GET as handleGET,
   PUT as handlePUT,
   DELETE as handleDELETE,
 } from '@/lib/v1/me/screening-answers';
 
 export const runtime = 'nodejs';
+
+export function OPTIONS(request: Request) {
+  return handleOPTIONS(request);
+}
 
 export function GET(request: Request) {
   return handleGET(request);

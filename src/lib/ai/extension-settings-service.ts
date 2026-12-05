@@ -79,8 +79,10 @@ async function readSettings(request: Request, options?: SettingsRouteOptions) {
       return Response.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const config = await getUserAiProviderConfig(userId, options?.db);
-    const secret = await getUserAiProviderSecret(userId, options?.db);
+    const [config, secret] = await Promise.all([
+      getUserAiProviderConfig(userId, options?.db),
+      getUserAiProviderSecret(userId, options?.db),
+    ]);
 
     let maskedApiKey: string | null = null;
     let hasApiKey = false;
@@ -151,20 +153,18 @@ async function updateSettings(request: Request, options?: SettingsRouteOptions) 
     const existing = await getUserAiProviderConfig(userId, options?.db);
     const currentVersion = existing ? existing.config_version : 1;
 
-    if (existing) {
-      if (clientVersion !== undefined && clientVersion !== currentVersion) {
-        return Response.json(
-          {
-            ok: false,
-            error: 'Optimistic locking failure: config_version mismatch',
-            currentVersion,
-          },
-          { status: 409 },
-        );
-      }
+    if (clientVersion !== undefined && clientVersion !== currentVersion) {
+      return Response.json(
+        {
+          ok: false,
+          error: 'Optimistic locking failure: config_version mismatch',
+          currentVersion,
+        },
+        { status: 409 },
+      );
     }
 
-    const nextVersion = existing ? currentVersion + 1 : (clientVersion ? clientVersion + 1 : 1);
+    const nextVersion = existing || clientVersion !== undefined ? currentVersion + 1 : 1;
 
     const trimmedApiKey =
       typeof incomingApiKey === 'string' ? incomingApiKey.trim() : incomingApiKey;
@@ -174,12 +174,11 @@ async function updateSettings(request: Request, options?: SettingsRouteOptions) 
       !trimmedApiKey.includes('••••');
 
     const targetMode = input.mode || existing?.mode || 'server';
-    const existingSecret = await getUserAiProviderSecret(userId, options?.db);
-
     if (
       targetMode === 'portal_byok' &&
       !isNewKey &&
-      (incomingApiKey === null || trimmedApiKey === '' || !existingSecret?.encrypted_api_key)
+      (incomingApiKey === null || trimmedApiKey === '' ||
+        !(await getUserAiProviderSecret(userId, options?.db))?.encrypted_api_key)
     ) {
       return Response.json(
         { ok: false, error: 'An API key is required for Portal Encrypted BYOK mode.' },

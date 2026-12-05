@@ -42,11 +42,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       );
 
     // The profile this resume belongs to: the linked candidate, otherwise the candidate's own profile.
-    let candidate: { id: string; version: number | null } | null = null;
+    let candidate: { id: string; version: number | null; confirmed_facts: unknown } | null = null;
     if (document.candidate_id) {
       const { data, error } = await db
         .from('candidates')
-        .select('id,version')
+        .select('id,version,confirmed_facts')
         .eq('id', document.candidate_id)
         .maybeSingle();
       checkDb(error);
@@ -55,7 +55,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     if (!candidate) {
       const { data, error } = await db
         .from('candidates')
-        .select('id,version')
+        .select('id,version,confirmed_facts')
         .eq('user_id', profile.id)
         .maybeSingle();
       checkDb(error);
@@ -73,9 +73,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       );
 
     const extracted = (extraction.data || {}) as { evidence?: unknown };
+    const priorFacts = candidate?.confirmed_facts as Record<string, unknown> | null;
     const payload = {
       ...body.fields,
       evidence: Array.isArray(extracted.evidence) ? extracted.evidence : [],
+      ...(typeof priorFacts?.date_of_birth === 'string' ? { date_of_birth: priorFacts.date_of_birth } : {}),
     };
     const { data: candidateId, error: saveError } = await db.rpc('save_candidate_profile', {
       p_actor: profile.id,

@@ -48,6 +48,7 @@ function fixture({
   upstreamContent = 'A generated draft.',
   upstreamStatuses = [],
   experienceAtoms = [],
+  retrieveSemanticAnswers = async () => new Map(),
 } = {}) {
   const calls = [];
   const candidate = {
@@ -168,6 +169,7 @@ function fixture({
     '@/lib/candidate/experience': { listExperienceBank: async () => ({ atoms: experienceAtoms }) },
     '@/lib/candidate/answerbank': { listScreeningAnswerBank: async () => [] },
     '@/lib/ai/reusable-answers': { findReusableAnswer: () => undefined },
+    '@/lib/ai/semantic-answers': { retrieveSemanticAnswers },
   };
   deps['@/lib/ai/ai-provider-data'] = aiProviderData ?? { getUserAiProviderConfig: async () => null };
   deps['@/lib/ai/encryption'] = encryption ?? {};
@@ -314,6 +316,16 @@ test('an approved choice is reused only when it matches a current option', async
   assert.equal((await changed.json()).stored, false);
   const unchanged = await call('POST', activeToken, { options: ['Authorized', 'Not authorized'] });
   assert.equal((await unchanged.json()).stored, true);
+});
+
+test('a reviewed answer skips semantic retrieval and the chat provider', async () => {
+  const { call, providerCalls } = fixture({
+    retrieveSemanticAnswers() { assert.fail('A reviewed answer already exists'); },
+  });
+  await call('PUT', activeToken);
+  const response = await call('POST', activeToken);
+  assert.equal((await response.json()).stored, true);
+  assert.equal(providerCalls.length, 0);
 });
 
 test('factual questions cannot reach the provider through answer generation', async () => {
@@ -467,7 +479,9 @@ test('prose generation includes confirmed experience and retries transient provi
 test('prose generation preserves provider status after bounded retries', async () => {
   for (const [status, attempts] of [[401, 1], [429, 3], [503, 3]]) {
     const { call, providerCalls } = fixture({ upstreamStatuses: Array(attempts).fill(status) });
-    assert.equal((await call('POST', activeToken)).status, status);
+    const response = await call('POST', activeToken);
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get('Retry-After'), status === 429 ? '60' : null);
     assert.equal(providerCalls.length, attempts);
   }
 });

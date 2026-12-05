@@ -84,6 +84,7 @@ export interface CandidateLocation {
 
 export interface CandidateProfileState {
   version?: number;
+  dateOfBirth?: string | null;
   photoUrl: string | null;
   cv: {
     documentId?: string | null;

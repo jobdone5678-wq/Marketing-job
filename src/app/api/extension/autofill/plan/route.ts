@@ -55,8 +55,8 @@ export async function POST(request: Request) {
           !field ||
           (field.localDisposition !== undefined && !['preserved', 'blocked', 'needs_review', 'deferred'].includes(field.localDisposition)) ||
           typeof field.label !== 'string' ||
-          field.label.length > 500 ||
-          (field.helperText?.length ?? 0) > 1000 ||
+          field.label.length > 2000 ||
+          (field.helperText?.length ?? 0) > 2000 ||
           (field.options?.length ?? 0) > 500
       )
     ) {

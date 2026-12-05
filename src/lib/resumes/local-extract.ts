@@ -63,6 +63,8 @@ const SKILL_TAXONOMY: Record<string, string[]> = {
   MySQL: ['mysql'],
   MongoDB: ['mongodb', 'mongo'],
   Redis: ['redis'],
+  Kafka: ['apache kafka', 'kafka'],
+  Maven: ['apache maven', 'maven'],
   Prisma: ['prisma', 'prisma orm'],
   Docker: ['docker'],
   Kubernetes: ['kubernetes', 'k8s'],
@@ -274,6 +276,10 @@ function sectioned(lines: string[]): Record<string, string[]> {
   return sections;
 }
 
+export function extractResumeSummary(text: string): string {
+  return (sectioned(linesOf(text)).summary ?? []).join(' ');
+}
+
 type SkillHit = { canonical: string; literal: string; index: number };
 
 function extractSkills(text: string): SkillHit[] {
@@ -324,9 +330,10 @@ function normalizeDatePart(value: string | null): string | null {
   const text = value.trim();
   if (!text) return null;
   if (/^(present|current|now|today|to date|ongoing)$/i.test(text)) {
-    const now = new Date();
-    return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+    return 'Present';
   }
+  const isoMonth = text.match(/^((?:19|20)\d{2})[-/](0[1-9]|1[0-2])$/);
+  if (isoMonth) return isoMonth[1] + '-' + isoMonth[2];
   const monthMatch = text.match(/([A-Za-z]{3,9})\.?\s+(\d{4})/);
   if (monthMatch) {
     const month = MONTHS[monthMatch[1].toLowerCase()];
@@ -340,7 +347,7 @@ function normalizeDatePart(value: string | null): string | null {
 function splitDateRange(dates: string | null): { start: string | null; end: string | null } {
   if (!dates) return { start: null, end: null };
   const parts = dates
-    .split(/\s*(?:-|–|—|to)\s*/i)
+    .split(/\s*(?:-(?!\d{2}\b)|–|—|\bto\b)\s*/i)
     .map((part) => part.trim())
     .filter(Boolean);
   if (parts.length >= 2) {
@@ -545,6 +552,7 @@ function extractExperience(
     description: string[];
   } | null = null;
 
+  lines = lines.flatMap((line) => line.split(/\s+(?=[•▪●◦⁃])/));
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const isBullet = BULLET_REGEX.test(line);
@@ -712,8 +720,8 @@ function parseIntervalTimestamp(raw: string | null | undefined, isEnd: boolean):
   if (ym) {
     const year = Number(ym[1]);
     const month = Number(ym[2]);
-    // Measure month-start to month-start consistently with year-only spans (e.g. 2020-01..2024-01 = 4.0 years).
-    const ts = Date.UTC(year, month - 1, 1);
+    // A resume end month includes that month of work.
+    const ts = Date.UTC(year, isEnd ? month : month - 1, 1);
     return Number.isFinite(ts) ? Math.min(ts, Date.now()) : null;
   }
   const yearOnly = trimmed.match(/\b((?:19|20)\d{2})\b/);
@@ -1039,6 +1047,7 @@ export function extractResumeLocal(text: string): ResumeExtraction {
       start: e.start,
       end: e.end,
       location: e.location,
+      bullets: e.bullets,
       evidence: evidence.slice(0, MAX_SNIPPET),
     };
   });

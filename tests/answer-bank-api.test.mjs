@@ -19,11 +19,11 @@ const revokedToken = 'fixture-revoked-token-answer-bank-12345';
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 
 const migrationSql = readFileSync(
-  resolve(repoRoot, 'supabase/migrations/20261125000100_freehire_profile_experience_screening.sql'),
+  resolve(repoRoot, 'tests/fixtures/supabase-legacy/20261125000100_freehire_profile_experience_screening.sql'),
   'utf8'
 );
 const alignMigrationSql = readFileSync(
-  resolve(repoRoot, 'supabase/migrations/20261125000300_align_freehire_1to1_schema.sql'),
+  resolve(repoRoot, 'tests/fixtures/supabase-legacy/20261125000300_align_freehire_1to1_schema.sql'),
   'utf8'
 );
 
@@ -53,11 +53,15 @@ async function createTestHarness() {
   await db.query(`INSERT INTO public.profiles (id, email, full_name) VALUES ($1, 'a@test.dev', 'A'), ($2, 'b@test.dev', 'B')`, [actorId, otherActorId]);
   await db.exec(migrationSql);
   await db.exec(alignMigrationSql);
-
-  const credentials = new Map([
-    [hash(activeToken), { owner_id: actorId, expires_at: '2100-01-01T00:00:00.000Z', revoked_at: null }],
-    [hash(revokedToken), { owner_id: actorId, expires_at: '2100-01-01T00:00:00.000Z', revoked_at: '2026-01-01T00:00:00.000Z' }],
-  ]);
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS public.extension_credentials (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      owner_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+      token_hash text NOT NULL UNIQUE,
+      expires_at timestamptz NOT NULL,
+      revoked_at timestamptz
+    );
+  `);
 
   class CaptureError extends Error {
     constructor(message, status = 400) {
@@ -100,25 +104,8 @@ async function createTestHarness() {
             errorResponse: (err) => Response.json({ error: err.message }, { status: err.status || 500 }),
           };
         }
-        if (spec === '@/lib/capture/server') {
-          return {
-            cors: (_req, res) => res,
-            extensionProfile: async (req) => {
-              const auth = req.headers.get('authorization') || '';
-              if (!auth.startsWith('Bearer ')) throw new CaptureError('Unauthorized', 401);
-              const cred = credentials.get(hash(auth.slice(7)));
-              if (!cred || cred.revoked_at) throw new CaptureError('Unauthorized', 401);
-              return { id: cred.owner_id, status: 'active', role: 'candidate' };
-            },
-            extensionRoute: async (_req, work) => {
-              try {
-                return Response.json(await work());
-              } catch (err) {
-                if (err instanceof z.ZodError) return Response.json({ error: 'Invalid request' }, { status: 400 });
-                return Response.json({ error: err.message }, { status: err.status || 500 });
-              }
-            },
-          };
+        if (spec === '@/lib/http/cors') {
+          return { cors: (_req, res) => res };
         }
         let target = spec.startsWith('@/')
           ? resolve(repoRoot, 'src', spec.slice(2))
@@ -130,19 +117,26 @@ async function createTestHarness() {
     return module.exports;
   }
 
-  const route = loadAbs(resolve(repoRoot, 'src/app/api/extension/answer-bank/route.ts'));
+  await db.query(
+    `INSERT INTO public.extension_credentials (owner_id, token_hash, expires_at, revoked_at)
+     VALUES ($1, $2, '2100-01-01T00:00:00.000Z', NULL),
+            ($1, $3, '2100-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+    [actorId, hash(activeToken), hash(revokedToken)]
+  );
+
+  const route = loadAbs(resolve(repoRoot, 'src/app/api/v1/me/answer-bank/route.ts'));
   return { db, route };
 }
 
-test('Extension Answer Bank API uses screening_answer_bank with topic normalization, provenance, and exclusions', async (t) => {
+test('Answer Bank API uses screening_answer_bank with topic normalization, provenance, and exclusions', async (t) => {
   const { db, route } = await createTestHarness();
   t.after(() => db.close());
 
-  const unauth = await route.GET(new Request('http://localhost/api/extension/answer-bank'));
+  const unauth = await route.GET(new Request('http://localhost/api/v1/me/answer-bank'));
   assert.equal(unauth.status, 401);
 
   const revoked = await route.GET(
-    new Request('http://localhost/api/extension/answer-bank', {
+    new Request('http://localhost/api/v1/me/answer-bank', {
       headers: { Authorization: `Bearer ${revokedToken}` },
     })
   );
@@ -150,7 +144,7 @@ test('Extension Answer Bank API uses screening_answer_bank with topic normalizat
 
   // Save candidate answer -> maps to topic 'salary_expectation'
   const resPost = await route.POST(
-    new Request('http://localhost/api/extension/answer-bank', {
+    new Request('http://localhost/api/v1/me/answer-bank', {
       method: 'POST',
       headers: { Authorization: `Bearer ${activeToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -161,12 +155,12 @@ test('Extension Answer Bank API uses screening_answer_bank with topic normalizat
   );
   assert.equal(resPost.status, 200);
   const posted = await resPost.json();
-  assert.equal(posted.answer.topic, 'salary_expectation');
-  assert.equal(posted.answer.provenance, 'candidate');
+  assert.equal(posted.entry.topic, 'salary_expectation');
+  assert.equal(posted.entry.provenance, 'candidate');
 
   // Different phrasing resolves to same (user_id, topic)
   const resUpsert = await route.POST(
-    new Request('http://localhost/api/extension/answer-bank', {
+    new Request('http://localhost/api/v1/me/answer-bank', {
       method: 'POST',
       headers: { Authorization: `Bearer ${activeToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -177,15 +171,15 @@ test('Extension Answer Bank API uses screening_answer_bank with topic normalizat
   );
   assert.equal(resUpsert.status, 200);
   const upserted = await resUpsert.json();
-  assert.equal(upserted.answer.id, posted.answer.id);
-  assert.equal(upserted.answer.topic, 'salary_expectation');
-  assert.equal(upserted.answer.answer, '$195,000 USD per year');
-  assert.equal(upserted.answer.question, 'What is your compensation expectation?');
+  assert.equal(upserted.entry.id, posted.entry.id);
+  assert.equal(upserted.entry.topic, 'salary_expectation');
+  assert.equal(upserted.entry.answer, '$195,000 USD per year');
+  assert.equal(upserted.entry.question, 'What is your compensation expectation?');
 
   // Provenance is derived from the authenticated candidate endpoint. A caller must
   // not be able to self-mark an inferred answer as an approved candidate answer.
   const resForged = await route.POST(
-    new Request('http://localhost/api/extension/answer-bank', {
+    new Request('http://localhost/api/v1/me/answer-bank', {
       method: 'POST',
       headers: { Authorization: `Bearer ${activeToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -196,20 +190,20 @@ test('Extension Answer Bank API uses screening_answer_bank with topic normalizat
     })
   );
   assert.equal(resForged.status, 200);
-  assert.equal((await resForged.json()).answer.provenance, 'candidate');
+  assert.equal((await resForged.json()).entry.provenance, 'candidate');
   const sendable = await route.GET(
-    new Request('http://localhost/api/extension/answer-bank?sendableOnly=true', {
+    new Request('http://localhost/api/v1/me/answer-bank?sendableOnly=true', {
       headers: { Authorization: `Bearer ${activeToken}` },
     })
   );
   assert.ok(
-    (await sendable.json()).answers.some((entry) => entry.question === 'Where did you hear about us?'),
+    (await sendable.json()).entries.some((entry) => entry.question === 'Where did you hear about us?'),
     'candidate-authored answer must be immediately sendable'
   );
 
   // Blocks EEO and cross-country work-auth yes/no questions
   const resEeo = await route.POST(
-    new Request('http://localhost/api/extension/answer-bank', {
+    new Request('http://localhost/api/v1/me/answer-bank', {
       method: 'POST',
       headers: { Authorization: `Bearer ${activeToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ question: 'What is your gender?', answer: 'Male' }),
@@ -218,7 +212,7 @@ test('Extension Answer Bank API uses screening_answer_bank with topic normalizat
   assert.equal(resEeo.status, 422);
 
   const resWorkAuth = await route.POST(
-    new Request('http://localhost/api/extension/answer-bank', {
+    new Request('http://localhost/api/v1/me/answer-bank', {
       method: 'POST',
       headers: { Authorization: `Bearer ${activeToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ question: 'Are you legally authorized to work in this country?', answer: 'Yes' }),
@@ -228,7 +222,7 @@ test('Extension Answer Bank API uses screening_answer_bank with topic normalizat
 
   // Delete by topic
   const resDel = await route.DELETE(
-    new Request('http://localhost/api/extension/answer-bank?topic=salary_expectation', {
+    new Request('http://localhost/api/v1/me/answer-bank?topic=salary_expectation', {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${activeToken}` },
     })

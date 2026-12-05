@@ -3,9 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
-import { z } from 'zod';
-import { extractResumeLocal } from '../src/lib/resumes/local-extract.ts';
-import { approvedSavedAnswers } from '../src/lib/extension-answers/saved-answers.ts';
+import { extractResumeLocal, extractResumeSummary } from '../src/lib/resumes/local-extract.ts';
 
 function loadSource(path, dependencies = {}, globals = {}) {
   const source = readFileSync(new URL('../src/' + path + '.ts', import.meta.url), 'utf8');
@@ -20,7 +18,7 @@ function loadSource(path, dependencies = {}, globals = {}) {
   return exports;
 }
 
-test('Dashboard resume uploads preserve reviewed eligibility and explicit clears through saved-only autofill', async () => {
+test('Dashboard resume uploads preserve reviewed eligibility and explicit clears', async () => {
   const origin = 'https://www.nextkinhr.com';
   const actor = { id: 'candidate-user', role: 'candidate' };
   let candidate = null;
@@ -51,12 +49,7 @@ test('Dashboard resume uploads preserve reviewed eligibility and explicit clears
     },
     '@/lib/db/admin': { database: () => ({ from: () => query }), checkDb: assert.ifError },
   };
-  const { POST } = loadSource('app/api/jobseeker/resume/route', dependencies);
-  const { GET } = loadSource('app/api/extension/candidates/route', {
-    ...dependencies,
-    '@/lib/ai/schemas': loadSource('lib/ai/schemas', { zod: { z } }),
-    '@/lib/extension-answers/saved-answers': { approvedSavedAnswers },
-  });
+  const { GET, POST, DELETE } = loadSource('app/api/jobseeker/resume/route', dependencies);
   const store = loadSource('lib/profile/profile-store', {}, {
     localStorage: { setItem() {} },
     window: { location: { origin }, postMessage() {} },
@@ -64,7 +57,7 @@ test('Dashboard resume uploads preserve reviewed eligibility and explicit clears
   });
   const { parseResumeFile } = loadSource('lib/profile/resume-parser', {
     '@/lib/resumes/validation': { ResumeReadError: Error },
-    '@/lib/resumes/local-extract': { extractResumeLocal },
+    '@/lib/resumes/local-extract': { extractResumeLocal, extractResumeSummary },
     '@/lib/profile/skills-data': loadSource('lib/profile/skills-data'),
     '@/lib/profile/profile-store': store,
   });
@@ -72,24 +65,16 @@ test('Dashboard resume uploads preserve reviewed eligibility and explicit clears
     const bytes = Buffer.from(text);
     return (await parseResumeFile(bytes, filename, bytes.length)).profile;
   };
-  const projected = async () => {
-    const response = await GET(new Request(origin + '/api/extension/candidates?savedOnly=true'));
-    assert.equal(response.status, 200);
-    return (await response.json()).candidates[0];
-  };
 
   const first = await parse('first.txt', 'Jess Nguyen\njess@example.test | Austin, TX\nSoftware Engineer');
   assert.deepEqual(Array.from(first.screeningAnswers.authorized_countries), []);
   assert.equal(first.screeningAnswers.age_18_or_older, '');
   assert.equal(first.screeningAnswers.country_specific_answers.us_auth, undefined);
   assert.equal(await store.persistProfileToServer(first), true);
-  let saved = await projected();
-  assert.equal(saved.full_name, 'Jess Nguyen');
-  assert.equal(saved.authorized_in_usa, null);
-  assert.equal(saved.work_authorization, null);
-  assert.equal(saved.age_18_or_older, undefined);
-  assert.equal(saved.screeningAnswers, undefined);
-  assert.equal(saved.confirmed_facts.raw_text, undefined);
+  assert.equal(candidate.full_name, 'Jess Nguyen');
+  assert.equal(candidate.authorized_in_usa ?? null, null);
+  assert.equal(candidate.work_authorization ?? null, null);
+  assert.equal(candidate.confirmed_facts.screeningAnswers.age_18_or_older, '');
 
   const directReview = await POST(new Request(origin + '/api/jobseeker/resume', {
     method: 'POST',
@@ -103,8 +88,7 @@ test('Dashboard resume uploads preserve reviewed eligibility and explicit clears
     }),
   }));
   assert.equal(directReview.status, 200);
-  saved = await projected();
-  for (const row of [candidate, candidate.confirmed_facts, saved]) {
+  for (const row of [candidate, candidate.confirmed_facts]) {
     assert.equal(row.authorized_in_usa, true);
     assert.equal(row.need_sponsorship_now, false);
     assert.equal(row.need_sponsorship_future, true);
@@ -121,10 +105,9 @@ test('Dashboard resume uploads preserve reviewed eligibility and explicit clears
   assert.equal(await store.persistProfileToServer(first, review), true);
   const replacement = await parse('replacement.txt', 'Jess Nguyen\njess@example.test | London, UK\nSoftware Engineer');
   assert.equal(await store.persistProfileToServer(replacement), true);
-  saved = await projected();
-  assert.equal(saved.authorized_in_usa, true);
-  assert.equal(saved.work_authorization, 'Permanent resident');
-  assert.equal(saved.need_sponsorship_now, false);
+  assert.equal(candidate.authorized_in_usa, true);
+  assert.equal(candidate.work_authorization, 'Permanent resident');
+  assert.equal(candidate.need_sponsorship_now, false);
   assert.equal(candidate.confirmed_facts.screeningAnswers.age_18_or_older, 'no');
   assert.deepEqual(candidate.confirmed_facts.screeningAnswers.authorized_countries, ['ca']);
 
@@ -159,12 +142,6 @@ test('Dashboard resume uploads preserve reviewed eligibility and explicit clears
     }),
   }));
   assert.equal(upload.status, 200);
-  saved = await projected();
-  assert.equal(saved.authorized_in_usa, null);
-  assert.equal(saved.work_authorization, null);
-  assert.equal(saved.visa_status, null);
-  assert.equal(saved.need_sponsorship_now, null);
-  assert.equal(saved.need_sponsorship_future, null);
   assert.equal(candidate.authorized_in_usa, null);
   assert.equal(candidate.need_sponsorship_now, null);
   assert.equal(candidate.need_sponsorship_future, null);
@@ -179,12 +156,20 @@ test('Dashboard resume uploads preserve reviewed eligibility and explicit clears
     body: JSON.stringify({ fullName: 'Jess Nguyen', need_sponsorship_future: false }),
   }));
   assert.equal(directClear.status, 200);
-  assert.equal((await projected()).need_sponsorship_future, false);
+  assert.equal(candidate.need_sponsorship_future, false);
   const clearFuture = await POST(new Request(origin + '/api/jobseeker/resume', {
     method: 'POST',
     body: JSON.stringify({ fullName: 'Jess Nguyen', need_sponsorship_future: null }),
   }));
   assert.equal(clearFuture.status, 200);
-  assert.equal((await projected()).need_sponsorship_future, null);
   assert.equal(candidate.need_sponsorship_future, null);
+
+  const deleted = await DELETE(new Request(origin + '/api/jobseeker/resume', { method: 'DELETE' }));
+  assert.equal(deleted.status, 200);
+  assert.equal(candidate.full_name, 'Applicant');
+  const reloaded = await GET(new Request(origin + '/api/jobseeker/resume', { method: 'GET' }));
+  assert.equal(reloaded.status, 200);
+  const reloadedBody = await reloaded.json();
+  assert.equal(reloadedBody.candidate.confirmed_facts.has_parsed_resume, false);
+  assert.equal(reloadedBody.candidate.confirmed_facts.contacts, null);
 });

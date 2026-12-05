@@ -62,7 +62,7 @@ export interface CandidateFitAnalysis {
   verdict: 'Strong Fit' | 'Good Fit' | 'Review Required';
 }
 
-const SKILL_DATABASE: { name: string; aliases: string[]; category: SkillCategory }[] = [
+const SKILL_DATABASE: { name: string; aliases: string[]; candidateAliases?: string[]; category: SkillCategory }[] = [
   // 1. Languages & Core
   { name: 'Python', aliases: ['python3', 'python 3', 'pyspark'], category: 'Languages & Core' },
   {
@@ -184,8 +184,10 @@ const SKILL_DATABASE: { name: string; aliases: string[]; category: SkillCategory
   {
     name: 'Apache Kafka',
     aliases: ['kafka', 'event streaming', 'pub/sub', 'message broker'],
+    candidateAliases: ['kafka'],
     category: 'Data, AI & Storage',
   },
+  { name: 'Apache Maven', aliases: ['maven'], candidateAliases: ['maven'], category: 'Cloud & DevOps' },
   { name: 'Snowflake', aliases: ['data warehouse'], category: 'Data, AI & Storage' },
   { name: 'Apache Spark', aliases: ['spark', 'databricks'], category: 'Data, AI & Storage' },
   {
@@ -606,8 +608,9 @@ export function analyzeCandidateFit(
 
   for (const skill of extractedSkills) {
     let found = false;
+    const aliases = SKILL_DATABASE.find((entry) => entry.name === skill.name)?.candidateAliases ?? [];
     for (const item of candidateCorpus) {
-      if (textContains(item.text, skill.name)) {
+      if ([skill.name, ...aliases].some((term) => textContains(item.text, term))) {
         matchedSkills.push({ skill: skill.name, candidateField: item.field });
         found = true;
         break;
