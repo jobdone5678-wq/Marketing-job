@@ -1,6 +1,7 @@
 import { startErrorTelemetry } from '../lib/telemetry';
 import { extractSnapshot, hasJobPostingMarkup } from '../lib/scraper';
 import { attachSavedResumeVerified, collectFillableWithStats, extractForm, extractUploads, fillByLabel, markUserEdited } from '../lib/form';
+import { findPageAction } from '../lib/pageAction';
 import { clickAddSectionRow, detectRepeatableSections, hasWizardNextButton } from '../lib/portalAdapters';
 import { revealField } from '../lib/revealField';
 import { EDITOR } from '../lib/formLabel';
@@ -92,8 +93,10 @@ export default defineContentScript({
           observeFormRoots(document);
           const { stats: domStats } = collectFillableWithStats(document);
           const fields = extractForm(document);
+          const action = findPageAction(document);
           return Promise.resolve<RuntimeMessage>({
             kind: 'FORM',
+            ...(action ? { pageAction: { kind: action.kind, label: action.label } } : {}),
             snapshotId: fields[0]?.snapshotId,
             fields,
             uploads: extractUploads(document).map((upload) =>
@@ -133,6 +136,26 @@ export default defineContentScript({
             kind: 'REVEAL_RESULT',
             found: revealField(document, message.request),
           });
+        case 'PAGE_ACTION': {
+          // Re-found at the moment of use: the step may have changed since it was read.
+          const action = findPageAction(document);
+          const found =
+            !isNextkinhrOrigin(location.origin) &&
+            action?.kind === message.action.kind &&
+            action.label === message.action.label;
+          if (action && found) {
+            action.element.scrollIntoView({ block: 'center', behavior: 'smooth' });
+            if (action.kind === 'next') {
+              action.element.click();
+            } else {
+              action.element.focus({ preventScroll: true });
+              const previous = action.element.style.outline;
+              action.element.style.outline = '3px solid #4f46e5';
+              setTimeout(() => (action.element.style.outline = previous), 2500);
+            }
+          }
+          return Promise.resolve<RuntimeMessage>({ kind: 'PAGE_ACTION_RESULT', found });
+        }
         case 'COMBOBOX_STEP':
           // The only asynchronous handler here: a widget re-renders when its
           // framework decides to, so the step awaits the result.

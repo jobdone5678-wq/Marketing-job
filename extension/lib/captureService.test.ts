@@ -86,6 +86,54 @@ function createHarness(options: {
 }
 
 describe('BackgroundCaptureService', () => {
+  it('does not resave an earlier confirmation after another job was saved in the tab', async () => {
+    const h = createHarness();
+    const confirmation = (id: string) => ({
+      page: {
+        url: `https://jobs.example.test/acme/jobs/${id}/confirmation`,
+        jobUrl: `https://jobs.example.test/acme/jobs/${id}/confirmation`,
+        jobTitle: 'Software Engineer',
+        companyName: 'Acme',
+        evidence: 'Thank you for applying',
+      },
+      form: -1,
+      hasForm: false,
+      hasApplicationForm: false,
+      hasResumeUpload: false,
+      easyApply: false,
+      sent: false,
+      answers: [],
+    });
+    await h.service.handleObservation(1, 0, confirmation('111'));
+    await h.service.handleObservation(1, 0, confirmation('222'));
+    await h.service.handleObservation(1, 0, confirmation('111'));
+    expect(h.sent).toHaveLength(2);
+  });
+
+  it('saves a confirmation page once however often it reports itself', async () => {
+    const h = createHarness();
+    const observation = {
+      page: {
+        url: 'https://jobs.example.test/acme/jobs/12345/confirmation',
+        jobUrl: 'https://jobs.example.test/acme/jobs/12345/confirmation',
+        jobTitle: 'Software Engineer',
+        companyName: 'Acme',
+        evidence: 'Thank you for applying',
+      },
+      form: -1,
+      hasForm: false,
+      hasApplicationForm: false,
+      hasResumeUpload: false,
+      easyApply: false,
+      sent: false,
+      answers: [],
+    };
+    await h.service.handleObservation(1, 0, observation);
+    await h.service.handleObservation(1, 0, observation);
+    await h.service.handleObservation(1, 0, observation);
+    expect(h.sent).toHaveLength(1);
+  });
+
   it('captures manual non-autofill applications with closed sidepanel and preserves job metadata when thank-you page omits it', async () => {
     const h = createHarness();
     const jobUrl = 'https://careers.microsoft.com/jobs/12345';

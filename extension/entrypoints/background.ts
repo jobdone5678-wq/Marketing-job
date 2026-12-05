@@ -153,6 +153,8 @@ export default defineBackground(() => {
         return fillAcrossFrames(message.fills, message.reveal, message.target);
       case 'REVEAL_FIELD':
         return revealAcrossFrames(message.request);
+      case 'PAGE_ACTION':
+        return pressPageAction(message);
       case 'COMBOBOX_STEP':
         return comboboxAcrossFrames(message.step, message.target);
       case 'ATTACH_SAVED_RESUME':
@@ -221,6 +223,8 @@ async function readFramedForm(target?: AutofillTarget): Promise<RuntimeMessage> 
   const statsParts: DomScanStats[] = [];
   const repeatableSections: NonNullable<Extract<RuntimeMessage, { kind: 'FRAMED_FORM' }>['repeatableSections']> = [];
   let hasNextStep = false;
+  let pageAction: Extract<RuntimeMessage, { kind: 'FRAMED_FORM' }>['pageAction'];
+  let pageActionFields = 0;
   let easyApply = false;
   let resumeStep = false;
   let sent = false;
@@ -233,6 +237,11 @@ async function readFramedForm(target?: AutofillTarget): Promise<RuntimeMessage> 
     for (const field of reply.fields) fields.push({ ...field, frame });
     for (const upload of reply.uploads) uploads.push({ ...upload, frame });
     hasNextStep ||= reply.hasNextStep === true;
+    // The frame asking the most questions is the application; its button is the one meant.
+    if (reply.pageAction && (!pageAction || reply.fields.length > pageActionFields)) {
+      pageAction = { ...reply.pageAction, frame };
+      pageActionFields = reply.fields.length;
+    }
     easyApply ||= reply.easyApply === true;
     resumeStep ||= reply.resumeStep === true;
     sent ||= reply.sent === true;
@@ -249,6 +258,7 @@ async function readFramedForm(target?: AutofillTarget): Promise<RuntimeMessage> 
     closed,
     applicationPages,
     ...(hasNextStep ? { hasNextStep } : {}),
+    ...(pageAction ? { pageAction } : {}),
     ...(repeatableSections.length ? { repeatableSections } : {}),
     ...(domStats ? { domStats } : {}),
   };
@@ -291,6 +301,20 @@ async function revealAcrossFrames(request: RevealRequest): Promise<RuntimeMessag
     request.frame,
   );
   return { kind: 'REVEAL_RESULT', found };
+}
+
+/** Sends the panel's Next / Submit press to the one frame that reported the button. */
+async function pressPageAction(message: Extract<RuntimeMessage, { kind: 'PAGE_ACTION' }>): Promise<RuntimeMessage> {
+  let found = false;
+  await eachFrame(
+    message,
+    (reply) => {
+      if (reply?.kind === 'PAGE_ACTION_RESULT' && reply.found) found = true;
+    },
+    message.action.frame,
+    message.target,
+  );
+  return { kind: 'PAGE_ACTION_RESULT', found };
 }
 
 /**

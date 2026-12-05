@@ -489,6 +489,7 @@ async function fillApplication(
   let started = false;
   let hasNextStep = false;
   let usedAi = false;
+  let planningFailed = false;
   let resumeAttached = false;
   const hooks: WalkHooks = {
     ...panel.walk,
@@ -1586,6 +1587,7 @@ async function fillApplication(
           }
         } catch (error) {
           if (stopped()) return false;
+          planningFailed = true;
           const isAuthOrPlanError =
             error instanceof PlanRefused ||
             (error instanceof ExtensionApiError && [401, 403].includes(error.status));
@@ -2005,6 +2007,7 @@ async function fillApplication(
     }
   } catch (err) {
     if (stopped()) return;
+    planningFailed = true;
     if (err instanceof PlanRefused) panel.refused(err);
     else panel.notice(`Autofill could not finish: ${err instanceof Error ? err.message : 'error'}`);
   } finally {
@@ -2034,7 +2037,9 @@ async function fillApplication(
                 : 'missing_information';
           const existingState = lifecycle.get(id)?.state;
           if (existingState === 'discovered' || existingState === 'planned' || existingState === 'executing' || existingState === 'deferred') {
-            setLifecycle(field, nextState, { reason: diagReason });
+            // Never asked is not the same as not on file: the panel must not say the profile lacks it.
+            const neverPlanned = planningFailed && nextState === 'missing_information';
+            setLifecycle(field, nextState, { reason: diagReason, ...(neverPlanned ? { reasonCode: 'PLANNER_UNAVAILABLE' } : {}) });
           }
           recordUnresolved({
             fieldId: id, label: field.label,
@@ -2055,7 +2060,7 @@ async function fillApplication(
       else if (count)
         panel.notice(
           hasNextStep
-            ? `✓ Autofilled ${count} field${count === 1 ? '' : 's'} — review, advance to the next step, and run Autofill again.`
+            ? `✓ Autofilled ${count} field${count === 1 ? '' : 's'} — review, then continue to the next step.`
             : `✓ Autofilled ${count} field${count === 1 ? '' : 's'} — review before submitting.`
         );
       else if (!resumeAttached) {

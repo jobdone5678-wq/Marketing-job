@@ -246,7 +246,7 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
 
   if (loading) {
     return (
-      <div className="rounded-xl border border-border/40 bg-card p-6 shadow-sm animate-pulse space-y-4">
+      <div className="panel animate-pulse space-y-4 p-5">
         <div className="h-6 w-48 bg-muted rounded"></div>
         <div className="h-10 w-full bg-muted rounded"></div>
       </div>
@@ -254,31 +254,31 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
   }
 
   return (
-    <div className="rounded-xl border border-border/40 bg-card p-6 shadow-sm space-y-6">
-      <div className="flex items-center justify-between">
+    <div className="panel space-y-4 p-4 sm:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
-            <Sparkles className="h-5 w-5 text-primary" />
-            <h3 className="text-lg font-semibold tracking-tight">AI Provider & Planning Settings</h3>
+            <Sparkles className="h-4 w-4 text-primary" />
+            <h2 className="text-[15px] font-semibold tracking-tight">AI settings</h2>
           </div>
-          <p className="text-sm text-muted-foreground">
-            Configure how NextKinHR and Recruiting Copilot resolve screening questions and career portal dropdowns.
+          <p className="text-[12px] text-muted-foreground">
+            Choose which AI answers application questions. The default works without any setup.
           </p>
         </div>
         <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-secondary text-secondary-foreground border border-border/50">
           <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-          <span>AES-256-GCM + AAD Isolated</span>
+          <span>Keys stored encrypted</span>
         </div>
       </div>
 
       {/* Mode Toggle */}
       <div className="space-y-2">
-        <label className="text-sm font-medium">Execution Mode</label>
+        <label className="text-sm font-medium">Mode</label>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <button
             type="button"
             onClick={() => setMode('server')}
-            className={`flex items-start gap-3 p-3.5 rounded-lg border text-left transition-colors ${
+            className={`flex items-start gap-3 p-3 rounded-lg border text-left transition-colors ${
               mode === 'server'
                 ? 'border-primary bg-primary/5 text-foreground'
                 : 'border-border/60 hover:bg-muted/50 text-muted-foreground'
@@ -288,7 +288,7 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
             <div>
               <div className="text-sm font-semibold text-foreground">Server Managed (Default)</div>
               <div className="text-xs text-muted-foreground mt-0.5">
-                Built-in NextKinHR intelligence powered by cloud server gateway.
+                Uses NextKinHR&apos;s AI. Nothing to set up.
               </div>
             </div>
           </button>
@@ -296,7 +296,7 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
           <button
             type="button"
             onClick={() => setMode('portal_byok')}
-            className={`flex items-start gap-3 p-3.5 rounded-lg border text-left transition-colors ${
+            className={`flex items-start gap-3 p-3 rounded-lg border text-left transition-colors ${
               mode === 'portal_byok'
                 ? 'border-primary bg-primary/5 text-foreground'
                 : 'border-border/60 hover:bg-muted/50 text-muted-foreground'
@@ -304,9 +304,9 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
           >
             <ShieldCheck className="h-5 w-5 mt-0.5 text-emerald-500 shrink-0" />
             <div>
-              <div className="text-sm font-semibold text-foreground">Portal Encrypted BYOK</div>
+              <div className="text-sm font-semibold text-foreground">Your key, saved here</div>
               <div className="text-xs text-muted-foreground mt-0.5">
-                Encrypted in private database with AAD; proxied via socket-bound SSRF guard.
+                Your own API key, stored encrypted on the server.
               </div>
             </div>
           </button>
@@ -314,7 +314,7 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
           <button
             type="button"
             onClick={() => setMode('extension_byok')}
-            className={`flex items-start gap-3 p-3.5 rounded-lg border text-left transition-colors ${
+            className={`flex items-start gap-3 p-3 rounded-lg border text-left transition-colors ${
               mode === 'extension_byok'
                 ? 'border-primary bg-primary/5 text-foreground'
                 : 'border-border/60 hover:bg-muted/50 text-muted-foreground'
@@ -322,9 +322,9 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
           >
             <Key className="h-5 w-5 mt-0.5 text-amber-500 shrink-0" />
             <div>
-              <div className="text-sm font-semibold text-foreground">Extension Direct BYOK</div>
+              <div className="text-sm font-semibold text-foreground">Your key, in the extension</div>
               <div className="text-xs text-muted-foreground mt-0.5">
-                Stored in browser session storage; queries upstream models directly from extension.
+                The key stays in this browser session only.
               </div>
             </div>
           </button>
@@ -332,7 +332,7 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
           <button
             type="button"
             onClick={() => setMode('local')}
-            className={`flex items-start gap-3 p-3.5 rounded-lg border text-left transition-colors ${
+            className={`flex items-start gap-3 p-3 rounded-lg border text-left transition-colors ${
               mode === 'local'
                 ? 'border-primary bg-primary/5 text-foreground'
                 : 'border-border/60 hover:bg-muted/50 text-muted-foreground'
@@ -340,9 +340,9 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
           >
             <Laptop className="h-5 w-5 mt-0.5 text-blue-500 shrink-0" />
             <div>
-              <div className="text-sm font-semibold text-foreground">Local Offline Model</div>
+              <div className="text-sm font-semibold text-foreground">Local model</div>
               <div className="text-xs text-muted-foreground mt-0.5">
-                Direct connection to Ollama (localhost:11434) or LM Studio with zero cloud contact.
+                Ollama or LM Studio on your computer.
               </div>
             </div>
           </button>
@@ -386,7 +386,7 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <label className="text-sm font-medium">Base URL</label>
-            <span className="text-xs text-muted-foreground">Socket-bound SSRF & SNI verified</span>
+            
           </div>
           <Input
             type="url"
@@ -427,7 +427,7 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
             </button>
           </div>
           <p className="text-xs text-muted-foreground">
-            Keys are encrypted using AES-256-GCM with your User ID and endpoint origin bound as authenticated data (AAD).
+            Your key is encrypted and tied to your account and this address.
           </p>
         </div>
       )}

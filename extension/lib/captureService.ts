@@ -522,6 +522,27 @@ export class BackgroundCaptureService {
       let attempt = store.attempts[tabKey];
       const existingReceipt = Boolean(page.evidence && page.url);
       if (existingReceipt) {
+        // A confirmation page keeps reporting itself (re-renders, popstate, pagehide). One that
+        // was already queued, saved or dismissed must not become a second application. A fresh
+        // application started in this tab since then is not covered.
+        const handled = new Set<CaptureLifecycleState>([
+          'RECEIPT_QUEUED',
+          'SENDING',
+          'RETRY_PENDING',
+          'DATABASE_COMMITTED',
+        ]);
+        const applying = Boolean(attempt?.started && !attempt.dismissed && !handled.has(attempt.state));
+        const alreadyHandled = Object.values(store.queue).some(
+          (rec) =>
+            rec.tabId === tabId &&
+            rec.confirmation?.url === page.url &&
+            (rec.dismissed || handled.has(rec.state)) &&
+            (!applying || attempt?.eventKey === rec.eventKey)
+        );
+        if (alreadyHandled) {
+          await this.persist(store);
+          return;
+        }
         const matchedAttempt =
           attempt &&
           attempt.state !== 'DATABASE_COMMITTED' &&

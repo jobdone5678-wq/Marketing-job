@@ -51,6 +51,15 @@ const COMPLETABLE_PROFILE_KEYS = new Set([
   'portfolio',
 ]);
 
+/** Whether an answer to this question may be kept in the candidate's profile at all. */
+export function isSaveableQuestion(field: FramedField): boolean {
+  return (
+    field.label.trim() !== '' &&
+    !isBlockedAutofillField(field) &&
+    !SENSITIVE_OR_UNSAFE_PATTERN.test(`${field.label} ${field.name}`)
+  );
+}
+
 /**
  * Custom screening questions the candidate answered by hand that neither the
  * typed profile nor NextKinHR autofill already covers.

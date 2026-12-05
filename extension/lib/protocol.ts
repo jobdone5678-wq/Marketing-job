@@ -3,6 +3,7 @@
  * (panel <-> background <-> content), discriminated by `kind`. The chat itself
  * talks to hire's assistant over HTTP (see `lib/assistant/`), not through here.
  */
+import type { PageAction } from './pageAction';
 import type { ApplicationAnswer, ApplicationPage, CapturedPosting } from './applicationCapture';
 import type { DomScanStats } from './autofillDebug';
 
@@ -366,6 +367,8 @@ export type RuntimeMessage =
       applicationPage?: ApplicationPage;
       domStats?: DomScanStats;
       hasNextStep?: boolean;
+      /** The Next or Submit button this frame shows, if it can tell which it is. */
+      pageAction?: PageAction;
       repeatableSections?: Array<{ kind: 'work_experience' | 'education'; existingCount: number; addAvailable: boolean }>;
     }
   // Reading a form and filling it both fan out across the tab's frames in the
@@ -385,6 +388,7 @@ export type RuntimeMessage =
       applicationPages?: (ApplicationPage & { frame: number })[];
       domStats?: DomScanStats;
       hasNextStep?: boolean;
+      pageAction?: PageAction & { frame: number };
       repeatableSections?: Array<{ frame: number; kind: 'work_experience' | 'education'; existingCount: number; addAvailable: boolean }>;
     }
   // `reveal` makes a fill visible: the page scrolls to the question and outlines
@@ -397,6 +401,10 @@ export type RuntimeMessage =
   // the panel can say so rather than appear to do nothing.
   | { kind: 'REVEAL_FIELD'; request: RevealRequest }
   | { kind: 'REVEAL_RESULT'; found: boolean }
+  // The panel's Next / Submit button. Next is pressed; Submit is only scrolled to and
+  // outlined, so the candidate is the one who sends the application.
+  | { kind: 'PAGE_ACTION'; action: PageAction & { frame: number }; target: AutofillTarget }
+  | { kind: 'PAGE_ACTION_RESULT'; found: boolean }
   // The page telling the panel that its form changed — the user typed an answer
   // themselves. Carries nothing: the panel re-reads the form, which is the only
   // account that cannot drift.

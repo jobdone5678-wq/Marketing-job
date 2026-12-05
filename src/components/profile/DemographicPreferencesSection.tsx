@@ -12,6 +12,7 @@ import {
 } from '@/lib/profile/demographic-preferences';
 import { DEMOGRAPHIC_FIELD_OPTIONS } from '@/lib/profile/demographic-options';
 import { Button } from '@/components/ui/button';
+import { selectClass } from '@/components/profile/profile-ui';
 
 interface DemographicPreferencesSectionProps {
   onStatusChange?: (prefs: DemographicPreferences) => void;
@@ -158,29 +159,29 @@ export function DemographicPreferencesSection({ onStatusChange }: DemographicPre
   const configuredCount = Object.keys(prefs.answers).length;
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-neutral-200/80 bg-white p-5 shadow-xs dark:border-neutral-800 dark:bg-neutral-900">
+    <div className="space-y-4">
+      <div className="panel flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
-            <ShieldCheck className="size-4.5 text-lime-700 dark:text-lime-500" />
-            <h2 className="text-base font-semibold text-neutral-900 dark:text-neutral-100">
+            <ShieldCheck className="text-primary size-4" />
+            <h2 className="text-foreground text-[15px] font-semibold tracking-tight">
               Demographic autofill preferences
             </h2>
           </div>
-          <p className="text-xs text-neutral-500 dark:text-neutral-400">
-            Select your optional EEO &amp; demographic answers below. Selections save directly to your Supabase profile and are used by the browser extension to autofill matching dropdowns, radios, and checkboxes on job portals.
+          <p className="text-muted-foreground text-[12px]">
+            Optional. Changes save automatically and the extension uses them on matching application questions.
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           {saving && (
-            <span className="inline-flex items-center gap-1.5 text-xs text-neutral-500">
+            <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
               <Loader2 className="size-3.5 animate-spin" />
               Saving...
             </span>
           )}
           {!saving && statusMessage && !errorMessage && (
-            <span className="inline-flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400">
+            <span className="inline-flex items-center gap-1 text-xs text-primary">
               <CheckCircle2 className="size-3.5" />
               {statusMessage}
             </span>
@@ -206,32 +207,32 @@ export function DemographicPreferencesSection({ onStatusChange }: DemographicPre
         </div>
       )}
 
-      <section className="space-y-5 rounded-xl border border-neutral-200/80 bg-white p-5 shadow-xs dark:border-neutral-800 dark:bg-neutral-900">
-        <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-neutral-200/80 bg-neutral-50/70 p-3.5 dark:border-neutral-800 dark:bg-neutral-800/40">
+      <section className="panel space-y-4 p-4 sm:p-5">
+        <label className="flex cursor-pointer items-start gap-3 well p-3">
           <input
             type="checkbox"
             checked={prefs.enabled}
             disabled={loading}
             onChange={(e) => handleToggle(e.target.checked)}
-            className="mt-0.5 size-4 rounded border-neutral-300 text-lime-700 focus:ring-lime-600"
+            className="accent-primary mt-0.5 size-4"
           />
           <div className="space-y-0.5">
-            <span className="block text-sm font-medium text-neutral-900 dark:text-neutral-100">
+            <span className="text-foreground block text-[13px] font-medium">
               Use my saved demographic answers when I click Autofill
             </span>
-            <span className="block text-xs text-neutral-500 dark:text-neutral-400">
+            <span className="text-muted-foreground block text-[12px] font-normal">
               Leave any dropdown as &ldquo;Not specified&rdquo; to answer it manually on a portal, or choose &ldquo;Prefer not to say&rdquo; to auto-select decline options when offered unambiguously.
             </span>
           </div>
         </label>
 
         {loading ? (
-          <div className="flex items-center justify-center gap-2 py-10 text-xs text-neutral-500">
+          <div className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
             <Loader2 className="size-4 animate-spin" />
             Loading saved demographic preferences...
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {demographicKeys.map((key) => {
               const [label] = demographicFields[key];
               const options = DEMOGRAPHIC_FIELD_OPTIONS[key];
@@ -240,13 +241,13 @@ export function DemographicPreferencesSection({ onStatusChange }: DemographicPre
                 Boolean(currentValue) && !options.some((opt) => opt.value === currentValue);
 
               return (
-                <label key={key} className="flex flex-col gap-1.5 text-xs">
-                  <span className="font-medium text-neutral-700 dark:text-neutral-300">{label}</span>
+                <label key={key} className="block min-w-0">
+                  <span className="text-muted-foreground block">{label}</span>
                   <select
                     aria-label={label}
                     value={currentValue}
                     onChange={(e) => handleSelectChange(key, e.target.value)}
-                    className="w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-900 shadow-2xs transition-colors focus:border-lime-600 focus:outline-none dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
+                    className={selectClass}
                   >
                     <option value="">Not specified (skip)</option>
                     {hasCustomValue && (

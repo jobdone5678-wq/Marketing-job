@@ -15,6 +15,8 @@
   import { isApplicationPageUrl } from '../../lib/pageMatch';
   import { AppliedTracker, type CurrentTab } from './applied.svelte';
   import { answersToOffer, missingProfileAnswersToOffer, type AnswerOffer } from '../../lib/answerOffer';
+  import { enteredFill, enteredOffers, footerState, missingFromProfile, type EnteredAnswer } from '../../lib/postFill';
+  import { walkFills } from '../../lib/formWalk';
   import MatchTab from './MatchTab.svelte';
   import PanelHeader from './PanelHeader.svelte';
 
@@ -50,6 +52,11 @@
           ...missingProfileAnswersToOffer(form.formFields, form.autofilled, form.prefilled),
           ...answersToOffer(form.formFields, form.autofilled, form.prefilled),
         ],
+  );
+
+  const footer = $derived(footerState(form.plan, form.lifecycleFields));
+  const missingQuestions = $derived(
+    autofilling ? [] : missingFromProfile(form.plan, form.formFields, form.lifecycleFields),
   );
 
   $effect(() => { pageMatch.keepCard = form.easyApply; });
@@ -263,6 +270,7 @@
     autofillRefusal = null;
     autofillDiagnostics = null;
     autofillDebugReport = null;
+    notices = [];
     const controller = new AbortController();
     fillController = controller;
     try {
@@ -304,6 +312,54 @@
     } finally {
       savingAnswers = false;
     }
+  }
+
+  /** Writes what the candidate typed in the panel into the form, and keeps what they ticked. */
+  async function fillMissing(entries: EnteredAnswer[]) {
+    const token = await getToken();
+    const { id: tabId, url } = currentTab;
+    if (!token || savingAnswers || autofilling || tabId === null || entries.length === 0) return;
+    savingAnswers = true;
+    notices = [];
+    try {
+      const walk = await walkFills(
+        entries.map(enteredFill),
+        { ...fillPanel.walk, stopped: () => false, delayMs: 0 },
+        { tabId, url },
+      );
+      if (walk.skipped.length) {
+        notices.push(`Could not fill ${walk.skipped.map((f) => f.label).join(', ')} — answer on the page.`);
+      }
+      const offers = enteredOffers(entries);
+      if (offers.length > 0) {
+        await saveChosenAnswers(offers, token, {
+          notice: (text) => notices.push(text),
+          saved: (question) => form.autofilled.add(normalizeLabel(question)),
+        });
+      }
+      await refreshPlan();
+    } catch (error) {
+      notices.push(error instanceof Error ? error.message : 'Could not fill your answers.');
+    } finally {
+      savingAnswers = false;
+    }
+  }
+
+  /** Presses the page's Next, or takes the candidate to its Submit button. */
+  async function runPageAction() {
+    const action = form.pageAction;
+    const { id: tabId, url } = currentTab;
+    if (!action || tabId === null || autofilling) return;
+    notices = [];
+    const reply = (await browser.runtime.sendMessage({
+      kind: 'PAGE_ACTION',
+      action: { kind: action.kind, label: action.label, frame: action.frame },
+      target: { tabId, url },
+    } satisfies RuntimeMessage)) as RuntimeMessage | undefined;
+    if (reply?.kind !== 'PAGE_ACTION_RESULT' || !reply.found) {
+      notices.push(`Could not find the “${action.label}” button — use it on the page.`);
+    }
+    await refreshPlan();
   }
 
   function runOverrideFill() {
@@ -358,6 +414,10 @@
     onSave={saveAnswers}
     onOverrideFill={runOverrideFill}
     onAutofill={autofill}
+    {footer}
+    {missingQuestions}
+    onFillMissing={fillMissing}
+    onPageAction={runPageAction}
   />
 </div>
 

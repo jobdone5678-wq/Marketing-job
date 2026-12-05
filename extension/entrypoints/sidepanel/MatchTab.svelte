@@ -10,6 +10,8 @@
   import type { CaptureAppliedJob, CaptureDiagnosticEvent } from '../../lib/protocol';
   import type { FormPlan } from './formPlan.svelte';
   import type { PageMatch } from './pageMatch.svelte';
+  import type { EnteredAnswer, FooterState, MissingQuestion } from '../../lib/postFill';
+  import MissingAnswers from './MissingAnswers.svelte';
   import MatchStatusView from './MatchStatusView.svelte';
   import AutofillFooter from './AutofillFooter.svelte';
   import FormPlanView from './FormPlanView.svelte';
@@ -51,6 +53,10 @@
     onSave,
     onOverrideFill,
     onAutofill,
+    footer,
+    missingQuestions,
+    onFillMissing,
+    onPageAction,
   }: {
     user: HireUser | null;
     authReady: boolean;
@@ -81,6 +87,10 @@
     onSave: (chosen: AnswerOffer[]) => void;
     onOverrideFill: () => void;
     onAutofill: () => void;
+    footer: FooterState;
+    missingQuestions: MissingQuestion[];
+    onFillMissing: (entries: EnteredAnswer[]) => void;
+    onPageAction: () => void;
   } = $props();
 
   /**
@@ -94,6 +104,15 @@
    * than a pile of cards.
    */
   let focusForm = $derived(autofilling || form.plan !== null);
+
+  let missingCard = $state<HTMLElement | null>(null);
+
+  /** Takes the candidate to the first thing left: the panel's card, and the page. */
+  function showMissing() {
+    if (footer.mode !== 'missing') return;
+    missingCard?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    onReveal(footer.first);
+  }
 </script>
 
 <div class="match-panel">
@@ -105,6 +124,12 @@
         {#key appliedCandidate.eventKey}
           <AppliedPrompt job={appliedCandidate} saving={savingApplication} onConfirm={onConfirmApplication} onDismiss={onDismissApplication} />
         {/key}
+      {/if}
+
+      {#if missingQuestions.length > 0}
+        <div bind:this={missingCard}>
+          <MissingAnswers questions={missingQuestions} saving={savingAnswers} {onReveal} onSubmit={onFillMissing} />
+        </div>
       {/if}
 
       {#if focusForm}
@@ -194,6 +219,10 @@
       bind:walkStop
       questions={form.plan?.items.length ?? form.questionsSeen}
       {onAutofill}
+      {footer}
+      pageAction={form.pageAction}
+      onShowMissing={showMissing}
+      {onPageAction}
     />
   {/if}
 </div>

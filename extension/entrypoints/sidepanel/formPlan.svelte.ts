@@ -6,6 +6,7 @@ import { scopeToApplication } from '../../lib/fillPlan';
 import type { AutofillRunMetrics, FieldLifecycleRecord } from '../../../src/lib/ai/autofill-api-types';
 import type { AutofillTarget, FramedField, FramedUpload, RuntimeMessage } from '../../lib/protocol';
 import type { ApplicationPage } from '../../lib/applicationCapture';
+import type { PageAction } from '../../lib/pageAction';
 
 /**
  * The application-form plan: the panel's standing account of the form in front of the
@@ -48,6 +49,8 @@ export class FormPlan {
    *  (see `pickAttachableUpload`), not merely on this list being non-empty: an upload
    *  that exists only inside an embedded iframe is one this action can never reach. */
   uploads = $state<FramedUpload[]>([]);
+  /** The page's Next or Submit button, when one was recognised. */
+  pageAction = $state<(PageAction & { frame: number }) | null>(null);
   /** A LinkedIn Easy Apply dialog is open: its resume step takes a file through its own picker. */
   easyApply = $state(false);
   /** ... and it is on the step with the resume upload, the one step "Attach" can act on. */
@@ -135,6 +138,7 @@ export class FormPlan {
       this.questionsSeen = 0;
       this.plan = null;
       this.uploads = [];
+      this.pageAction = null;
       this.easyApply = false;
       this.resumeStep = false;
       this.sent = false;
@@ -149,6 +153,7 @@ export class FormPlan {
       }
     }
     this.uploads = reply.uploads;
+    this.pageAction = reply.pageAction ?? null;
     this.easyApply = reply.easyApply === true;
     this.resumeStep = reply.resumeStep === true;
     this.sent = reply.sent === true;

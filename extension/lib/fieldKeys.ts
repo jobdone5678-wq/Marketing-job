@@ -160,8 +160,8 @@ const STRICT_SUFFIX_KEYS: Readonly<Record<string, readonly string[]>> = {
   state: [],
   country: [],
   postalCode: [],
-  linkedin: ['url', 'profile', 'link', 'handle', 'username'],
-  github: ['url', 'profile', 'link', 'handle', 'username'],
+  linkedin: ['url', 'profile', 'link', 'handle', 'username', 'profile url', 'profile link'],
+  github: ['url', 'profile', 'link', 'handle', 'username', 'profile url', 'profile link'],
   portfolio: ['url', 'link', 'site', 'website', 'address'],
 };
 
@@ -190,7 +190,8 @@ export function formatAuthorizedCountries(codes: string): string {
  * so "First Name *" and "first name" address the same control.
  */
 export function normalizeLabel(label: string): string {
-  return label.toLowerCase().replace(/\*/g, '').replace(/\s+/g, ' ').trim();
+  // Required markers vary by portal: Lever uses U+2731 rather than an ASCII asterisk.
+  return label.toLowerCase().replace(/[*∗✱＊]/g, '').replace(/\s+/g, ' ').trim();
 }
 
 export function workAuthorizationCountry(label: string): string | undefined {

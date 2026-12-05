@@ -239,3 +239,10 @@ describe('matchFieldKey with a preamble', () => {
     ).toBe('Texas');
   });
 });
+
+describe('required markers', () => {
+  it('matches labels marked with a heavy asterisk, as Lever writes them', () => {
+    expect(matchFieldKey('Full name\u2731')).toBe('fullName');
+    expect(matchFieldKey('Email\u2731')).toBe('email');
+  });
+});
