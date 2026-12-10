@@ -151,6 +151,10 @@ export default function EmailConfirmationsPage() {
     const status = new URLSearchParams(window.location.search).get('mail');
     if (status === 'connected')
       toast.success('Mailbox connected. Sync now to import recent receipts.');
+    if (status === 'connected_readonly')
+      toast.info(
+        'Mailbox connected with read-only access. Reconnect and allow Drafts to enable Gmail cover letter drafts.'
+      );
     if (status === 'connection_failed')
       toast.error('Mailbox was not connected. Check configuration and consent, then retry.');
     if (status === 'reconnect')
@@ -822,6 +826,11 @@ function MailboxCard({
               />
               {connection.status.replaceAll('_', ' ')}
             </span>
+            {isConnected && (
+              <span className="border-border bg-muted/60 text-muted-foreground inline-flex items-center rounded-full border px-2 py-0.5 text-[11px]">
+                {connection.has_draft_permission ? 'Drafts enabled' : 'Read-only (reconnect for Drafts)'}
+              </span>
+            )}
           </div>
           <p className="text-muted-foreground flex items-center gap-1.5 text-[13px]">
             <ClockIcon className="h-3 w-3" />

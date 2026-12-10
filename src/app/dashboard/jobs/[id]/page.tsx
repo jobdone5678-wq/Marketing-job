@@ -53,9 +53,12 @@ export default async function DashboardJobDetailPage({ params }: DashboardJobDet
   const job = { ...result.job, description: sanitizeJobHtml(result.job.description) };
 
   let candidateResume: { text: string; skills: string[] } | null = null;
+  let canDraftCoverLetter = false;
   try {
     const profile = await requireProfile();
     if (profile) {
+      canDraftCoverLetter =
+        profile.role === 'candidate' && profile.status === 'active';
       const db = database();
       const { data: candidate } = await db
         .from('candidates')
@@ -90,6 +93,7 @@ export default async function DashboardJobDetailPage({ params }: DashboardJobDet
       similarJobs={similarJobs}
       copies={copies}
       candidateResume={candidateResume}
+      canDraftCoverLetter={canDraftCoverLetter}
     />
   );
 }
