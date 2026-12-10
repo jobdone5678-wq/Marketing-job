@@ -33,6 +33,7 @@ export interface GenerateCompletionOptions {
   schemaName?: 'plan' | 'choose';
   schema?: StructuralSchema<any>;
   temperature?: number;
+  reasoningEffort?: 'low';
   maxTokens?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -600,9 +601,13 @@ export class ProviderClient {
     }
   }
 
+  protected get isSubqEndpoint(): boolean {
+    return URL.canParse(this.baseUrl) && new URL(this.baseUrl).origin === 'https://api.subq.ai';
+  }
+
   protected requestTemperature(temperature?: number): number | undefined {
     // SUBQ uses a fixed temperature of 1 and accepts omission.
-    if (URL.canParse(this.baseUrl) && new URL(this.baseUrl).origin === 'https://api.subq.ai') {
+    if (this.isSubqEndpoint) {
       return undefined;
     }
     return temperature ?? 0;
@@ -703,6 +708,7 @@ export class ProviderClient {
       model: this.model,
       messages: effectiveMessages,
       temperature: this.requestTemperature(options?.temperature),
+      reasoning_effort: this.isSubqEndpoint ? options?.reasoningEffort : undefined,
     };
 
     if (options?.maxTokens !== undefined) {

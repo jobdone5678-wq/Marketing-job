@@ -7,6 +7,27 @@ import {
 } from '../../src/lib/ai/server-provider-client.ts';
 import { ProviderClient, ProviderError } from '../../src/lib/ai/provider-client.ts';
 
+test('both provider clients send requested low reasoning only to SUBQ', async () => {
+  for (const Client of [ProviderClient, ServerVercelProviderClient]) {
+    for (const baseUrl of ['https://api.subq.ai/v1', 'https://api.openai.com/v1']) {
+      const client = new Client({
+        baseUrl,
+        model: 'fixture-model',
+        fetchFn: async (_url, init) => {
+          const body = JSON.parse(init.body);
+          assert.equal(body.reasoning_effort, baseUrl.includes('subq.ai') ? 'low' : undefined);
+          return Response.json({ choices: [{ message: { content: '{"subject":"Test"}' } }] });
+        },
+      });
+      const completion = await client.generateChatCompletion(
+        [{ role: 'user', content: 'Return JSON.' }],
+        { responseFormat: 'json_prompt', reasoningEffort: 'low' },
+      );
+      assert.equal(completion.rawJson.subject, 'Test');
+    }
+  }
+});
+
 test('ServerVercelProviderClient: 3-Tier Fallback, Telemetry, and Capability Cache', async (t) => {
   await t.test('1. Structured Plan generation returning parsed rawJson, usage tokens, and durationMs', async () => {
     ServerVercelProviderClient.clearCache();

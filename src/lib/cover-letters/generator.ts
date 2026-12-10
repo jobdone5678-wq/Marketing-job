@@ -15,7 +15,8 @@ import {
   type GeneratedCoverLetter,
 } from './types';
 
-export const COVER_LETTER_GENERATION_TIMEOUT_MS = 45_000;
+export const COVER_LETTER_GENERATION_TIMEOUT_MS = 65_000;
+const FIRST_ATTEMPT_TIMEOUT_MS = 32_000;
 
 export interface CoverLetterProviderClient {
   generateChatCompletion: (
@@ -358,7 +359,7 @@ export async function generateCoverLetter(
   const timeoutBudgetMs = options?.timeoutMs ?? COVER_LETTER_GENERATION_TIMEOUT_MS;
   const deadlineAt = Date.now() + timeoutBudgetMs;
   let lastGroundingReasons: string[] = [];
-  let previousDraftTruncated = false;
+  let previousProviderFailure: 'truncated' | 'timeout' | null = null;
 
   for (let attempt = 0; attempt < 2; attempt++) {
     if (options?.signal?.aborted) {
@@ -384,8 +385,8 @@ export async function generateCoverLetter(
             { role: 'user' as const, content: userPrompt },
             {
               role: 'user' as const,
-              content: previousDraftTruncated
-                ? 'The previous response was cut off. Return a complete JSON response with a concise cover letter and only the facts you used.'
+              content: previousProviderFailure
+                ? 'Return a short, complete JSON response with a concise cover letter and only the verified facts you used.'
                 : `Your previous draft failed factual grounding checks: ${lastGroundingReasons.join('; ')}. Rewrite strictly using only facts explicitly stated in VERIFIED CANDIDATE DATA.`,
             },
           ];
@@ -395,16 +396,23 @@ export async function generateCoverLetter(
       completion = await client.generateChatCompletion(messages, {
         responseFormat: 'json_prompt',
         temperature: attempt === 0 ? 0.3 : 0.1,
+        reasoningEffort: 'low',
         // Reasoning models can spend part of this budget before emitting any JSON.
-        maxTokens: previousDraftTruncated ? 4000 : 2400,
-        timeoutMs: remainingMs,
+        maxTokens: previousProviderFailure === 'truncated' ? 4000 : 2400,
+        timeoutMs: attempt === 0 ? Math.min(remainingMs, FIRST_ATTEMPT_TIMEOUT_MS) : remainingMs,
         maxRetries: 0,
         ...(options?.signal ? { signal: options.signal } : {}),
       });
     } catch (error) {
-      if (attempt === 0 && error instanceof ProviderError && error.code === 'TRUNCATED_RESPONSE') {
-        previousDraftTruncated = true;
-        continue;
+      if (attempt === 0 && !options?.signal?.aborted && error instanceof ProviderError) {
+        if (error.code === 'TRUNCATED_RESPONSE') {
+          previousProviderFailure = 'truncated';
+          continue;
+        }
+        if (error.status === 504 || error.code === 'TIMEOUT') {
+          previousProviderFailure = 'timeout';
+          continue;
+        }
       }
       mapProviderError(error, providerMode);
     }
