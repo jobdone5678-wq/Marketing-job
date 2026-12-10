@@ -25,6 +25,166 @@ export class MailboxRequestError extends Error {
   }
 }
 
+export interface GmailDraftResponse {
+  id: string;
+  message?: {
+    id?: string;
+    threadId?: string;
+    labelIds?: string[];
+  };
+}
+
+export class GmailDraftApiError extends Error {
+  status: number;
+  insufficientScope: boolean;
+  notFound: boolean;
+
+  constructor(
+    message: string,
+    status: number,
+    options?: { insufficientScope?: boolean; notFound?: boolean },
+  ) {
+    super(message);
+    this.name = 'GmailDraftApiError';
+    this.status = status;
+    this.insufficientScope = Boolean(options?.insufficientScope);
+    this.notFound = Boolean(options?.notFound);
+  }
+}
+
+export const GMAIL_DRAFT_REQUEST_TIMEOUT_MS = 10_000;
+
+export async function refreshGmailAccessToken(
+  params: {
+    clientId: string;
+    clientSecret: string;
+    refreshToken: string;
+  },
+  fetchFn: typeof fetch = fetch,
+): Promise<string> {
+  const tokenResponse = await fetchFn('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: params.clientId,
+      client_secret: params.clientSecret,
+      grant_type: 'refresh_token',
+      refresh_token: params.refreshToken,
+    }),
+    signal: AbortSignal.timeout(GMAIL_DRAFT_REQUEST_TIMEOUT_MS),
+    cache: 'no-store',
+  });
+
+  if (!tokenResponse.ok) {
+    const bodyText = await tokenResponse.text().catch(() => '');
+    const isAuthFailure =
+      tokenResponse.status === 400 ||
+      tokenResponse.status === 401 ||
+      tokenResponse.status === 403 ||
+      /invalid_grant|unauthorized|insufficient/i.test(bodyText);
+    throw new GmailDraftApiError(
+      isAuthFailure
+        ? 'Gmail access expired or lacks Draft permissions. Reconnect Gmail to enable Drafts.'
+        : 'Gmail authentication service could not complete the request.',
+      isAuthFailure ? 401 : 502,
+      { insufficientScope: isAuthFailure },
+    );
+  }
+
+  const token = (await tokenResponse.json()) as { access_token?: string };
+  if (!token.access_token) {
+    throw new GmailDraftApiError('Gmail token response did not include an access token.', 502);
+  }
+  return token.access_token;
+}
+
+function isGmailScopeOrAuthError(status: number, bodyText: string): boolean {
+  if (status === 401) return true;
+  if (status !== 403) return false;
+  return (
+    /insufficient|ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficientPermissions|forbidden/i.test(bodyText) ||
+    !bodyText.trim()
+  );
+}
+
+async function sendGmailDraftRequest(
+  method: 'POST' | 'PUT',
+  path: string,
+  accessToken: string,
+  rawBase64Url: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<GmailDraftResponse> {
+  const response = await fetchFn(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      message: {
+        raw: rawBase64Url,
+      },
+    }),
+    signal: AbortSignal.timeout(GMAIL_DRAFT_REQUEST_TIMEOUT_MS),
+    cache: 'no-store',
+  });
+
+  if (!response.ok) {
+    const bodyText = await response.text().catch(() => '');
+    if (response.status === 404) {
+      throw new GmailDraftApiError('Gmail draft was not found.', 404, { notFound: true });
+    }
+    if (isGmailScopeOrAuthError(response.status, bodyText)) {
+      throw new GmailDraftApiError(
+        'Reconnect Gmail to enable Drafts.',
+        response.status,
+        { insufficientScope: true },
+      );
+    }
+    throw new GmailDraftApiError(
+      'Gmail could not save the draft right now. Please retry.',
+      response.status >= 500 ? 502 : response.status,
+    );
+  }
+
+  const payload = (await response.json()) as GmailDraftResponse;
+  if (!payload?.id) {
+    throw new GmailDraftApiError('Gmail did not return a draft identifier.', 502);
+  }
+  return payload;
+}
+
+export async function createGmailDraft(
+  accessToken: string,
+  rawBase64Url: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<GmailDraftResponse> {
+  return sendGmailDraftRequest('POST', 'drafts', accessToken, rawBase64Url, fetchFn);
+}
+
+export async function updateGmailDraft(
+  draftId: string,
+  accessToken: string,
+  rawBase64Url: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<GmailDraftResponse> {
+  return sendGmailDraftRequest(
+    'PUT',
+    `drafts/${encodeURIComponent(draftId)}`,
+    accessToken,
+    rawBase64Url,
+    fetchFn,
+  );
+}
+
+export function buildGmailDraftWebUrl(draftId: string, messageId?: string | null): string {
+  const target = (messageId || '').trim();
+  if (target) {
+    return `https://mail.google.com/mail/u/0/#drafts?compose=${encodeURIComponent(target)}`;
+  }
+  return `https://mail.google.com/mail/u/0/#drafts/${encodeURIComponent(draftId)}`;
+}
+
 export async function gmailJson<T>(path: string, accessToken: string): Promise<T> {
   const response = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, {
     headers: { Authorization: `Bearer ${accessToken}` },

@@ -62,4 +62,6 @@ export interface EmailConnectionSummary {
   last_synced_at: string | null;
   last_error: string | null;
   sender_domains: string[];
+  granted_scopes?: string[];
+  has_draft_permission?: boolean;
 }
