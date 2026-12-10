@@ -208,6 +208,13 @@ function mapProviderError(error: unknown, providerMode: string): never {
         'PROVIDER_ERROR',
       );
     }
+    if (error.code === 'TRUNCATED_RESPONSE') {
+      throw new CoverLetterError(
+        'The AI provider ran out of output tokens before completing the cover letter. Please retry.',
+        502,
+        'PROVIDER_ERROR',
+      );
+    }
     throw new CoverLetterError(
       error.message || 'AI provider failed to generate a cover letter.',
       error.status >= 400 ? error.status : 502,
@@ -351,6 +358,7 @@ export async function generateCoverLetter(
   const timeoutBudgetMs = options?.timeoutMs ?? COVER_LETTER_GENERATION_TIMEOUT_MS;
   const deadlineAt = Date.now() + timeoutBudgetMs;
   let lastGroundingReasons: string[] = [];
+  let previousDraftTruncated = false;
 
   for (let attempt = 0; attempt < 2; attempt++) {
     if (options?.signal?.aborted) {
@@ -376,7 +384,9 @@ export async function generateCoverLetter(
             { role: 'user' as const, content: userPrompt },
             {
               role: 'user' as const,
-              content: `Your previous draft failed factual grounding checks: ${lastGroundingReasons.join('; ')}. Rewrite strictly using only facts explicitly stated in VERIFIED CANDIDATE DATA.`,
+              content: previousDraftTruncated
+                ? 'The previous response was cut off. Return a complete JSON response with a concise cover letter and only the facts you used.'
+                : `Your previous draft failed factual grounding checks: ${lastGroundingReasons.join('; ')}. Rewrite strictly using only facts explicitly stated in VERIFIED CANDIDATE DATA.`,
             },
           ];
 
@@ -385,12 +395,17 @@ export async function generateCoverLetter(
       completion = await client.generateChatCompletion(messages, {
         responseFormat: 'json_prompt',
         temperature: attempt === 0 ? 0.3 : 0.1,
-        maxTokens: 1000,
+        // Reasoning models can spend part of this budget before emitting any JSON.
+        maxTokens: previousDraftTruncated ? 4000 : 2400,
         timeoutMs: remainingMs,
         maxRetries: 0,
         ...(options?.signal ? { signal: options.signal } : {}),
       });
     } catch (error) {
+      if (attempt === 0 && error instanceof ProviderError && error.code === 'TRUNCATED_RESPONSE') {
+        previousDraftTruncated = true;
+        continue;
+      }
       mapProviderError(error, providerMode);
     }
 
