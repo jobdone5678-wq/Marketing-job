@@ -244,6 +244,11 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
     }
   };
 
+  const handleModeChange = (nextMode: AiMode) => {
+    setMode(nextMode);
+    setTestResult(null);
+  };
+
   if (loading) {
     return (
       <div className="panel animate-pulse space-y-4 p-5">
@@ -277,7 +282,7 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <button
             type="button"
-            onClick={() => setMode('server')}
+            onClick={() => handleModeChange('server')}
             className={`flex items-start gap-3 p-3 rounded-lg border text-left transition-colors ${
               mode === 'server'
                 ? 'border-primary bg-primary/5 text-foreground'
@@ -288,14 +293,14 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
             <div>
               <div className="text-sm font-semibold text-foreground">Server Managed (Default)</div>
               <div className="text-xs text-muted-foreground mt-0.5">
-                Uses NextKinHR&apos;s AI. Nothing to set up.
+                Uses the AI provider configured on the server. Select this mode to test your Vercel settings.
               </div>
             </div>
           </button>
 
           <button
             type="button"
-            onClick={() => setMode('portal_byok')}
+            onClick={() => handleModeChange('portal_byok')}
             className={`flex items-start gap-3 p-3 rounded-lg border text-left transition-colors ${
               mode === 'portal_byok'
                 ? 'border-primary bg-primary/5 text-foreground'
@@ -313,7 +318,7 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
 
           <button
             type="button"
-            onClick={() => setMode('extension_byok')}
+            onClick={() => handleModeChange('extension_byok')}
             className={`flex items-start gap-3 p-3 rounded-lg border text-left transition-colors ${
               mode === 'extension_byok'
                 ? 'border-primary bg-primary/5 text-foreground'
@@ -324,14 +329,14 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
             <div>
               <div className="text-sm font-semibold text-foreground">Your key, in the extension</div>
               <div className="text-xs text-muted-foreground mt-0.5">
-                The key stays in this browser session only.
+                Uses your own provider and key for extension autofill.
               </div>
             </div>
           </button>
 
           <button
             type="button"
-            onClick={() => setMode('local')}
+            onClick={() => handleModeChange('local')}
             className={`flex items-start gap-3 p-3 rounded-lg border text-left transition-colors ${
               mode === 'local'
                 ? 'border-primary bg-primary/5 text-foreground'
@@ -350,7 +355,7 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
       </div>
 
       {/* Provider Selector */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className={mode === 'server' ? 'hidden' : 'grid grid-cols-1 md:grid-cols-2 gap-4'}>
         <div className="space-y-2">
           <label className="text-sm font-medium">Provider</label>
           <select
@@ -427,7 +432,9 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
             </button>
           </div>
           <p className="text-xs text-muted-foreground">
-            Your key is encrypted and tied to your account and this address.
+            {mode === 'portal_byok'
+              ? 'Your saved key is encrypted and tied to your account and this address.'
+              : 'This test uses the key entered here. Enter your key in the extension to use it for autofill.'}
           </p>
         </div>
       )}

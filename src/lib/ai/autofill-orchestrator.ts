@@ -517,8 +517,15 @@ async function buildProviderClient(
   }
 
   // 3. Default server provider
-  const { baseUrl: defaultBaseUrl, apiKey: defaultApiKey, model: defaultModel } =
-    resolveDefaultServerAiConfig();
+  const {
+    baseUrl: defaultBaseUrl,
+    apiKey: defaultApiKey,
+    model: defaultModel,
+    configurationError,
+  } = resolveDefaultServerAiConfig();
+  if (configurationError) {
+    throw new OrchestratorError(configurationError, 503, 'AI_CONFIG_MISMATCH');
+  }
 
   if (
     !defaultApiKey &&

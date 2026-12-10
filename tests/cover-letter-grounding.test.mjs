@@ -325,6 +325,34 @@ test('generateCoverLetter uses 45s budget, json_prompt format, and maps provider
   assert.ok((observedOptions?.timeoutMs ?? 0) > 40_000);
 });
 
+test('generateCoverLetter identifies the settings that own a rejected provider key', async () => {
+  const { ProviderError } = await import('../src/lib/ai/provider-client.ts');
+  const candidate = {
+    id: 'cand-auth',
+    user_id: 'user-auth',
+    full_name: 'Jane Doe',
+    primary_skills: 'TypeScript',
+    confirmed_facts: { summary: 'Backend engineer.' },
+  };
+  const providerClient = {
+    async generateChatCompletion() {
+      throw new ProviderError('Unauthorized', 401, 'AUTH_ERROR');
+    },
+  };
+  for (const [mode, code, status, message] of [
+    ['server', 'SERVER_AI_AUTH_FAILED', 503, /Vercel/],
+    ['portal_byok', 'AUTH_FAILED', 401, /AI Provider Settings/],
+  ]) {
+    await assert.rejects(
+      () => generateCoverLetter('user-auth', { jobTitle: 'Engineer' }, {
+        db: makeDbMock({ candidate, aiConfig: { mode } }),
+        providerClient,
+      }),
+      (error) => error.code === code && error.status === status && message.test(error.message),
+    );
+  }
+});
+
 test('generateCoverLetter can correct a draft after the old 15s deadline', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1) });
   const db = makeDbMock({

@@ -157,7 +157,7 @@ function formatTruthForPrompt(truth: CandidateTruthContext): string {
   return lines.join('\n');
 }
 
-function mapProviderError(error: unknown): never {
+function mapProviderError(error: unknown, providerMode: string): never {
   if (error instanceof CoverLetterError) throw error;
   if (error instanceof OrchestratorError) {
     if (error.code === 'DIRECT_PROVIDER_MODE') {
@@ -181,10 +181,20 @@ function mapProviderError(error: unknown): never {
         'AI_NOT_CONFIGURED',
       );
     }
+    if (error.code === 'AI_CONFIG_MISMATCH') {
+      throw new CoverLetterError(error.message, 503, 'AI_CONFIG_MISMATCH');
+    }
     throw new CoverLetterError(error.message, error.status || 502, 'PROVIDER_ERROR');
   }
   if (error instanceof ProviderError) {
     if (error.status === 401 || error.status === 403) {
+      if (providerMode === 'server') {
+        throw new CoverLetterError(
+          'The server AI provider rejected the configured key or model access. Check the production AI credentials in Vercel.',
+          503,
+          'SERVER_AI_AUTH_FAILED',
+        );
+      }
       throw new CoverLetterError(
         'Your configured AI provider rejected the credentials. Update your API key in AI Provider Settings.',
         401,
@@ -301,7 +311,7 @@ export async function generateCoverLetter(
         dnsLookup: options?.dnsLookup,
       }));
   } catch (error) {
-    mapProviderError(error);
+    mapProviderError(error, providerMode);
   }
 
   const companyDisplay = request.companyName?.trim() || 'the hiring team';
@@ -381,7 +391,7 @@ export async function generateCoverLetter(
         ...(options?.signal ? { signal: options.signal } : {}),
       });
     } catch (error) {
-      mapProviderError(error);
+      mapProviderError(error, providerMode);
     }
 
     let candidateJson: unknown = completion.rawJson;
