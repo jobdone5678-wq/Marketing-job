@@ -7,7 +7,7 @@ import {
 } from '@/lib/cover-letters/types';
 
 export const runtime = 'nodejs';
-export const maxDuration = 60;
+export const maxDuration = 90;
 
 export async function POST(
   request: Request,

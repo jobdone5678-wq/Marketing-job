@@ -40,12 +40,7 @@ export default defineConfig({
     sourcesRoot: '..',
     includeSources: ['extension/**', 'extension/.env.production', 'design-system/**', 'src/lib/profile/demographic-preferences.ts', 'src/lib/ai/autofill-api-types.ts', 'src/lib/ai/planner.ts', 'src/lib/ai/provider-client.ts', 'src/lib/capture/validation.ts', 'src/lib/jobs/application-state.ts'],
   },
-  vite: () => ({
-    plugins: [tailwindcss()],
-    // Prevent Vite from walking up to the root Next.js postcss.config.mjs; Tailwind v4 runs via @tailwindcss/vite.
-    css: { postcss: { plugins: [] } },
-    build: { sourcemap: 'hidden' },
-  }),
+  vite: () => ({ plugins: [tailwindcss()], build: { sourcemap: 'hidden' } }),
   manifest: ({ browser }) =>
     ({
       // Firefox ignores `key` and pins its id through `gecko.id` instead.
