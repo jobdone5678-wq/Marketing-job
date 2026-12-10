@@ -30,7 +30,7 @@ export async function POST(
     const body = GenerateCoverLetterRequestSchema.parse(await request.json());
 
     try {
-      return await generateCoverLetter(profile.id, body);
+      return await generateCoverLetter(profile.id, body, { signal: request.signal });
     } catch (error) {
       if (error instanceof CoverLetterError) {
         return Response.json({ error: error.message, code: error.code }, { status: error.status });
