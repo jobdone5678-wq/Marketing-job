@@ -473,6 +473,7 @@ test('AI Settings Sync & Test Connection Endpoints', async (t) => {
     try {
       process.env.AI_PROVIDER = 'openai';
       delete process.env.AI_PROVIDER_DEFAULT_API_KEY;
+      delete process.env.SUBQ_API_KEY;
       process.env.OPENAI_API_KEY = 'sk-proj-fixture';
       process.env.OPENAI_BASE_URL = 'https://api.subq.ai/v1';
       process.env.OPENAI_MODEL = 'subq-savant-1.4';
@@ -489,6 +490,47 @@ test('AI Settings Sync & Test Connection Endpoints', async (t) => {
       const body = await result.json();
       assert.equal(body.code, 'AI_CONFIG_MISMATCH');
       assert.match(body.error, /key issued by SUBQ/);
+    } finally {
+      process.env = env;
+    }
+  });
+
+  await t.test('Server Test Connection sends a SUBQ-scoped key only to the official SUBQ host', async (testCase) => {
+    testCase.mock.method(dns, 'lookup', async () => [{ address: '8.8.8.8', family: 4 }]);
+    const env = { ...process.env };
+    const makeRequest = () => new Request('http://localhost/api/extension/ai/test-connection', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${USER_1}` },
+      body: JSON.stringify({ mode: 'server' }),
+    });
+    try {
+      delete process.env.AI_PROVIDER_DEFAULT_API_KEY;
+      delete process.env.SUBQ_MODEL;
+      process.env.AI_PROVIDER = 'openai';
+      process.env.OPENAI_BASE_URL = 'https://api.subq.ai/v1';
+      process.env.OPENAI_API_KEY = 'sk-proj-unrelated-fixture';
+      process.env.SUBQ_API_KEY = 'sk-proj-subq-fixture';
+      const fetchFn = async (url, options) => {
+        assert.equal(String(url), 'https://api.subq.ai/v1/chat/completions');
+        assert.equal(new Headers(options.headers).get('authorization'), 'Bearer sk-proj-subq-fixture');
+        const payload = JSON.parse(options.body);
+        assert.equal(payload.model, 'subq-savant-1.4');
+        assert.equal(Object.hasOwn(payload, 'temperature'), false);
+        return Response.json({ choices: [{ message: { content: 'OK' } }] });
+      };
+      assert.equal((await testConnection(makeRequest(), { db, fetchFn })).status, 200);
+
+      process.env.AI_PROVIDER = 'subq';
+      process.env.OPENAI_BASE_URL = 'https://unrelated.example/v1';
+      assert.equal((await testConnection(makeRequest(), { db, fetchFn })).status, 200);
+
+      delete process.env.SUBQ_API_KEY;
+      const missing = await testConnection(makeRequest(), {
+        db,
+        fetchFn: async () => assert.fail('Do not fall back to an unrelated credential'),
+      });
+      assert.equal(missing.status, 503);
+      assert.match((await missing.json()).error, /SUBQ_API_KEY/);
     } finally {
       process.env = env;
     }

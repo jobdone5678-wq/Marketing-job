@@ -1,6 +1,8 @@
 const OPENAI_URL = 'https://api.openai.com/v1';
+const SUBQ_URL = 'https://api.subq.ai/v1';
 export const VERCEL_AI_GATEWAY_URL = 'https://ai-gateway.vercel.sh/v1';
 const DEFAULT_GATEWAY_MODEL = 'openai/gpt-4o-mini';
+const DEFAULT_SUBQ_MODEL = 'subq-savant-1.4';
 
 export function resolveDefaultServerAiConfig(): {
   baseUrl: string;
@@ -11,7 +13,22 @@ export function resolveDefaultServerAiConfig(): {
   const defaultKey = process.env.AI_PROVIDER_DEFAULT_API_KEY?.trim();
   const openAiKey = process.env.OPENAI_API_KEY?.trim();
   const gatewayKey = process.env.AI_GATEWAY_API_KEY?.trim();
-  const gatewaySelected = process.env.AI_PROVIDER?.trim().toLowerCase() === 'vercel_gateway';
+  const subqKey = process.env.SUBQ_API_KEY?.trim();
+  const provider = process.env.AI_PROVIDER?.trim().toLowerCase();
+  const gatewaySelected = provider === 'vercel_gateway';
+  const normalizeBase = (url: string) => url.replace(/\/chat\/completions\/?$|\/+$/i, '');
+  const baseOverride = (defaultKey ? process.env.AI_PROVIDER_DEFAULT_BASE_URL : process.env.OPENAI_BASE_URL)?.trim();
+  const subqBaseConfigured = !!baseOverride && normalizeBase(baseOverride) === SUBQ_URL;
+
+  if (provider === 'subq' || (!gatewaySelected && subqBaseConfigured && subqKey)) {
+    return {
+      baseUrl: SUBQ_URL,
+      apiKey: subqKey || '',
+      model: process.env.SUBQ_MODEL?.trim() || DEFAULT_SUBQ_MODEL,
+      ...(!subqKey && { configurationError: 'Server AI is configured for SUBQ. Set SUBQ_API_KEY in Vercel.' }),
+    };
+  }
+
   if (gatewaySelected || (!defaultKey && !openAiKey && gatewayKey)) {
     const model = process.env.AI_GATEWAY_MODEL?.trim() || DEFAULT_GATEWAY_MODEL;
     return {
@@ -23,7 +40,6 @@ export function resolveDefaultServerAiConfig(): {
   const apiKey = defaultKey || openAiKey || '';
 
   // Read overrides from the same configuration family as the selected key.
-  const baseOverride = (defaultKey ? process.env.AI_PROVIDER_DEFAULT_BASE_URL : process.env.OPENAI_BASE_URL)?.trim();
   const modelOverride = (defaultKey ? process.env.AI_PROVIDER_DEFAULT_MODEL : process.env.OPENAI_MODEL)?.trim();
 
   const detected = apiKey.startsWith('vck_')
@@ -39,13 +55,12 @@ export function resolveDefaultServerAiConfig(): {
             : undefined;
 
   // A recognizable credential must never be forwarded to a stale provider URL.
-  const normalizeBase = (url: string) => url.replace(/\/chat\/completions\/?$|\/+$/i, '');
-  if (baseOverride && normalizeBase(baseOverride) === 'https://api.subq.ai/v1' && detected) {
+  if (subqBaseConfigured && detected) {
     return {
       baseUrl: detected.baseUrl,
       apiKey: '',
       model: detected.model,
-      configurationError: 'Server AI is configured for SUBQ, but the Vercel key belongs to a different provider. Set a key issued by SUBQ.',
+      configurationError: 'Server AI is configured for SUBQ. Set SUBQ_API_KEY in Vercel with a key issued by SUBQ.',
     };
   }
   const matchesProvider = !baseOverride || (
