@@ -411,6 +411,89 @@ test('AI Settings Sync & Test Connection Endpoints', async (t) => {
     assert.equal(body.ok, false);
   });
 
+  await t.test('Extension Test Connection reports provider billing failures without using the server key', async (testCase) => {
+    testCase.mock.method(dns, 'lookup', async () => [{ address: '8.8.8.8', family: 4 }]);
+    const request = new Request('http://localhost/api/extension/ai/test-connection', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${USER_1}` },
+      body: JSON.stringify({
+        mode: 'extension_byok',
+        baseUrl: 'https://openrouter.ai/api/v1',
+        apiKey: 'extension-fixture-key',
+        modelId: 'deepseek/deepseek-chat',
+      }),
+    });
+    const result = await testConnection(request, { db, fetchFn: async (url, options) => {
+      assert.equal(String(url), 'https://openrouter.ai/api/v1/chat/completions');
+      assert.equal(new Headers(options.headers).get('authorization'), 'Bearer extension-fixture-key');
+      return Response.json({ error: { message: 'Upstream billing detail' } }, { status: 402 });
+    } });
+    assert.equal(result.status, 402);
+    const body = await result.json();
+    assert.equal(body.code, 'PROVIDER_PAYMENT_REQUIRED');
+    assert.equal(body.providerStatus, 402);
+    assert.match(body.error, /account credits/);
+    assert.doesNotMatch(body.error, /Upstream billing detail/);
+  });
+
+  await t.test('SUBQ Test Connection omits unsupported temperatures in both provider clients', async (testCase) => {
+    testCase.mock.method(dns, 'lookup', async () => [{ address: '8.8.8.8', family: 4 }]);
+    const previous = process.env.SERVER_ENABLE_VERCEL_AI_SDK;
+    try {
+      for (const useSdk of ['true', 'false']) {
+        process.env.SERVER_ENABLE_VERCEL_AI_SDK = useSdk;
+        const request = new Request('http://localhost/api/extension/ai/test-connection', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${USER_1}` },
+          body: JSON.stringify({
+            mode: 'portal_byok',
+            baseUrl: 'https://api.subq.ai/v1',
+            apiKey: 'subq-fixture-key',
+            modelId: 'subq-savant-1.4',
+          }),
+        });
+        const result = await testConnection(request, { db, fetchFn: async (url, options) => {
+          assert.equal(String(url), 'https://api.subq.ai/v1/chat/completions');
+          const payload = JSON.parse(options.body);
+          assert.equal(payload.model, 'subq-savant-1.4');
+          assert.equal(Object.hasOwn(payload, 'temperature'), false);
+          return Response.json({ choices: [{ message: { content: 'OK' } }] });
+        } });
+        assert.equal(result.status, 200);
+      }
+    } finally {
+      if (previous === undefined) delete process.env.SERVER_ENABLE_VERCEL_AI_SDK;
+      else process.env.SERVER_ENABLE_VERCEL_AI_SDK = previous;
+    }
+  });
+
+  await t.test('Server Test Connection rejects an OpenAI key paired with SUBQ before calling a provider', async (testCase) => {
+    testCase.mock.method(dns, 'lookup', async () => assert.fail('No provider should be resolved'));
+    const env = { ...process.env };
+    try {
+      process.env.AI_PROVIDER = 'openai';
+      delete process.env.AI_PROVIDER_DEFAULT_API_KEY;
+      process.env.OPENAI_API_KEY = 'sk-proj-fixture';
+      process.env.OPENAI_BASE_URL = 'https://api.subq.ai/v1';
+      process.env.OPENAI_MODEL = 'subq-savant-1.4';
+      const request = new Request('http://localhost/api/extension/ai/test-connection', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${USER_1}` },
+        body: JSON.stringify({ mode: 'server' }),
+      });
+      const result = await testConnection(request, {
+        db,
+        fetchFn: async () => assert.fail('Do not send the mismatched key to either provider'),
+      });
+      assert.equal(result.status, 503);
+      const body = await result.json();
+      assert.equal(body.code, 'AI_CONFIG_MISMATCH');
+      assert.match(body.error, /key issued by SUBQ/);
+    } finally {
+      process.env = env;
+    }
+  });
+
   await t.test('Server Test Connection uses the selected server key and reports a chat outage', async (testCase) => {
     testCase.mock.method(dns, 'lookup', async () => [{ address: '8.8.8.8', family: 4 }]);
     const env = { ...process.env };

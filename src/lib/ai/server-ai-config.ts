@@ -2,7 +2,12 @@ const OPENAI_URL = 'https://api.openai.com/v1';
 export const VERCEL_AI_GATEWAY_URL = 'https://ai-gateway.vercel.sh/v1';
 const DEFAULT_GATEWAY_MODEL = 'openai/gpt-4o-mini';
 
-export function resolveDefaultServerAiConfig(): { baseUrl: string; apiKey: string; model: string } {
+export function resolveDefaultServerAiConfig(): {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  configurationError?: string;
+} {
   const defaultKey = process.env.AI_PROVIDER_DEFAULT_API_KEY?.trim();
   const openAiKey = process.env.OPENAI_API_KEY?.trim();
   const gatewayKey = process.env.AI_GATEWAY_API_KEY?.trim();
@@ -35,6 +40,14 @@ export function resolveDefaultServerAiConfig(): { baseUrl: string; apiKey: strin
 
   // A recognizable credential must never be forwarded to a stale provider URL.
   const normalizeBase = (url: string) => url.replace(/\/chat\/completions\/?$|\/+$/i, '');
+  if (baseOverride && normalizeBase(baseOverride) === 'https://api.subq.ai/v1' && detected) {
+    return {
+      baseUrl: detected.baseUrl,
+      apiKey: '',
+      model: detected.model,
+      configurationError: 'Server AI is configured for SUBQ, but the Vercel key belongs to a different provider. Set a key issued by SUBQ.',
+    };
+  }
   const matchesProvider = !baseOverride || (
     detected !== undefined && normalizeBase(baseOverride) === detected.baseUrl
   );

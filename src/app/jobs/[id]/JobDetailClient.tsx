@@ -7,6 +7,7 @@ import {
   ArrowRight,
   Bookmark,
   Flag,
+  Mail,
 } from 'lucide-react';
 import type { Job, JobCopy } from '@/lib/jobs/nextkinhr-types';
 import { useJobProfileSkills } from '@/hooks/use-job-profile-skills';
@@ -24,6 +25,7 @@ import {
 } from '@/lib/jobs/nextkinhr-formatters';
 import { JobPinnedHeader } from '@/components/jobs/detail/JobPinnedHeader';
 import { DraftReferralModal } from '@/components/jobs/detail/DraftReferralModal';
+import { CoverLetterDraftModal } from '@/components/jobs/detail/CoverLetterDraftModal';
 import { JobFactsSidebar } from '@/components/jobs/detail/JobFactsSidebar';
 import { JobTabNavigation } from '@/components/jobs/detail/JobTabNavigation';
 import { JobDescriptionTab } from '@/components/jobs/detail/JobDescriptionTab';
@@ -35,12 +37,14 @@ interface JobDetailClientProps {
   similarJobs?: Job[];
   copies?: JobCopy[];
   candidateResume?: { text?: string; skills?: string[] } | null;
+  canDraftCoverLetter?: boolean;
 }
 
 export function JobDetailClient({
   job,
   similarJobs = [],
   candidateResume,
+  canDraftCoverLetter = false,
 }: JobDetailClientProps) {
   const pathname = usePathname();
   const { savedJobs, toggleSavedJob } = useJobBookmarks();
@@ -65,8 +69,31 @@ export function JobDetailClient({
   const [claimedSkills, setClaimedSkills] = useState<Set<string>>(new Set());
   const [avoidedSkills, setAvoidedSkills] = useState<Set<string>>(new Set());
 
-  // Draft Referral modal
+  // Draft Referral & Gmail Cover Letter Draft modals
   const [showReferralModal, setShowReferralModal] = useState(false);
+  const [showCoverLetterModal, setShowCoverLetterModal] = useState(false);
+  const [oauthReturnStatus, setOauthReturnStatus] = useState<
+    'connected' | 'connected_readonly' | 'connection_failed' | 'reconnect' | null
+  >(null);
+
+  useEffect(() => {
+    if (!canDraftCoverLetter || typeof window === 'undefined') return;
+    const mail = new URLSearchParams(window.location.search).get('mail');
+    if (
+      mail === 'connected' ||
+      mail === 'connected_readonly' ||
+      mail === 'connection_failed' ||
+      mail === 'reconnect'
+    ) {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.delete('mail');
+      window.history.replaceState(null, '', nextUrl.pathname + nextUrl.search + nextUrl.hash);
+      void Promise.resolve().then(() => {
+        setOauthReturnStatus(mail);
+        setShowCoverLetterModal(true);
+      });
+    }
+  }, [canDraftCoverLetter]);
 
   const titleRef = useRef<HTMLDivElement>(null);
 
@@ -229,6 +256,21 @@ export function JobDetailClient({
         onClose={() => setShowReferralModal(false)}
       />
 
+      {/* AI COVER LETTER GMAIL DRAFT MODAL */}
+      {canDraftCoverLetter && (
+        <CoverLetterDraftModal
+          key={job.public_slug}
+          isOpen={showCoverLetterModal}
+          jobSlug={job.public_slug}
+          jobTitle={job.title}
+          companyName={job.company || ''}
+          jobDescription={job.description}
+          isFreeHireJob={Boolean(job.public_slug)}
+          oauthReturnStatus={oauthReturnStatus}
+          onClose={() => setShowCoverLetterModal(false)}
+        />
+      )}
+
       <div className="flex flex-col items-start gap-6 lg:flex-row">
         {/* LEFT RAIL: JobFactsSidebar (Screenshot 2) */}
         <JobFactsSidebar
@@ -324,6 +366,17 @@ export function JobDetailClient({
                 <Bookmark className="size-3.5" fill={isSaved ? 'currentColor' : 'none'} />
                 <span>{isSaved ? 'Saved to board' : 'Save to board'}</span>
               </button>
+
+              {canDraftCoverLetter && (
+                <button
+                  type="button"
+                  onClick={() => setShowCoverLetterModal(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-3.5 py-2 text-xs font-semibold text-neutral-800 shadow-2xs transition hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
+                >
+                  <Mail className="size-3.5" />
+                  <span>Draft Cover Letter in Gmail</span>
+                </button>
+              )}
             </div>
           </div>
 

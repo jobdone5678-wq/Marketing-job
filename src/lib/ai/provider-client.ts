@@ -600,6 +600,14 @@ export class ProviderClient {
     }
   }
 
+  protected requestTemperature(temperature?: number): number | undefined {
+    // SUBQ uses a fixed temperature of 1 and accepts omission.
+    if (URL.canParse(this.baseUrl) && new URL(this.baseUrl).origin === 'https://api.subq.ai') {
+      return undefined;
+    }
+    return temperature ?? 0;
+  }
+
   /**
    * Generates chat completion with capability detection, timeout, runtime schema validation,
    * telemetry (`usage`, `durationMs`), and optional bounded retries.
@@ -694,7 +702,7 @@ export class ProviderClient {
     const payload: Record<string, any> = {
       model: this.model,
       messages: effectiveMessages,
-      temperature: options?.temperature ?? 0,
+      temperature: this.requestTemperature(options?.temperature),
     };
 
     if (options?.maxTokens !== undefined) {

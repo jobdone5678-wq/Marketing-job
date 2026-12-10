@@ -68,7 +68,11 @@ async function runTestAiConnection(request: Request, options?: TestConnectionRou
     let model = (input.modelId || input.model_id || '').trim();
     const serverMode = input.mode === 'server' || (!input.mode && input.provider === 'server' && !apiKey);
     if (serverMode) {
-      ({ baseUrl, apiKey, model } = resolveDefaultServerAiConfig());
+      const config = resolveDefaultServerAiConfig();
+      if (config.configurationError) {
+        return failure(config.configurationError, 503, { code: 'AI_CONFIG_MISMATCH' });
+      }
+      ({ baseUrl, apiKey, model } = config);
       if (!apiKey) {
         const message = baseUrl === VERCEL_AI_GATEWAY_URL
           ? 'Server AI is configured for Vercel AI Gateway. Set AI_GATEWAY_API_KEY on the deployment.'
@@ -127,6 +131,13 @@ async function runTestAiConnection(request: Request, options?: TestConnectionRou
   } catch (error) {
     if (error instanceof SSRFError) return failure(error.message, 400, { code: error.code });
     if (error instanceof ProviderError) {
+      if (error.status === 402) {
+        return failure(
+          'The AI provider requires payment for this request. Check the account credits and any spending limit on the API key, or select a free model the provider offers.',
+          402,
+          { code: 'PROVIDER_PAYMENT_REQUIRED', providerStatus: 402 },
+        );
+      }
       const status = error.status === 403 ? 401 : error.status;
       const exposedStatus = [401, 429, 503, 504].includes(status) ? status : 502;
       return failure(`Chat completion failed (HTTP ${error.status}).`, exposedStatus, { providerStatus: error.status });
