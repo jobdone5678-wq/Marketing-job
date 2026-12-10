@@ -306,7 +306,15 @@ function groupOf(el: Fillable): { container: Element; question: string; key: str
 function booleanButtonGroup(el: HTMLButtonElement): { container: Element; question: string } | null {
   if (!isSafeSegmentedButton(el)) return null;
   for (let container = el.parentElement; container && !container.matches('form, body, [role="dialog"]'); container = container.parentElement) {
-    if (container.querySelector('input:not([type="hidden"]), select, textarea, [role="combobox"], [role="radio"], [role="checkbox"]')) break;
+    // A real competing control means these buttons are not the question's answer.
+    // A segmented group's own backing <input> is the exception — Ashby pairs the
+    // Yes/No buttons with a hidden, tabindex="-1" mirror checkbox it actually
+    // submits. Keyed on tabindex rather than visibility so a saved fixture without
+    // the portal's hiding stylesheet behaves the same as the live page.
+    const competing = Array.from(
+      container.querySelectorAll<Fillable>('input:not([type="hidden"]), select, textarea, [role="combobox"], [role="radio"], [role="checkbox"]'),
+    );
+    if (competing.some((ctrl) => !(ctrl instanceof HTMLInputElement && (isHidden(ctrl) || ctrl.tabIndex < 0)))) break;
     const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).filter(
       (btn) => !btn.matches(':disabled') && !btn.closest('[aria-disabled="true"]') && !isHidden(btn),
     );
@@ -369,7 +377,13 @@ function booleanButtonGroup(el: HTMLButtonElement): { container: Element; questi
         !parent.querySelector('input:not([type="hidden"]), select, textarea, [role="combobox"], [role="radio"], [role="checkbox"]') &&
         parent.querySelectorAll('button').length === buttons.length);
       if (!canWalkUp) {
-        question = precedingPrompt(container, (text) => /\?\s*\*?$/.test(text) || hasChoiceContainerSemantics);
+        // A `?`-ending sibling is the question outright. Otherwise, lean on the
+        // choice-container semantics only for a heading/label element — never a
+        // plain paragraph, so Ashby's `_description_` hint, which sits between the
+        // label and the buttons, is not mistaken for the question itself.
+        question = precedingPrompt(container, (text, sibling) =>
+          /\?\s*\*?$/.test(text) ||
+          (hasChoiceContainerSemantics && sibling.matches('label, legend, h1, h2, h3, h4, h5, h6, [role="heading"]')));
         if (question && /\?\s*\*?$/.test(question)) explicitPromptHeading = true;
       }
     }
@@ -914,6 +928,30 @@ function resolveOptionsState(widget: WidgetType, options: string[] | undefined):
   return 'unknown';
 }
 
+/**
+ * Whether the page marks this question required through a CSS class on its own
+ * label rather than a DOM attribute. Ashby's Yes/No rows carry no `required`,
+ * `aria-required`, or asterisk — the requirement shows only as a `_required_`
+ * class whose asterisk is drawn with `::after`. Tied to a label/heading whose
+ * text IS this question, so a "required" marker elsewhere never bleeds across.
+ */
+function labelMarksRequired(controls: Fillable[], label: string): boolean {
+  const norm = normalizeLabel(label);
+  if (!norm) return false;
+  const [first] = controls;
+  if (!first) return false;
+  for (let node: Element | null = first.parentElement, depth = 0; node && depth < 5; node = node.parentElement, depth++) {
+    if (node.matches('body')) break;
+    for (const el of node.querySelectorAll('label, legend, [role="heading"], h1, h2, h3, h4, h5, h6')) {
+      if (normalizeLabel(el.textContent ?? '') !== norm) continue;
+      const cls = el.getAttribute('class') ?? '';
+      if (/(?:^|[\s_-])required(?:[\s_-]|$)/i.test(cls) && !/optional|not[\s_-]?required/i.test(cls)) return true;
+    }
+    if (node.matches('form, [role="dialog"]')) break;
+  }
+  return false;
+}
+
 function describeQuestion({ label, controls, helperText, widgetType }: Question, index: number, forms: HTMLFormElement[]): FormField {
   const [el] = controls;
   const resolvedWidget = widgetType ?? inferWidgetType(controls);
@@ -932,7 +970,7 @@ function describeQuestion({ label, controls, helperText, widgetType }: Question,
     // requirement with ARIA rather than the native attribute.
     // Plenty of forms (LinkedIn Easy Apply's radio groups) mark it only as a trailing
     // asterisk in the question's text.
-    required: controls.some((c) => ('required' in c && c.required) || c.getAttribute('aria-required') === 'true') || /\*\s*$/.test(label),
+    required: controls.some((c) => ('required' in c && c.required) || c.getAttribute('aria-required') === 'true') || /\*\s*$/.test(label) || (booleanButtons && labelMarksRequired(controls, label)),
     value: 'value' in el && typeof el.value === 'string' && !booleanButtons ? el.value :
       el.matches(EDITOR) ? el.textContent ?? '' :
       el.getAttribute('role') === 'spinbutton' ? (el.getAttribute('aria-valuenow') ?? collapse(el.textContent)) : '',

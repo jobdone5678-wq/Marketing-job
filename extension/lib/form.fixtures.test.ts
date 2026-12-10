@@ -157,6 +157,63 @@ describe('Keka careers fixture', () => {
   });
 });
 
+describe('Ashby careers fixture', () => {
+  beforeEach(() => load('ashby-apply.html'));
+
+  const SPONSORSHIP =
+    'Will you now or in the future require sponsorship for employment visa status to work in this location?';
+  const RENEWALS = 'Do you have 2+ years of experience managing a Renewals team at a B2B SaaS company?';
+
+  it('recognises the form as an application through its résumé upload', () => {
+    expect(looksLikeApplication(extractUploads(document))).toBe(true);
+  });
+
+  it('extracts the submit-type Yes/No button groups Ashby hides behind a mirror checkbox', () => {
+    // Ashby renders Yes/No as <button type="submit" aria-pressed> beside a hidden
+    // tabindex="-1" mirror checkbox. Both the `submit_or_reset` exclusion and the
+    // mirror input made the question vanish before this fix, so it never reached
+    // the checklist or the planner — exactly the "it isn't filling" report.
+    const fields = extractForm(document);
+    const byLabel = new Map(fields.map((f) => [f.label, f] as const));
+    for (const label of [SPONSORSHIP, RENEWALS]) {
+      const q = byLabel.get(label);
+      expect(q, label).toBeDefined();
+      expect(q?.widgetType).toBe('boolean_buttons');
+      expect(q?.options).toEqual(['Yes', 'No']);
+      expect(q?.value).toBe('');
+      // Required is marked only by the `_required_` label class (asterisk is CSS),
+      // so without reading that marker the checklist would under-count required.
+      expect(q?.required, label).toBe(true);
+    }
+
+    // The Renewals row's `_description_` hint sits between the label and the
+    // buttons; the question must stay the label, with the hint as helper text.
+    expect(byLabel.get(RENEWALS)?.helperText).toContain('managing a Customer Success team');
+
+    // The hidden mirror checkbox must not surface as a second, duplicate question.
+    const labels = fields.map((f) => f.label);
+    expect(new Set(labels).size).toBe(labels.length);
+
+    // Identity text inputs still read cleanly and map to profile keys.
+    expect(matchFieldKey(must(byLabel.get('Name')).label)).toBe('fullName');
+    expect(matchFieldKey(must(byLabel.get('Email')).label)).toBe('email');
+    expect(matchFieldKey(must(byLabel.get('LinkedIn Profile')).label)).toBe('linkedin');
+  });
+
+  it('fills a Yes/No group by clicking the matching option button', () => {
+    const group = must(document.querySelectorAll('.ashby-application-form-input-yesno')[1]);
+    const [yesBtn, noBtn] = Array.from(group.querySelectorAll('button')) as HTMLButtonElement[];
+    // Ashby's own JS flips aria-pressed on click; happy-dom has none, so stand in for it.
+    must(yesBtn).addEventListener('click', () => {
+      must(yesBtn).setAttribute('aria-pressed', 'true');
+      must(noBtn).setAttribute('aria-pressed', 'false');
+    });
+    const outcomes = fillByLabel(document, [{ label: RENEWALS, value: 'Yes', onlyEmpty: true }]);
+    expect(outcomes[0]?.status).toBe('filled');
+    expect(must(yesBtn).getAttribute('aria-pressed')).toBe('true');
+  });
+});
+
 describe('Zoho Recruit careers fixture', () => {
   beforeEach(() => load('zoho-recruit-apply.html'));
 

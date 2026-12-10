@@ -1,0 +1,83 @@
+<!--
+  Ashby careers application form (jobs.ashbyhq.com/<org>/<id>/application),
+  captured from a live public posting with personal values blanked.
+
+  Two things make Ashby's own markup defeat universal discovery, and this fixture
+  reproduces both faithfully:
+
+  1. Each Yes/No group (<button aria-pressed data-option>, no type attribute, in
+     no <form>) holds a visually hidden mirror <input type="checkbox">
+     (tabindex="-1"), the control Ashby actually submits. The mirror sits inside
+     the group container, so the group detector's "is there a real control here?"
+     walk broke on it and the question was dropped. Live it is hidden by an
+     external stylesheet class; here it carries style="display:none" to reproduce
+     that, and keeps tabindex="-1" — the stable, CSS-independent signal the group
+     detector keys on so it is not mistaken for a competing control.
+  2. The Renewals row puts a `_description_` hint div between the label and the
+     buttons. With the mirror blocking the walk-up, the group's question text came
+     from the nearest preceding sibling — which is that hint, not the question —
+     unless the detector insists on a heading/label element for it.
+
+  There is no <form> element: Ashby uses a <div> container. Required fields are
+  marked only with the `_required_` label class (the asterisk is CSS ::after),
+  so required-ness is read from that class marker, not a DOM attribute.
+-->
+<body>
+  <div class="_jobPostingForm_1dcj3_404 ashby-application-form-container _container_f7cvd_28">
+    <div class="_section_1dcj3_86 ashby-application-form-section-container">
+      <div class="_sectionHeader_1dcj3_93 ashby-application-form-section-header">
+        <h2 class="_title_1dcj3_99 ashby-application-form-section-header-title">Basic Info</h2>
+      </div>
+      <div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry">
+        <label class="_heading_f7cvd_52 _required_f7cvd_91 _label_1jxsh_42 ashby-application-form-question-title" for="_systemfield_name">Name</label>
+        <div><input placeholder="Type here..." required id="_systemfield_name" type="text" class="_input_80epu_28 ashby-application-form-input-text"></div>
+      </div>
+      <div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry">
+        <label class="_heading_f7cvd_52 _required_f7cvd_91 _label_1jxsh_42 ashby-application-form-question-title" for="_systemfield_email">Email</label>
+        <div><input placeholder="Type here..." required id="_systemfield_email" type="email" class="_input_80epu_28 ashby-application-form-input-text"></div>
+      </div>
+      <div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry">
+        <label class="_heading_f7cvd_52 _required_f7cvd_91 _label_1jxsh_42 ashby-application-form-question-title" for="_systemfield_resume">Resume</label>
+        <div><input id="_systemfield_resume" type="file" class="ashby-application-form-file-input"></div>
+      </div>
+      <div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry">
+        <label class="_heading_f7cvd_52 _required_f7cvd_91 _label_1jxsh_42 ashby-application-form-question-title" for="field_linkedin">LinkedIn Profile</label>
+        <div><input placeholder="Type here..." required id="field_linkedin" type="text" class="_input_80epu_28 ashby-application-form-input-text"></div>
+      </div>
+    </div>
+    <div class="_section_1dcj3_86 ashby-application-form-section-container">
+      <div class="_sectionHeader_1dcj3_93 ashby-application-form-section-header">
+        <h2 class="_title_1dcj3_99 ashby-application-form-section-header-title">Your Background</h2>
+      </div>
+      <div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry">
+        <label class="_heading_f7cvd_52 _required_f7cvd_91 _label_1jxsh_42 ashby-application-form-question-title" for="field_country">Which country do you intend to work from?</label>
+        <div><input placeholder="Type here..." required id="field_country" type="text" class="_input_80epu_28 ashby-application-form-input-text"></div>
+      </div>
+      <div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry">
+        <label class="_heading_f7cvd_52 _required_f7cvd_91 _label_1jxsh_42 ashby-application-form-question-title" for="field_sponsorship">Will you now or in the future require sponsorship for employment visa status to work in this location?</label>
+        <div class="_container_1svni_28 _yesno_1jxsh_149 ashby-application-form-input-yesno">
+          <button class="_container_pjyt6_1 _option_1svni_32 ashby-application-form-input-yesno-option" aria-pressed="false" data-option="yes">Yes</button>
+          <button class="_container_pjyt6_1 _option_1svni_32 ashby-application-form-input-yesno-option" aria-pressed="false" data-option="no">No</button>
+          <input type="checkbox" class="_input_1svni_78" tabindex="-1" style="display:none">
+        </div>
+      </div>
+      <div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry">
+        <label class="_heading_f7cvd_52 _required_f7cvd_91 _label_1jxsh_42 ashby-application-form-question-title" for="field_renewals">Do you have 2+ years of experience managing a Renewals team at a B2B SaaS company?</label>
+        <div class="_description_1jxsh_48 ashby-application-form-question-description">This may include managing a Customer Success team if those individuals were responsible for renewals.</div>
+        <div class="_container_1svni_28 _yesno_1jxsh_149 ashby-application-form-input-yesno">
+          <button class="_container_pjyt6_1 _option_1svni_32 ashby-application-form-input-yesno-option" aria-pressed="false" data-option="yes">Yes</button>
+          <button class="_container_pjyt6_1 _option_1svni_32 ashby-application-form-input-yesno-option" aria-pressed="false" data-option="no">No</button>
+          <input type="checkbox" class="_input_1svni_78" tabindex="-1" style="display:none">
+        </div>
+      </div>
+      <div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry">
+        <label class="_heading_f7cvd_52 _required_f7cvd_91 _label_1jxsh_42 ashby-application-form-question-title" for="field_mentor">Tell us about a specific time you helped a direct report develop a new skill.</label>
+        <div><textarea placeholder="Type here..." required id="field_mentor" class="_input_1jxsh_32 ashby-application-form-input-textarea"></textarea></div>
+      </div>
+      <div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry">
+        <label class="_heading_f7cvd_52 _required_f7cvd_91 _label_1jxsh_42 ashby-application-form-question-title" for="field_discount">Please describe a time you coached someone through a discount request.</label>
+        <div><textarea placeholder="Type here..." required id="field_discount" class="_input_1jxsh_32 ashby-application-form-input-textarea"></textarea></div>
+      </div>
+    </div>
+  </div>
+</body>
