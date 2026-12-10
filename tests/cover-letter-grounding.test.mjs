@@ -282,3 +282,87 @@ test('generateCoverLetter passes sanitized recipientName for greeting and defaul
   assert.match(neutral.coverLetter, /^Dear Hiring Team,/);
   assert.equal(capturedPrompts[1].includes('Target Recipient Name:'), false);
 });
+
+test('generateCoverLetter uses 45s budget, json_prompt format, and maps provider 504 timeouts clearly', async () => {
+  const { ProviderError } = await import('../src/lib/ai/provider-client.ts');
+  const { COVER_LETTER_GENERATION_TIMEOUT_MS } = await import(
+    '../src/lib/cover-letters/generator.ts'
+  );
+  assert.equal(COVER_LETTER_GENERATION_TIMEOUT_MS, 45_000);
+
+  const db = makeDbMock({
+    candidate: {
+      id: 'cand-5',
+      user_id: 'user-timeout',
+      full_name: 'Jane Doe',
+      primary_skills: 'TypeScript',
+      confirmed_facts: { summary: 'Backend engineer.' },
+    },
+  });
+
+  let observedOptions = null;
+  await assert.rejects(
+    () =>
+      generateCoverLetter(
+        'user-timeout',
+        { jobTitle: 'Backend Engineer', companyName: 'Acme' },
+        {
+          db,
+          providerClient: {
+            async generateChatCompletion(_messages, options) {
+              observedOptions = options;
+              throw new ProviderError('Request timed out', 504, 'TIMEOUT');
+            },
+          },
+        },
+      ),
+    (err) =>
+      err?.code === 'PROVIDER_ERROR' &&
+      err?.status === 504 &&
+      /Cover letter generation timed out waiting on the AI provider/i.test(err?.message || ''),
+  );
+  assert.equal(observedOptions?.responseFormat, 'json_prompt');
+  assert.ok((observedOptions?.timeoutMs ?? 0) > 40_000);
+});
+
+test('generateCoverLetter can correct a draft after the old 15s deadline', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1) });
+  const db = makeDbMock({
+    candidate: {
+      id: 'cand-6',
+      user_id: 'user-slow',
+      full_name: 'Jane Doe',
+      primary_skills: 'TypeScript',
+      confirmed_facts: { summary: 'Backend engineer.' },
+    },
+  });
+  const budgets = [];
+  const result = await generateCoverLetter(
+    'user-slow',
+    { jobTitle: 'Backend Engineer', companyName: 'Acme' },
+    {
+      db,
+      providerClient: {
+        async generateChatCompletion(_messages, options) {
+          budgets.push(options.timeoutMs);
+          if (budgets.length === 1) {
+            t.mock.timers.tick(16_000);
+            return { text: '', rawJson: { subject: 'Incomplete draft' } };
+          }
+          return {
+            text: '',
+            rawJson: {
+              subject: 'Application for Backend Engineer',
+              coverLetter:
+                'Dear Hiring Team, I would welcome the chance to contribute my TypeScript skills to Acme as a backend engineer.',
+              groundedFactsUsed: ['TypeScript'],
+            },
+          };
+        },
+      },
+    },
+  );
+
+  assert.deepEqual(budgets, [45_000, 29_000]);
+  assert.equal(result.subject, 'Application for Backend Engineer');
+});

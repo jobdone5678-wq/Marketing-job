@@ -15,7 +15,7 @@ import {
   type GeneratedCoverLetter,
 } from './types';
 
-export const COVER_LETTER_GENERATION_TIMEOUT_MS = 15_000;
+export const COVER_LETTER_GENERATION_TIMEOUT_MS = 45_000;
 
 export interface CoverLetterProviderClient {
   generateChatCompletion: (
@@ -30,6 +30,8 @@ export interface GenerateCoverLetterOptions {
   dnsLookup?: DnsLookupFn;
   providerClient?: CoverLetterProviderClient;
   nowYear?: number;
+  signal?: AbortSignal;
+  timeoutMs?: number;
 }
 
 export interface GenerateCoverLetterResult extends GeneratedCoverLetter {
@@ -189,6 +191,13 @@ function mapProviderError(error: unknown): never {
         'AUTH_FAILED',
       );
     }
+    if (error.status === 504 || error.code === 'TIMEOUT') {
+      throw new CoverLetterError(
+        'Cover letter generation timed out waiting on the AI provider. Please retry.',
+        504,
+        'PROVIDER_ERROR',
+      );
+    }
     throw new CoverLetterError(
       error.message || 'AI provider failed to generate a cover letter.',
       error.status >= 400 ? error.status : 502,
@@ -311,7 +320,7 @@ export async function generateCoverLetter(
     '4. NEVER include bracketed placeholders like [Company], [Your Name], or [Date]. Sign off using the candidate name if provided, otherwise end cleanly (e.g., "Sincerely," without a placeholder).',
     '5. Opening greeting rule: if Target Recipient Name is provided, you may address the opening greeting to that recipient (e.g., "Dear <Target Recipient Name>,"). If no Target Recipient Name is provided, use a neutral professional greeting such as "Dear Hiring Team," and NEVER invent a recipient or hiring manager name.',
     '6. Keep the cover letter concise (3–4 short paragraphs, roughly 160–260 words) and plain text (no markdown formatting).',
-    'Return valid JSON matching: {"subject": string, "coverLetter": string, "groundedFactsUsed": string[]}.',
+    'Respond with valid JSON only (no markdown fences or commentary) matching: {"subject": string, "coverLetter": string, "groundedFactsUsed": string[]}.',
   ].join('\n');
 
   const userPrompt = [
@@ -329,14 +338,18 @@ export async function generateCoverLetter(
     .filter(Boolean)
     .join('\n');
 
-  const deadlineAt = Date.now() + COVER_LETTER_GENERATION_TIMEOUT_MS;
+  const timeoutBudgetMs = options?.timeoutMs ?? COVER_LETTER_GENERATION_TIMEOUT_MS;
+  const deadlineAt = Date.now() + timeoutBudgetMs;
   let lastGroundingReasons: string[] = [];
 
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (options?.signal?.aborted) {
+      throw new CoverLetterError('Cover letter generation was canceled.', 499, 'PROVIDER_ERROR');
+    }
     const remainingMs = deadlineAt - Date.now();
     if (remainingMs <= 500) {
       throw new CoverLetterError(
-        'Cover letter generation timed out. Please try again.',
+        'Cover letter generation timed out waiting on the AI provider. Please retry.',
         504,
         'PROVIDER_ERROR',
       );
@@ -360,12 +373,12 @@ export async function generateCoverLetter(
     let completion: { text: string; rawJson?: unknown };
     try {
       completion = await client.generateChatCompletion(messages, {
-        responseFormat: 'json_object',
-        schema: GeneratedCoverLetterSchema,
+        responseFormat: 'json_prompt',
         temperature: attempt === 0 ? 0.3 : 0.1,
         maxTokens: 1000,
         timeoutMs: remainingMs,
         maxRetries: 0,
+        ...(options?.signal ? { signal: options.signal } : {}),
       });
     } catch (error) {
       mapProviderError(error);
