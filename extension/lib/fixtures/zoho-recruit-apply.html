@@ -1,0 +1,136 @@
+<!--
+  Zoho Recruit careers application form (cloudwick.zohorecruit.in), personal
+  values blanked. Captured 2026-12-10 from a live "I'm interested" application.
+
+  Why it is here: Zoho renders every control through custom Lyte/Crux web
+  components and gives the <input> no id, placeholder, aria-label, or linked
+  <label>. The human label ("First Name *") sits in a SIBLING branch of the
+  control — `label.crm-from-label` under `.wbf-doublewrapper` — both inside the
+  `.crc-form-row` wrapper (whose id-bearing class is `crc-rec-form_<id>`). None
+  of the universal label heuristics reach five ancestors across to a sibling
+  subtree, so every field fell back to its opaque `name` (`rec-form_153046…`) and
+  the planner could match nothing. `adapterQuestionLabel` resolves it from the
+  row. The outer `.crc-form-row` is the row to match, never the inner
+  `.crc-form-field` (control-only): `closest` stops at the nearest match.
+-->
+<body>
+  <form name="rec-form_careers" id="zoho-careers-form">
+    <!-- First Name: a salutation picklist shares the visual row but is its own
+         `.crc-form-row`, so this row holds exactly one control. -->
+    <div class="crc-form-row crc-rec-form_153046000000003149">
+      <div class="wbf-doublewrapper wbf-tabular-false">
+        <label class="crm-from-label">
+          <span class="crc-label-text">First Name</span><span class="crc-mandatory"> *</span>
+        </label>
+      </div>
+      <div class="crc-form-field cnl-firstname-row">
+        <crux-text-component>
+          <div class="cxElementValue">
+            <lyte-input class="cxW100Per cxBoxInput lyteInputBox vertical crc-form-textfield">
+              <div class="lyteField">
+                <input id="zoho-firstname" name="rec-form_153046000000003149" type="text" class="cxBorderBottom" value="">
+              </div>
+            </lyte-input>
+          </div>
+        </crux-text-component>
+      </div>
+    </div>
+
+    <div class="crc-form-row crc-rec-form_153046000000003151">
+      <div class="wbf-doublewrapper wbf-tabular-false">
+        <label class="crm-from-label">
+          <span class="crc-label-text">Last Name</span><span class="crc-mandatory"> *</span>
+        </label>
+      </div>
+      <div class="crc-form-field">
+        <crux-text-component>
+          <div class="cxElementValue">
+            <lyte-input class="cxW100Per cxBoxInput lyteInputBox vertical crc-form-textfield">
+              <div class="lyteField">
+                <input id="zoho-lastname" name="rec-form_153046000000003151" type="text" class="cxBorderBottom" value="">
+              </div>
+            </lyte-input>
+          </div>
+        </crux-text-component>
+      </div>
+    </div>
+
+    <div class="crc-form-row crc-rec-form_153046000000003155">
+      <div class="wbf-doublewrapper wbf-tabular-false">
+        <label class="crm-from-label">
+          <span class="crc-label-text">Email</span><span class="crc-mandatory"> *</span>
+        </label>
+      </div>
+      <div class="crc-form-field">
+        <crux-text-component>
+          <div class="cxElementValue">
+            <lyte-input class="cxW100Per cxBoxInput lyteInputBox vertical crc-form-textfield">
+              <div class="lyteField">
+                <input id="zoho-email" name="rec-form_153046000000003155" type="text" class="cxBorderBottom" value="">
+              </div>
+            </lyte-input>
+          </div>
+        </crux-text-component>
+      </div>
+    </div>
+
+    <!-- Mobile: a country-dial-code search input sits beside the number input in
+         the same row. One `.crm-from-label` still owns the row. -->
+    <div class="crc-form-row crc-rec-form_153046000000003161">
+      <div class="wbf-doublewrapper wbf-tabular-false">
+        <label class="crm-from-label">
+          <span class="crc-label-text">Mobile</span><span class="crc-mandatory"> *</span>
+        </label>
+      </div>
+      <div class="crc-form-field crux-country-droplist">
+        <crux-phone-component>
+          <div class="cxElementValue">
+            <span class="cxCountryWrap">
+              <input id="zoho-mobile-country" type="text" placeholder="Search country with dial code" value="">
+            </span>
+            <lyte-input class="cxW100Per cxBoxInput lyteInputBox vertical crc-form-textfield">
+              <div class="lyteField">
+                <input id="zoho-mobile" name="rec-form_153046000000003161" type="text" class="cxBorderBottom" value="">
+              </div>
+            </lyte-input>
+          </div>
+        </crux-phone-component>
+      </div>
+    </div>
+
+    <div class="crc-form-row crc-rec-form_153046000000304001">
+      <div class="wbf-doublewrapper wbf-tabular-false">
+        <label class="crm-from-label">
+          <span class="crc-label-text">LinkedIn</span><span class="crc-mandatory"> *</span>
+        </label>
+      </div>
+      <div class="crc-form-field">
+        <crux-text-component>
+          <div class="cxElementValue">
+            <lyte-input class="cxW100Per cxBoxInput lyteInputBox vertical crc-form-textfield">
+              <div class="lyteField">
+                <input id="zoho-linkedin" name="rec-form_153046000000304001" type="text" class="cxBorderBottom" value="">
+              </div>
+            </lyte-input>
+          </div>
+        </crux-text-component>
+      </div>
+    </div>
+
+    <!-- Resume upload: the native file input Zoho hides behind its own button. -->
+    <div class="crc-form-row crc-rec-form_153046000000017197">
+      <div class="wbf-doublewrapper wbf-tabular-false">
+        <label class="crm-from-label">
+          <span class="crc-label-text">Resume</span><span class="crc-mandatory"> *</span>
+        </label>
+      </div>
+      <div class="crc-form-field cnl-attachment-row">
+        <crux-attachment-component>
+          <div class="cxElementValue">
+            <input id="zoho-resume" name="rec-form_153046000000017197_file" type="file" accept=".doc,.docx,.pdf,.odt,.rtf">
+          </div>
+        </crux-attachment-component>
+      </div>
+    </div>
+  </form>
+</body>

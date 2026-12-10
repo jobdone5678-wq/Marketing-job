@@ -13,13 +13,17 @@ const REPEATED_CONTAINER =
 
 /** Fallback question label for portals that detach labels from controls in custom wrappers. */
 export function adapterQuestionLabel(el: Fillable): string {
+  // `.crc-form-row` is Zoho Recruit's wrapper, holding the `.crm-from-label` in a
+  // sibling branch to the control. Match only the outer row, never the inner
+  // `.crc-form-field` (control-only, no label) — `closest` stops at the nearest
+  // match, so listing the inner box would find zero labels and defeat the fallback.
   const row = el.closest(
-    '[data-automation-id^="formField"], [data-automation-id="promptField"], .iCIMS_FormRow, .field-wrapper, [data-qa="field"], li.application-question, .custom-question',
+    '[data-automation-id^="formField"], [data-automation-id="promptField"], .iCIMS_FormRow, .field-wrapper, [data-qa="field"], li.application-question, .custom-question, .crc-form-row',
   );
   if (!row) return '';
   const candidates = Array.from(
     row.querySelectorAll(
-      '[data-automation-id="formLabel"], [data-automation-id="promptLabel"], .iCIMS_FieldLabel, .field-label, .control-label, .application-label',
+      '[data-automation-id="formLabel"], [data-automation-id="promptLabel"], .iCIMS_FieldLabel, .field-label, .control-label, .application-label, .crm-from-label',
     ),
   ).filter((node) => !node.querySelector('input:not([type="hidden"]), select, textarea, [role="combobox"]'));
   if (candidates.length !== 1) return '';

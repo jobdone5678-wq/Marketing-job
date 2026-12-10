@@ -156,3 +156,48 @@ describe('Keka careers fixture', () => {
     expect(input('mobilePhone.number').value).toBe('9849012345');
   });
 });
+
+describe('Zoho Recruit careers fixture', () => {
+  beforeEach(() => load('zoho-recruit-apply.html'));
+
+  it('recognises the form as an application through its résumé upload', () => {
+    expect(looksLikeApplication(extractUploads(document))).toBe(true);
+  });
+
+  it('resolves Zoho’s detached `.crm-from-label` through the row adapter and maps each identity field', () => {
+    // Zoho gives the <input> no id/placeholder/aria and leaves the label in a
+    // sibling branch, so every field fell back to its opaque `rec-form_<id>` name
+    // and matched nothing on the live portal. adapterQuestionLabel recovers the
+    // human label from the `.crc-form-row` wrapper.
+    const fields = extractForm(document);
+    const byLabel = new Map(fields.map((f) => [f.label, matchFieldKey(f.label)] as const));
+    expect(byLabel.get('First Name *')).toBe('firstName');
+    expect(byLabel.get('Last Name *')).toBe('lastName');
+    expect(byLabel.get('Email *')).toBe('email');
+    expect(byLabel.get('Mobile *')).toBe('phone');
+    expect(byLabel.get('LinkedIn *')).toBe('linkedin');
+    // No field is left showing its raw Zoho field name.
+    expect(fields.some((f) => f.label.startsWith('rec-form_'))).toBe(false);
+    // Labels stay unique, so none is dropped as a duplicate (UNFILLABLE).
+    const labels = fields.map((f) => f.label);
+    expect(new Set(labels).size).toBe(labels.length);
+  });
+
+  it('writes the profile into the Lyte inputs through the deterministic plan', () => {
+    const fields = extractForm(document);
+    const fills = planLabelFills(fields, {
+      firstName: 'Rajesh',
+      lastName: 'Talagana',
+      email: 'rajesh@example.com',
+      phone: '9849012345',
+    });
+    const outcomes = fillByLabel(document, fills);
+    for (const label of ['First Name *', 'Last Name *', 'Email *', 'Mobile *']) {
+      expect(outcomes.find((o) => o.label === label)?.status).toBe('filled');
+    }
+    expect(input('zoho-firstname').value).toBe('Rajesh');
+    expect(input('zoho-lastname').value).toBe('Talagana');
+    expect(input('zoho-email').value).toBe('rajesh@example.com');
+    expect(input('zoho-mobile').value).toBe('9849012345');
+  });
+});
