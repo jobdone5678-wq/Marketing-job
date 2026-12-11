@@ -634,6 +634,9 @@ export class ServerVercelProviderClient extends ProviderClient {
     };
 
     const { system, modelMessages } = formatMessagesForAiSdk(messages);
+    const providerOptions = this.isSubqEndpoint && options?.reasoningEffort
+      ? { 'custom-provider': { reasoningEffort: options.reasoningEffort } }
+      : undefined;
 
     // If text format requested explicitly, execute single attempt
     if (options?.responseFormat === 'text') {
@@ -651,6 +654,7 @@ export class ServerVercelProviderClient extends ProviderClient {
           messages: modelMessages,
           temperature: this.requestTemperature(options?.temperature),
           maxOutputTokens: options?.maxTokens,
+          providerOptions,
           abortSignal: attemptSignal,
           maxRetries: 0,
         });
@@ -705,6 +709,7 @@ export class ServerVercelProviderClient extends ProviderClient {
           output: Output.object({ schema }),
           temperature: this.requestTemperature(options?.temperature),
           maxOutputTokens: options?.maxTokens,
+          providerOptions,
           abortSignal: attemptSignal,
           maxRetries: 0,
         });
@@ -758,6 +763,7 @@ export class ServerVercelProviderClient extends ProviderClient {
           output: Output.json(),
           temperature: this.requestTemperature(options?.temperature),
           maxOutputTokens: options?.maxTokens,
+          providerOptions,
           abortSignal: attemptSignal,
           maxRetries: 0,
         });
@@ -821,6 +827,7 @@ export class ServerVercelProviderClient extends ProviderClient {
         messages: tier3Messages,
         temperature: this.requestTemperature(options?.temperature),
         maxOutputTokens: options?.maxTokens,
+        providerOptions,
         abortSignal: attemptSignal,
         maxRetries: 0,
       });

@@ -283,12 +283,13 @@ test('generateCoverLetter passes sanitized recipientName for greeting and defaul
   assert.equal(capturedPrompts[1].includes('Target Recipient Name:'), false);
 });
 
-test('generateCoverLetter uses 45s budget, json_prompt format, and maps provider 504 timeouts clearly', async () => {
+test('generateCoverLetter reserves time for one retry and maps repeated provider timeouts clearly', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1) });
   const { ProviderError } = await import('../src/lib/ai/provider-client.ts');
   const { COVER_LETTER_GENERATION_TIMEOUT_MS } = await import(
     '../src/lib/cover-letters/generator.ts'
   );
-  assert.equal(COVER_LETTER_GENERATION_TIMEOUT_MS, 45_000);
+  assert.equal(COVER_LETTER_GENERATION_TIMEOUT_MS, 65_000);
 
   const db = makeDbMock({
     candidate: {
@@ -300,7 +301,7 @@ test('generateCoverLetter uses 45s budget, json_prompt format, and maps provider
     },
   });
 
-  let observedOptions = null;
+  const observedOptions = [];
   await assert.rejects(
     () =>
       generateCoverLetter(
@@ -310,7 +311,8 @@ test('generateCoverLetter uses 45s budget, json_prompt format, and maps provider
           db,
           providerClient: {
             async generateChatCompletion(_messages, options) {
-              observedOptions = options;
+              observedOptions.push(options);
+              t.mock.timers.tick(options.timeoutMs);
               throw new ProviderError('Request timed out', 504, 'TIMEOUT');
             },
           },
@@ -321,8 +323,9 @@ test('generateCoverLetter uses 45s budget, json_prompt format, and maps provider
       err?.status === 504 &&
       /Cover letter generation timed out waiting on the AI provider/i.test(err?.message || ''),
   );
-  assert.equal(observedOptions?.responseFormat, 'json_prompt');
-  assert.ok((observedOptions?.timeoutMs ?? 0) > 40_000);
+  assert.deepEqual(observedOptions.map((options) => options.timeoutMs), [32_000, 33_000]);
+  assert.ok(observedOptions.every((options) =>
+    options.responseFormat === 'json_prompt' && options.reasoningEffort === 'low'));
 });
 
 test('generateCoverLetter identifies the settings that own a rejected provider key', async () => {
@@ -391,6 +394,48 @@ test('generateCoverLetter can correct a draft after the old 15s deadline', async
     },
   );
 
-  assert.deepEqual(budgets, [45_000, 29_000]);
+  assert.deepEqual(budgets, [32_000, 49_000]);
+  assert.equal(result.subject, 'Application for Backend Engineer');
+});
+
+test('generateCoverLetter retries truncated output with a larger budget within the same deadline', async (t) => {
+  const { ProviderError } = await import('../src/lib/ai/provider-client.ts');
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1) });
+  const db = makeDbMock({
+    candidate: {
+      id: 'cand-truncated',
+      user_id: 'user-truncated',
+      full_name: 'Jane Doe',
+      primary_skills: 'TypeScript',
+      confirmed_facts: { summary: 'Backend engineer.' },
+    },
+  });
+  const attempts = [];
+  const result = await generateCoverLetter('user-truncated', { jobTitle: 'Backend Engineer' }, {
+    db,
+    providerClient: {
+      async generateChatCompletion(messages, options) {
+        attempts.push({ maxTokens: options.maxTokens, timeoutMs: options.timeoutMs });
+        if (attempts.length === 1) {
+          t.mock.timers.tick(7000);
+          throw new ProviderError('Provider output was truncated', 502, 'TRUNCATED_RESPONSE');
+        }
+        assert.match(messages.at(-1).content, /short, complete JSON response/);
+        return {
+          text: '',
+          rawJson: {
+            subject: 'Application for Backend Engineer',
+            coverLetter:
+              'Dear Hiring Team, I would welcome the chance to contribute my TypeScript skills as a backend engineer on your team.',
+            groundedFactsUsed: ['TypeScript'],
+          },
+        };
+      },
+    },
+  });
+  assert.deepEqual(attempts, [
+    { maxTokens: 2400, timeoutMs: 32_000 },
+    { maxTokens: 4000, timeoutMs: 58_000 },
+  ]);
   assert.equal(result.subject, 'Application for Backend Engineer');
 });
