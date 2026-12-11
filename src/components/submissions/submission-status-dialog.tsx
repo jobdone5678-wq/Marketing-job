@@ -24,7 +24,8 @@ import {
 import { toast } from 'sonner';
 import { updateSubmissionStatus } from '@/lib/submissions/submissions';
 import type { JobSubmission, SubmissionStatus } from '@/types/database';
-import { CalendarIcon } from 'lucide-react';
+import Link from 'next/link';
+import { CalendarIcon, EditIcon, ExternalLinkIcon, MapPinIcon, DollarSignIcon, Building2Icon } from 'lucide-react';
 
 const STATUS_OPTIONS: { label: string; value: SubmissionStatus }[] = [
   { label: 'Draft (not submitted)', value: 'Draft' },
@@ -128,12 +129,18 @@ export function SubmissionStatusDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center justify-between">
             <Badge variant="outline" className="text-[13px]">
               Quick Pipeline Transition
             </Badge>
+            <Link href={`/dashboard/submissions/${submission.id}/edit`} onClick={() => onOpenChange(false)}>
+              <Button variant="outline" size="sm" className="cursor-pointer gap-1.5 text-[13px]">
+                <EditIcon className="size-3.5" />
+                Edit Full Details
+              </Button>
+            </Link>
           </div>
           <DialogTitle className="text-[17px] font-medium">Update Submission Stage</DialogTitle>
           <DialogDescription className="text-muted-foreground text-[13px]">
@@ -142,7 +149,40 @@ export function SubmissionStatusDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSave} className="space-y-4 py-2 text-[13px]">
+        {/* Job details summary */}
+        <div className="border-border/60 bg-muted/30 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border px-3 py-2.5 text-[12px]">
+          {submission.job_location && (
+            <span className="text-muted-foreground flex items-center gap-1">
+              <MapPinIcon className="size-3" />
+              {submission.job_location}
+            </span>
+          )}
+          {submission.submitted_rate && (
+            <span className="text-muted-foreground flex items-center gap-1">
+              <DollarSignIcon className="size-3" />
+              {submission.submitted_rate}
+            </span>
+          )}
+          {submission.vendor_company && (
+            <span className="text-muted-foreground flex items-center gap-1">
+              <Building2Icon className="size-3" />
+              {submission.vendor_company}
+            </span>
+          )}
+          {submission.job_url && (
+            <a
+              href={submission.job_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-primary flex items-center gap-1 hover:underline"
+            >
+              <ExternalLinkIcon className="size-3" />
+              View Job
+            </a>
+          )}
+        </div>
+
+        <form onSubmit={handleSave} className="space-y-4 py-1 text-[13px]">
           <div className="space-y-1.5">
             <Label htmlFor="quick-status" className="text-[13px] font-medium">
               New Status Stage
@@ -228,7 +268,7 @@ export function SubmissionStatusDialog({
               placeholder="e.g. Candidate confirmed slot, sent prep questions..."
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              rows={2}
+              rows={5}
               className="bg-background text-[13px]"
             />
           </div>

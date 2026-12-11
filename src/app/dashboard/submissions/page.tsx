@@ -35,6 +35,35 @@ import {
   MailIcon,
 } from 'lucide-react';
 
+function CompanyLogo({ companyName, jobUrl }: { companyName: string; jobUrl?: string | null }) {
+  const [failed, setFailed] = React.useState(false);
+  const domain = React.useMemo(() => {
+    if (!jobUrl) return null;
+    try {
+      return new URL(jobUrl).hostname.replace(/^www\./, '');
+    } catch {
+      return null;
+    }
+  }, [jobUrl]);
+
+  if (domain && !failed) {
+    return (
+      <img
+        src={`https://logo.clearbit.com/${domain}`}
+        alt={companyName}
+        className="size-10 rounded-lg object-contain"
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+
+  return (
+    <div className="bg-muted border-border/70 text-muted-foreground flex size-10 items-center justify-center rounded-lg border text-[15px] font-semibold">
+      {companyName.charAt(0).toUpperCase()}
+    </div>
+  );
+}
+
 export default function SubmissionsPage() {
   const [submissions, setSubmissions] = React.useState<JobSubmission[]>([]);
   const submissionRequest = React.useRef(0);
@@ -520,13 +549,15 @@ export default function SubmissionsPage() {
           filteredSubmissions.map((sub) => (
             <div
               key={sub.id}
-              className="hover:bg-muted/30 group flex items-center px-4 py-4 transition-colors"
+              className="hover:bg-muted/30 group flex cursor-pointer items-center px-4 py-4 transition-colors"
+              onClick={() => {
+                setActiveSubmissionForStatus(sub);
+                setStatusDialogOpen(true);
+              }}
             >
               {/* Company logo / initial */}
               <div className="mr-4 flex shrink-0 items-center">
-                <div className="bg-muted border-border/70 text-muted-foreground flex size-10 items-center justify-center rounded-lg border text-[15px] font-semibold">
-                  {sub.company_name.charAt(0).toUpperCase()}
-                </div>
+                <CompanyLogo companyName={sub.company_name} jobUrl={sub.job_url} />
               </div>
 
               {/* Job details */}
@@ -563,6 +594,7 @@ export default function SubmissionsPage() {
                         href={sub.job_url}
                         target="_blank"
                         rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
                         className="text-primary flex items-center gap-0.5 hover:underline"
                       >
                         View <ExternalLinkIcon className="size-2.5" />
@@ -579,19 +611,9 @@ export default function SubmissionsPage() {
 
               {/* Status + actions */}
               <div className="flex w-[150px] shrink-0 items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveSubmissionForStatus(sub);
-                    setStatusDialogOpen(true);
-                  }}
-                  className="cursor-pointer transition-opacity hover:opacity-80"
-                  title="Click to update status"
-                >
-                  {getStatusBadge(sub.status)}
-                </button>
+                {getStatusBadge(sub.status)}
                 <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
-                  <Link href={`/dashboard/submissions/${sub.id}/edit`}>
+                  <Link href={`/dashboard/submissions/${sub.id}/edit`} onClick={(e) => e.stopPropagation()}>
                     <Button
                       variant="ghost"
                       size="sm"
@@ -604,7 +626,7 @@ export default function SubmissionsPage() {
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => handleDelete(sub.id, sub.company_name)}
+                    onClick={(e) => { e.stopPropagation(); handleDelete(sub.id, sub.company_name); }}
                     className="text-muted-foreground hover:text-destructive size-7 cursor-pointer rounded-lg p-0"
                     aria-label={`Delete ${sub.company_name}`}
                   >
