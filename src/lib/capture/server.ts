@@ -8,18 +8,46 @@ import { applicationUrlKey } from '@/lib/jobs/application-state';
 import { z } from 'zod';
 import { cors } from '@/lib/http/cors';
 export { cors };
+
+// Optional: VM-based unit tests load this module with a fixed dependency map.
+// When the cache is not provided, auth falls back to a direct read.
+function cacheModule(): typeof import('@/lib/db/cache') | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('@/lib/db/cache') as typeof import('@/lib/db/cache') | undefined;
+    return mod && typeof mod.cached === 'function' ? mod : null;
+  } catch {
+    return null;
+  }
+}
+
+function credentialCacheKey(hash: string): string {
+  return `extcred:${hash}`;
+}
 export const tokenHash = (value: string) => createHash('sha256').update(value).digest('hex');
 export type ExtensionProfile = { id: string; status: string; role: 'candidate' };
-export async function extensionProfile(request: Request): Promise<ExtensionProfile> {
-  const header = request.headers.get('authorization') || '';
-  if (!/^Bearer [A-Za-z0-9_-]{20,128}$/.test(header)) {
-    throw new CaptureError('Authentication required. Missing or malformed extension token.', 401);
-  }
-  const db = database();
+
+// Credential -> profile is the single hottest read in the product: every
+// extension call pays it. The expires_at/revoked_at check below still runs on
+// every call, but a revocation written to Postgres can only be seen once this
+// short TTL lapses, so keep it tight. Pairing routes also invalidate on write.
+const EXTENSION_AUTH_TTL_SECONDS = 10;
+
+type CachedCredential = {
+  owner_id: string;
+  expires_at: string;
+  revoked_at: string | null;
+  profile: ExtensionProfile | null;
+};
+
+async function loadExtensionCredential(
+  db: any,
+  hash: string
+): Promise<CachedCredential | null> {
   const { data, error } = await db
     .from('extension_credentials')
     .select('owner_id,expires_at,revoked_at,profile:profiles!inner(id,status,role)')
-    .eq('token_hash', tokenHash(header.slice(7)))
+    .eq('token_hash', hash)
     .maybeSingle();
   checkDb(error);
   const credential = data as {
@@ -28,13 +56,11 @@ export async function extensionProfile(request: Request): Promise<ExtensionProfi
     revoked_at: string | null;
     profile?: ExtensionProfile | ExtensionProfile[] | null;
   } | null;
-  if (!credential || credential.revoked_at || Date.parse(credential.expires_at) <= Date.now()) {
-    throw new CaptureError('Extension session expired or revoked. Please pair again.', 401);
-  }
-  const embeddedProfile = Array.isArray(credential.profile)
+  if (!credential) return null;
+  const embedded = Array.isArray(credential.profile)
     ? credential.profile[0] ?? null
     : credential.profile ?? null;
-  let profile = embeddedProfile;
+  let profile = embedded;
   if (!profile) {
     const { data: profileData, error: profileError } = await db
       .from('profiles')
@@ -44,6 +70,31 @@ export async function extensionProfile(request: Request): Promise<ExtensionProfi
     checkDb(profileError);
     profile = profileData as ExtensionProfile | null;
   }
+  return {
+    owner_id: credential.owner_id,
+    expires_at: credential.expires_at,
+    revoked_at: credential.revoked_at,
+    profile,
+  };
+}
+
+export async function extensionProfile(request: Request): Promise<ExtensionProfile> {
+  const header = request.headers.get('authorization') || '';
+  if (!/^Bearer [A-Za-z0-9_-]{20,128}$/.test(header)) {
+    throw new CaptureError('Authentication required. Missing or malformed extension token.', 401);
+  }
+  const hash = tokenHash(header.slice(7));
+  const cache = cacheModule();
+  const load = () => loadExtensionCredential(database(), hash);
+  const credential = cache
+    ? await cache.cached(credentialCacheKey(hash), load, {
+        ttlSeconds: EXTENSION_AUTH_TTL_SECONDS,
+      })
+    : await load();
+  if (!credential || credential.revoked_at || Date.parse(credential.expires_at) <= Date.now()) {
+    throw new CaptureError('Extension session expired or revoked. Please pair again.', 401);
+  }
+  const profile = credential.profile;
   if (!profile || profile.status !== 'active') {
     throw new CaptureError('Active user profile required to use the extension.', 403);
   }

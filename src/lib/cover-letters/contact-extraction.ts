@@ -319,14 +319,24 @@ export async function extractFallbackJobContacts(
     candidateRow && typeof candidateRow.id === 'string' ? candidateRow.id : null;
 
   if (candidateId) {
-    const { data: submissionRows } = await db
-      .from('job_submissions')
-      .select(
-        'id, job_url, company_name, job_title, vendor_contact_email, vendor_contact_name, rtr_document, updated_at',
-      )
-      .eq('candidate_id', candidateId)
-      .order('updated_at', { ascending: false })
-      .limit(50);
+    const [{ data: submissionRows }, outsideRes] = await Promise.all([
+      db
+        .from('job_submissions')
+        .select(
+          'id, job_url, company_name, job_title, vendor_contact_email, vendor_contact_name, rtr_document, updated_at',
+        )
+        .eq('candidate_id', candidateId)
+        .order('updated_at', { ascending: false })
+        .limit(50),
+      !fallbackDescription
+        ? db
+            .from('outside_jobs')
+            .select('job_url, company, title, description, description_html, updated_at')
+            .eq('candidate_id', candidateId)
+            .order('updated_at', { ascending: false })
+            .limit(50)
+        : Promise.resolve({ data: null }),
+    ]);
 
     const rows = Array.isArray(submissionRows)
       ? (submissionRows as SubmissionContactRow[])
@@ -398,13 +408,7 @@ export async function extractFallbackJobContacts(
     }
 
     if (!fallbackDescription) {
-      const { data: outsideRows } = await db
-        .from('outside_jobs')
-        .select('job_url, company, title, description, description_html, updated_at')
-        .eq('candidate_id', candidateId)
-        .order('updated_at', { ascending: false })
-        .limit(50);
-
+      const outsideRows = outsideRes?.data;
       const outsideList = Array.isArray(outsideRows)
         ? (outsideRows as OutsideJobRow[])
         : [];

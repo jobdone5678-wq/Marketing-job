@@ -210,6 +210,16 @@ export interface CoverLetterDbClient {
       download: (
         path: string,
       ) => Promise<{ data: { arrayBuffer: () => Promise<ArrayBuffer> } | null; error: unknown }>;
+      /**
+       * Metadata-only lookup. Optional so existing test doubles that only
+       * implement download() keep working; production always provides it.
+       */
+      info?: (
+        path: string,
+      ) => Promise<{
+        data: { size?: number; contentLength?: number; contentType?: string } | null;
+        error: unknown;
+      }>;
     };
   };
 }

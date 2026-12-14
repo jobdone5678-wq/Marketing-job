@@ -93,6 +93,7 @@ export function CoverLetterDraftModal({
   const [loadingContacts, setLoadingContacts] = React.useState(false);
   const [selectedContactEmail, setSelectedContactEmail] = React.useState<string | null>(null);
   const [generating, setGenerating] = React.useState(false);
+  const [generationStatus, setGenerationStatus] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [connectingGmail, setConnectingGmail] = React.useState(false);
 
@@ -111,6 +112,7 @@ export function CoverLetterDraftModal({
   const [savedResult, setSavedResult] = React.useState<SaveCoverLetterDraftResponse | null>(null);
 
   const saveInFlightRef = React.useRef(false);
+  const generateAbortRef = React.useRef<AbortController | null>(null);
   const savedBannerRef = React.useRef<HTMLDivElement>(null);
   const recipientTouchedRef = React.useRef(false);
   const autoAppliedForJobRef = React.useRef<string | null>(null);
@@ -230,6 +232,8 @@ export function CoverLetterDraftModal({
     return () => {
       active = false;
       controller.abort();
+      generateAbortRef.current?.abort();
+      generateAbortRef.current = null;
     };
   }, [isOpen, jobSlug, jobTitle, companyName, jobDescription, isFreeHireJob, loadReadiness]);
 
@@ -274,7 +278,12 @@ export function CoverLetterDraftModal({
 
   const handleGenerate = async (regenerate = false) => {
     if (generating) return;
+    generateAbortRef.current?.abort();
+    const controller = new AbortController();
+    generateAbortRef.current = controller;
+
     setGenerating(true);
+    setGenerationStatus('Loading verified profile...');
     setErrorMsg(null);
     setErrorCode(null);
     setSavedResult(null);
@@ -283,7 +292,10 @@ export function CoverLetterDraftModal({
         `/api/jobs/${encodeURIComponent(jobSlug)}/cover-letter-draft/generate`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream, application/json',
+          },
           body: JSON.stringify({
             jobTitle,
             companyName: companyName || undefined,
@@ -291,21 +303,86 @@ export function CoverLetterDraftModal({
             recipientName: recipientName.trim() || null,
             regenerate,
           }),
+          signal: controller.signal,
         },
       );
-      const data = await response.json();
-      if (!response.ok) {
-        setErrorMsg(data.error || 'Failed to generate cover letter.');
-        setErrorCode(data.code || null);
+
+      const contentType = response.headers.get('content-type') || '';
+      if (!response.ok || !contentType.includes('text/event-stream') || !response.body) {
+        const data = await response.json();
+        if (!response.ok) {
+          setErrorMsg(data.error || 'Failed to generate cover letter.');
+          setErrorCode(data.code || null);
+          return;
+        }
+        setSubject(data.subject || '');
+        setCoverLetter(data.coverLetter || '');
+        setProviderMode(data.providerMode || null);
         return;
       }
-      setSubject(data.subject || '');
-      setCoverLetter(data.coverLetter || '');
-      setProviderMode(data.providerMode || null);
-    } catch {
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let receivedTerminal = false;
+
+      const processBlock = (rawBlock: string) => {
+        const lines = rawBlock.split(/\r?\n/);
+        let eventName = 'message';
+        const dataLines: string[] = [];
+        for (const line of lines) {
+          if (!line || line.startsWith(':')) continue;
+          if (line.startsWith('event:')) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith('data:')) {
+            dataLines.push(line.slice(5).trim());
+          }
+        }
+        if (dataLines.length === 0) return;
+        const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+        if (eventName === 'status') {
+          if (typeof parsed.message === 'string') {
+            setGenerationStatus(parsed.message);
+          }
+        } else if (eventName === 'result') {
+          receivedTerminal = true;
+          setSubject(typeof parsed.subject === 'string' ? parsed.subject : '');
+          setCoverLetter(typeof parsed.coverLetter === 'string' ? parsed.coverLetter : '');
+          setProviderMode(typeof parsed.providerMode === 'string' ? parsed.providerMode : null);
+        } else if (eventName === 'error') {
+          receivedTerminal = true;
+          setErrorMsg(
+            typeof parsed.error === 'string' ? parsed.error : 'Failed to generate cover letter.',
+          );
+          setErrorCode(typeof parsed.code === 'string' ? parsed.code : null);
+        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const blocks = buffer.split(/\r?\n\r?\n/);
+        buffer = blocks.pop() ?? '';
+        for (const block of blocks) {
+          processBlock(block);
+        }
+      }
+      if (buffer.trim()) {
+        processBlock(buffer);
+      }
+      if (!receivedTerminal && !controller.signal.aborted) {
+        setErrorMsg('Cover letter stream ended unexpectedly. Please try again.');
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
       setErrorMsg('Network error while generating cover letter. Please try again.');
     } finally {
+      if (generateAbortRef.current === controller) {
+        generateAbortRef.current = null;
+      }
       setGenerating(false);
+      setGenerationStatus(null);
     }
   };
 
@@ -680,7 +757,7 @@ export function CoverLetterDraftModal({
                 )}
                 <span>
                   {generating
-                    ? 'Generating...'
+                    ? generationStatus || 'Generating...'
                     : coverLetter.trim()
                       ? 'Regenerate Cover Letter'
                       : 'Generate Cover Letter'}

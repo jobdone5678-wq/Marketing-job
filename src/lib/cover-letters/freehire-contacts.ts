@@ -1,3 +1,4 @@
+import { cacheGet, cacheSet, CACHE_KEYS } from '../db/cache';
 import {
   dedupeDiscoveredContacts,
   validateAndBuildContact,
@@ -6,6 +7,8 @@ import type { CoverLetterDbClient, DiscoveredContact } from './types';
 
 export const FREEHIRE_CONTACT_TIMEOUT_MS = 2_500;
 export const FREEHIRE_CONTACT_CACHE_TTL_MS = 15 * 60 * 1000;
+const NEGATIVE_NOT_FOUND_TTL_SECONDS = 10 * 60;
+const NEGATIVE_TRANSIENT_TTL_SECONDS = 120;
 
 export interface FreeHireLookupOptions {
   db?: CoverLetterDbClient;
@@ -216,14 +219,27 @@ export async function fetchFreeHireRecruiterContacts(
     };
   }
 
+  const useSharedRedis = !options?.db && !options?.fetchFn && !options?.bypassMemoryCache;
+  if (useSharedRedis) {
+    const redisHit = await cacheGet<FreeHireLookupResult>(CACHE_KEYS.recruiterContacts(slug));
+    if (redisHit) {
+      return { ...redisHit, cached: true };
+    }
+  }
+
   const cached = await readCachedContacts(slug, nowMs, options);
   if (cached) {
-    return {
+    const hit: FreeHireLookupResult = {
       ok: true,
       contacts: cached.contacts,
       cached: true,
       fetchedAt: cached.fetchedAt,
     };
+    if (useSharedRedis) {
+      const ttlSeconds = Math.max(1, Math.round((cached.expiresAtMs - nowMs) / 1000));
+      cacheSet(CACHE_KEYS.recruiterContacts(slug), hit, ttlSeconds);
+    }
+    return hit;
   }
 
   const fetchImpl = options?.fetchFn ?? fetch;
@@ -256,23 +272,31 @@ export async function fetchFreeHireRecruiterContacts(
     const isTimeout =
       error instanceof Error &&
       (error.name === 'TimeoutError' || error.name === 'AbortError');
-    return {
+    const res: FreeHireLookupResult = {
       ok: false,
       contacts: [],
       cached: false,
       fetchedAt: fallbackIso,
       reason: isTimeout ? 'timeout' : 'upstream_error',
     };
+    if (useSharedRedis) {
+      cacheSet(CACHE_KEYS.recruiterContacts(slug), res, NEGATIVE_TRANSIENT_TTL_SECONDS);
+    }
+    return res;
   }
 
   if (response.status === 404) {
-    return {
+    const res: FreeHireLookupResult = {
       ok: false,
       contacts: [],
       cached: false,
       fetchedAt: fallbackIso,
       reason: 'not_found',
     };
+    if (useSharedRedis) {
+      cacheSet(CACHE_KEYS.recruiterContacts(slug), res, NEGATIVE_NOT_FOUND_TTL_SECONDS);
+    }
+    return res;
   }
 
   if (response.status === 429) {
@@ -286,13 +310,17 @@ export async function fetchFreeHireRecruiterContacts(
   }
 
   if (!response.ok) {
-    return {
+    const res: FreeHireLookupResult = {
       ok: false,
       contacts: [],
       cached: false,
       fetchedAt: fallbackIso,
       reason: 'upstream_error',
     };
+    if (useSharedRedis) {
+      cacheSet(CACHE_KEYS.recruiterContacts(slug), res, NEGATIVE_TRANSIENT_TTL_SECONDS);
+    }
+    return res;
   }
 
   let payload: unknown;
@@ -320,10 +348,18 @@ export async function fetchFreeHireRecruiterContacts(
   }
 
   const fetchedAt = await writeCachedContacts(slug, contacts, nowMs, options);
-  return {
+  const result: FreeHireLookupResult = {
     ok: true,
     contacts,
     cached: false,
     fetchedAt,
   };
+  if (useSharedRedis) {
+    cacheSet(
+      CACHE_KEYS.recruiterContacts(slug),
+      result,
+      Math.round(FREEHIRE_CONTACT_CACHE_TTL_MS / 1000),
+    );
+  }
+  return result;
 }

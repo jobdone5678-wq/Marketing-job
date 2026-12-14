@@ -3,7 +3,7 @@ import { createServerClient } from '@supabase/ssr';
 import { cookies as getNextCookies } from 'next/headers';
 import { database, checkDb, requireSameOrigin, CaptureError } from '@/lib/db/admin';
 import { cors } from '@/lib/capture/server';
-import { checkRateLimit, getClientIp } from '@/lib/shared/rate-limit';
+import * as rateLimit from '@/lib/shared/rate-limit';
 
 const tokenHash = (value: string) => createHash('sha256').update(value).digest('hex');
 
@@ -14,8 +14,11 @@ export async function OPTIONS(request: Request) {
 export async function POST(request: Request) {
   try {
     requireSameOrigin(request);
-    const ip = getClientIp(request);
-    const limit = checkRateLimit(`quick-pair:${ip}`, { windowMs: 60000, max: 20 });
+    const ip = rateLimit.getClientIp(request);
+    const limit = await (rateLimit.checkRateLimitDistributed ?? rateLimit.checkRateLimit)(`quick-pair:${ip}`, {
+      windowMs: 60000,
+      max: 20,
+    });
     if (!limit.allowed) {
       return cors(
         request,

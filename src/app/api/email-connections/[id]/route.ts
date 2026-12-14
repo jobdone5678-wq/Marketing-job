@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { emailConfig } from '@/lib/email-confirmations/config';
 import { decryptToken } from '@/lib/email-confirmations/crypto';
+import { invalidateCacheKey, invalidateCachePrefix } from '@/lib/db/cache';
 import {
   adminClient,
   CaptureError,
@@ -71,6 +72,10 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
       .eq('id', id)
       .eq('owner_id', profile.id);
     checkDb(error);
+    await Promise.all([
+      invalidateCachePrefix(`coverletter:readiness:${profile.id}:`),
+      invalidateCacheKey(`gmail:token:${connection.id}`),
+    ]);
     try {
       const token = decryptToken(connection.refresh_token_encrypted, emailConfig().encryptionKey);
       const response = await fetch('https://oauth2.googleapis.com/revoke', {

@@ -7,7 +7,7 @@ import {
   resumeRequestBody,
 } from '@/lib/extension-answers/candidate-context';
 import { approvedSavedAnswers } from '@/lib/extension-answers/saved-answers';
-import { checkRateLimit } from '@/lib/shared/rate-limit';
+import * as rateLimit from '@/lib/shared/rate-limit';
 import { z } from 'zod';
 import { isAutofillProse, isPrivateAutofillField, isUrlField } from '@/lib/ai/autofill-field-safety';
 import { isUnreviewedResume } from '@/lib/candidate/confirmed-facts';
@@ -150,7 +150,10 @@ export async function POST(request: Request) {
   let retryAfter = 60;
   const response = await extensionRoute(request, async () => {
     const actor = await extensionResumeActor(request);
-    const limit = checkRateLimit(`gen-answer:${actor.id}`, { windowMs: 60000, max: 60 });
+    const limit = await (rateLimit.checkRateLimitDistributed ?? rateLimit.checkRateLimit)(`gen-answer:${actor.id}`, {
+      windowMs: 60000,
+      max: 60,
+    });
     if (!limit.allowed) {
       retryAfter = Math.ceil(limit.resetInMs / 1000);
       throw new CaptureError('Rate limit exceeded. Please wait a moment.', 429);

@@ -1,5 +1,5 @@
 import { protectedRoute } from '@/lib/http/protected-route';
-import { checkRateLimit } from '@/lib/shared/rate-limit';
+import { checkRateLimitDistributed } from '@/lib/shared/rate-limit';
 import { discoverRecruiterContacts } from '@/lib/cover-letters/contact-discovery';
 import { DiscoverRecruiterContactsRequestSchema } from '@/lib/cover-letters/types';
 
@@ -16,7 +16,7 @@ export async function POST(
       return Response.json({ error: 'Job identifier is required.' }, { status: 400 });
     }
 
-    const rate = checkRateLimit(`recruiter-contacts:${profile.id}`, {
+    const rate = await checkRateLimitDistributed(`recruiter-contacts:${profile.id}`, {
       windowMs: 60_000,
       max: 60,
     });

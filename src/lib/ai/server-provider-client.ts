@@ -91,6 +91,7 @@ export function isUnsupportedParamError(err: any): boolean {
     bodyText.includes('extra_forbidden') ||
     bodyText.includes('unrecognized request argument') ||
     bodyText.includes('json_object') ||
+    bodyText.includes('reasoning_effort') ||
     bodyText.includes('not supported')
   );
 }
@@ -513,7 +514,7 @@ export class ServerVercelProviderClient extends ProviderClient {
   private getModel(supportsStructuredOutputs: boolean = false) {
     const trimmedKey = this.apiKey?.trim();
     const provider = createOpenAICompatible({
-      name: 'custom-provider',
+      name: 'customProvider',
       baseURL: resolveAiSdkBaseUrl(this.baseUrl),
       apiKey: trimmedKey && trimmedKey.length > 0 ? trimmedKey : undefined,
       headers: this.customHeaders,
@@ -634,8 +635,8 @@ export class ServerVercelProviderClient extends ProviderClient {
     };
 
     const { system, modelMessages } = formatMessagesForAiSdk(messages);
-    const providerOptions = this.isSubqEndpoint && options?.reasoningEffort
-      ? { 'custom-provider': { reasoningEffort: options.reasoningEffort } }
+    const providerOptions = this.supportsReasoningEffortParam && options?.reasoningEffort
+      ? { customProvider: { reasoningEffort: options.reasoningEffort } }
       : undefined;
 
     // If text format requested explicitly, execute single attempt

@@ -240,6 +240,57 @@ function collectSkillsAsked(fields: Field[]): Set<string> {
   return skillsAsked;
 }
 
+type FactBundle = {
+  typedScreening: Awaited<ReturnType<typeof getScreeningAnswers>>;
+  entries: Awaited<ReturnType<typeof listScreeningAnswerBank>>;
+  experience: Awaited<ReturnType<typeof listExperienceBank>> | null;
+  demographics: Awaited<ReturnType<typeof loadDemographicPreferencesSafe>>;
+  profileFallback: Record<string, unknown> | undefined;
+  userProfileFallback: Record<string, unknown> | undefined;
+};
+
+/**
+ * The six reads below are the same for every plan/choose call in a session.
+ * Cache them as one bundle keyed by the candidate's monotonic version: any
+ * candidate write bumps `version`, so the key changes and the cache
+ * self-invalidates. Injected `db` (tests/PGlite) bypasses the cache.
+ */
+async function loadFactBundle(
+  actorId: string,
+  candidate: { id?: string; version?: number },
+  needsExperienceBank: boolean,
+  db: any,
+  options?: OrchestratorOptions,
+): Promise<FactBundle> {
+  const load = async (): Promise<FactBundle> => {
+    const [typedScreening, entries, experience, demographics, profileFallback, userProfileFallback] =
+      await Promise.all([
+        getScreeningAnswers(actorId, db),
+        listScreeningAnswerBank(actorId, { db, sendableOnly: true }),
+        needsExperienceBank ? listExperienceBank(actorId, { db, tailorableOnly: true }) : undefined,
+        loadDemographicPreferencesSafe(actorId, db),
+        loadProfileFallback(actorId, db),
+        loadUserProfileSafe(actorId, db),
+      ]);
+    return {
+      typedScreening,
+      entries,
+      experience: experience ?? null,
+      demographics,
+      profileFallback,
+      userProfileFallback,
+    };
+  };
+
+  // Test/injected clients stay authoritative and deterministic.
+  if (options?.db) return load();
+
+  const { cached } = await import('../db/cache');
+  const version = typeof candidate.version === 'number' ? candidate.version : 0;
+  const key = `facts:${actorId}:${candidate.id ?? 'none'}:v${version}:exp${needsExperienceBank ? 1 : 0}`;
+  return cached(key, load, { ttlSeconds: 60 });
+}
+
 async function loadVerifiedFacts(
   actorId: string,
   candidate: Parameters<typeof buildVerifiedFacts>[0],
@@ -256,14 +307,14 @@ async function loadVerifiedFacts(
         field.label,
       ),
     );
-  const [typedScreening, entries, experience, demographics, profileFallback, userProfileFallback] = await Promise.all([
-    getScreeningAnswers(actorId, db),
-    listScreeningAnswerBank(actorId, { db, sendableOnly: true }),
-    needsExperienceBank ? listExperienceBank(actorId, { db, tailorableOnly: true }) : undefined,
-    loadDemographicPreferencesSafe(actorId, db),
-    loadProfileFallback(actorId, db),
-    loadUserProfileSafe(actorId, db),
-  ]);
+  const { typedScreening, entries, experience, demographics, profileFallback, userProfileFallback } =
+    await loadFactBundle(
+      actorId,
+      candidate as { id?: string; version?: number },
+      needsExperienceBank,
+      db,
+      options,
+    );
   const canonicalCandidate = resolveCanonicalCandidateRecord(
     candidate as Record<string, any>,
     profileFallback as Record<string, any> | null,

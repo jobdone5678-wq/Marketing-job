@@ -4,6 +4,7 @@ import { emailConfig } from '@/lib/email-confirmations/config';
 import { decryptToken, equalSecret } from '@/lib/email-confirmations/crypto';
 import { encryptToken } from '@/lib/email-confirmations/crypto';
 import { gmailJson } from '@/lib/email-confirmations/gmail';
+import { invalidateCachePrefix } from '@/lib/db/cache';
 import { adminClient, checkDb, requireCaptureStaff } from '@/lib/email-confirmations/server';
 
 const DEFAULT_RETURN_TO = '/dashboard/email-confirmations';
@@ -137,6 +138,8 @@ export async function GET(request: Request) {
         { onConflict: 'owner_id,provider,mailbox_email' },
       );
     checkDb(error);
+
+    await invalidateCachePrefix(`coverletter:readiness:${profile.id}:`);
 
     const mailStatus = grantedScopes.includes(GMAIL_COMPOSE_SCOPE)
       ? 'connected'

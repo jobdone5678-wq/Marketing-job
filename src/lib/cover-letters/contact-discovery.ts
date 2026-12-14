@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { cacheGet, cacheSet, CACHE_KEYS } from '../db/cache';
 import { extractFallbackJobContacts } from './contact-extraction';
 import {
   fetchFreeHireRecruiterContacts,
@@ -41,24 +43,66 @@ export async function discoverRecruiterContacts(
   options?: DiscoverRecruiterContactsOptions,
 ): Promise<ContactDiscoveryResult> {
   const parsed = DiscoverRecruiterContactsRequestSchema.parse(rawInput ?? {});
-  const db = await getDb(options?.db);
   const nowMs = options?.nowMs ?? Date.now();
   const cleanSlug = jobSlug.trim();
+  const useCache = !options?.db && !options?.fetchFn && !options?.bypassMemoryCache;
+
+  const jdHash = useCache
+    ? createHash('sha256')
+        .update(
+          JSON.stringify({
+            jobTitle: parsed.jobTitle ?? null,
+            companyName: parsed.companyName ?? null,
+            jobDescription: parsed.jobDescription ?? null,
+            isFreeHireJob: parsed.isFreeHireJob !== false,
+          }),
+        )
+        .digest('hex')
+        .slice(0, 16)
+    : '';
+  const cacheKey = useCache
+    ? CACHE_KEYS.userRecruiterContacts(actorId, cleanSlug, jdHash)
+    : null;
+
+  if (cacheKey) {
+    const cachedHit = await cacheGet<ContactDiscoveryResult>(cacheKey);
+    if (cachedHit) {
+      return { ...cachedHit, cached: true };
+    }
+  }
+
+  const db = await getDb(options?.db);
 
   let freehireResult: FreeHireLookupResult | null = null;
+  let fallbackContacts: DiscoveredContact[];
+
   if (parsed.isFreeHireJob !== false && cleanSlug) {
-    freehireResult = await fetchFreeHireRecruiterContacts(cleanSlug, {
-      db,
-      fetchFn: options?.fetchFn,
-      apiBase: options?.apiBase,
-      apiKey: options?.apiKey,
-      timeoutMs: options?.timeoutMs,
-      nowMs,
-      bypassMemoryCache: options?.bypassMemoryCache,
-    });
+    const [fhRes, fbRes] = await Promise.all([
+      fetchFreeHireRecruiterContacts(cleanSlug, {
+        db,
+        fetchFn: options?.fetchFn,
+        apiBase: options?.apiBase,
+        apiKey: options?.apiKey,
+        timeoutMs: options?.timeoutMs,
+        nowMs,
+        bypassMemoryCache: options?.bypassMemoryCache,
+      }),
+      extractFallbackJobContacts(
+        actorId,
+        cleanSlug,
+        {
+          jobTitle: parsed.jobTitle ?? null,
+          companyName: parsed.companyName ?? null,
+          jobDescription: parsed.jobDescription ?? null,
+        },
+        db,
+      ),
+    ]);
+    freehireResult = fhRes;
+    fallbackContacts = fbRes;
 
     if (freehireResult.ok && freehireResult.contacts.length > 0) {
-      return {
+      const result: ContactDiscoveryResult = {
         jobSlug: cleanSlug,
         contacts: freehireResult.contacts,
         sourceStatus: 'freehire',
@@ -66,21 +110,23 @@ export async function discoverRecruiterContacts(
         cached: freehireResult.cached,
         discoveredAt: freehireResult.fetchedAt,
       };
+      if (cacheKey) cacheSet(cacheKey, result, 300);
+      return result;
     }
+  } else {
+    fallbackContacts = await extractFallbackJobContacts(
+      actorId,
+      cleanSlug,
+      {
+        jobTitle: parsed.jobTitle ?? null,
+        companyName: parsed.companyName ?? null,
+        jobDescription: parsed.jobDescription ?? null,
+      },
+      db,
+    );
   }
 
-  const fallbackContacts = await extractFallbackJobContacts(
-    actorId,
-    cleanSlug,
-    {
-      jobTitle: parsed.jobTitle ?? null,
-      companyName: parsed.companyName ?? null,
-      jobDescription: parsed.jobDescription ?? null,
-    },
-    db,
-  );
-
-  return {
+  const result: ContactDiscoveryResult = {
     jobSlug: cleanSlug,
     contacts: fallbackContacts,
     sourceStatus: fallbackContacts.length > 0 ? 'fallback' : 'empty',
@@ -88,4 +134,8 @@ export async function discoverRecruiterContacts(
     cached: freehireResult?.cached ?? false,
     discoveredAt: freehireResult?.fetchedAt ?? new Date(nowMs).toISOString(),
   };
+  if (cacheKey && freehireResult?.reason !== 'rate_limited') {
+    cacheSet(cacheKey, result, 180);
+  }
+  return result;
 }

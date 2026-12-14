@@ -1,5 +1,5 @@
 import { protectedRoute } from '@/lib/http/protected-route';
-import { checkRateLimit } from '@/lib/shared/rate-limit';
+import { checkRateLimitDistributed } from '@/lib/shared/rate-limit';
 import {
   getCoverLetterDraftReadiness,
   saveCoverLetterDraft,
@@ -43,7 +43,10 @@ export async function POST(
       return Response.json({ error: 'Job identifier is required.' }, { status: 400 });
     }
 
-    const rate = checkRateLimit(`cover-letter-save:${profile.id}`, { windowMs: 60_000, max: 30 });
+    const rate = await checkRateLimitDistributed(`cover-letter-save:${profile.id}`, {
+      windowMs: 60_000,
+      max: 30,
+    });
     if (!rate.allowed) {
       return Response.json(
         { error: 'Too many draft save requests. Please wait a moment and try again.' },

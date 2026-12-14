@@ -13,6 +13,20 @@ import {
 } from '@/lib/candidate/answerbank';
 import { cors } from '@/lib/http/cors';
 
+// Optional cache invalidation. VM-based unit tests load this module with a fixed
+// dependency map, so resolve the cache defensively instead of importing it.
+async function invalidateUserCacheSafe(userId: string) {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('@/lib/db/cache') as typeof import('@/lib/db/cache') | undefined;
+    if (mod && typeof mod.invalidateUserCache === 'function') {
+      await mod.invalidateUserCache(userId);
+    }
+  } catch {
+    // Cache unavailable in this runtime; the write already succeeded.
+  }
+}
+
 
 const corsOptions = { methods: 'GET, POST, PUT, PATCH, DELETE, OPTIONS', credentials: false };
 
@@ -62,6 +76,7 @@ async function handleUpsert(request: Request, options?: RouteDbOptions) {
 
   // Provenance is always derived from the authenticated candidate endpoint, never trusted from body
   const entry = await upsertScreeningAnswerBankEntry(userId, body, options?.db, AUTHOR_CANDIDATE);
+  if (!options?.db) await invalidateUserCacheSafe(userId);
   return Response.json({ ok: true, entry });
 }
 
@@ -91,6 +106,7 @@ export async function PATCH(request: Request, options?: RouteDbOptions) {
     }
 
     const entry = await confirmScreeningAnswerBankEntry(userId, body.id, options?.db);
+    if (!options?.db) await invalidateUserCacheSafe(userId);
     return Response.json({ ok: true, entry });
   });
 }
@@ -106,6 +122,7 @@ export async function DELETE(request: Request, options?: RouteDbOptions) {
     const id = url.searchParams.get('id') ?? undefined;
     const topic = url.searchParams.get('topic') ?? undefined;
     const deleted = await deleteScreeningAnswerBankEntry(userId, { id, topic }, options?.db);
+    if (!options?.db) await invalidateUserCacheSafe(userId);
     return Response.json({ ok: true, deleted });
   });
 }

@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import { OrchestratorError, resolveProviderClient } from '../ai/autofill-orchestrator';
 import { ProviderError, stripMarkdownFences, type ChatMessage, type GenerateCompletionOptions } from '../ai/provider-client';
 import type { DnsLookupFn } from '../ai/ssrf-guard';
+import { cached as cachedValue, cacheGet, cacheSet, CACHE_KEYS } from '../db/cache';
 import { readResume } from '../resumes/validation';
 import {
   assembleCandidateTruthContext,
@@ -33,6 +35,7 @@ export interface GenerateCoverLetterOptions {
   nowYear?: number;
   signal?: AbortSignal;
   timeoutMs?: number;
+  onStage?: (stage: 'preparing' | 'drafting' | 'verifying' | 'cached') => void;
 }
 
 export interface GenerateCoverLetterResult extends GeneratedCoverLetter {
@@ -240,44 +243,86 @@ export async function generateCoverLetter(
   request: GenerateCoverLetterRequest,
   options?: GenerateCoverLetterOptions,
 ): Promise<GenerateCoverLetterResult> {
+  options?.onStage?.('preparing');
   const db = await getDb(options?.db);
 
-  let truth = await assembleCandidateTruthContext(actorId, db);
-  const resumeStatus = await resolveCandidateOriginalResume(actorId, truth.candidateName, {
-    db,
-    includeBytes: !truth.hasProfileData,
-  }).catch((err) => {
-    if (err instanceof CoverLetterError && err.code === 'RESUME_TOO_LARGE') {
-      return {
-        hasOriginalFile: true,
-        documentId: null,
-        filename: null,
-        sizeBytes: null,
-        oversized: true,
-        attachment: null,
-        warning: err.message,
-      };
-    }
-    throw err;
-  });
-
-  // If the candidate uploaded a valid PDF/DOCX that hasn't been saved into confirmed_facts yet,
-  // extract text directly from the stored file bytes so they are not blocked unnecessarily.
-  if (!truth.hasProfileData && resumeStatus.attachment) {
-    try {
-      const parsed = await readResume(
-        resumeStatus.attachment.bytes,
-        resumeStatus.attachment.rawFilename,
-      );
-      if (parsed.text.trim().length > 0) {
-        truth = {
-          ...truth,
-          resumeTextExcerpt: parsed.text.trim().slice(0, 4000),
-          hasProfileData: true,
+  const [truthResult, resumeMetaResult, providerMode] = await Promise.all([
+    assembleCandidateTruthContext(actorId, options?.db),
+    resolveCandidateOriginalResume(actorId, null, {
+      db: options?.db,
+      includeBytes: false,
+    }).catch((err) => {
+      if (err instanceof CoverLetterError && err.code === 'RESUME_TOO_LARGE') {
+        return {
+          hasOriginalFile: true,
+          documentId: null,
+          filename: null,
+          sizeBytes: null,
+          oversized: true,
+          attachment: null,
+          warning: err.message,
         };
       }
-    } catch {
-      // Leave hasProfileData false if unreadable
+      throw err;
+    }),
+    cachedValue(
+      CACHE_KEYS.aiProviderMode(actorId),
+      async () => {
+        try {
+          const { data: cfg } = await db
+            .from('user_ai_provider_configs')
+            .select('mode')
+            .eq('user_id', actorId)
+            .maybeSingle();
+          return cfg?.mode ? String(cfg.mode) : 'server';
+        } catch {
+          return 'server';
+        }
+      },
+      { ttlSeconds: 15, db: options?.db },
+    ),
+  ]);
+
+  let truth = truthResult;
+  let resumeStatus = resumeMetaResult;
+
+  // If the candidate uploaded a valid PDF/DOCX that hasn't been saved into confirmed_facts yet,
+  // download the file bytes and extract text directly so they are not blocked unnecessarily.
+  if (!truth.hasProfileData && resumeStatus.hasOriginalFile && !resumeStatus.oversized) {
+    const withBytes = await resolveCandidateOriginalResume(actorId, truth.candidateName, {
+      db: options?.db,
+      includeBytes: true,
+    }).catch((err) => {
+      if (err instanceof CoverLetterError && err.code === 'RESUME_TOO_LARGE') {
+        return {
+          hasOriginalFile: true,
+          documentId: null,
+          filename: null,
+          sizeBytes: null,
+          oversized: true,
+          attachment: null,
+          warning: err.message,
+        };
+      }
+      throw err;
+    });
+    resumeStatus = withBytes;
+    if (withBytes.attachment) {
+      try {
+        const parsed = await readResume(
+          withBytes.attachment.bytes,
+          withBytes.attachment.rawFilename,
+        );
+        if (parsed.text.trim().length > 0) {
+          truth = {
+            ...truth,
+            resumeTextExcerpt: parsed.text.trim().slice(0, 4000),
+            hasProfileData: true,
+          };
+        }
+      } catch {
+        // Leave hasProfileData false if unreadable
+      }
     }
   }
 
@@ -297,16 +342,38 @@ export async function generateCoverLetter(
     );
   }
 
-  let providerMode = 'server';
-  try {
-    const { data: cfg } = await db
-      .from('user_ai_provider_configs')
-      .select('mode')
-      .eq('user_id', actorId)
-      .maybeSingle();
-    if (cfg?.mode) providerMode = String(cfg.mode);
-  } catch {
-    // Default to 'server' display label if table lookup unavailable
+  const companyDisplay = request.companyName?.trim() || 'the hiring team';
+  const cleanRecipientName = request.recipientName
+    ? request.recipientName.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120)
+    : '';
+  const jdText = request.jobDescription?.trim().slice(0, 8000) || 'Not provided.';
+  const truthPrompt = formatTruthForPrompt(truth);
+
+  const canUseCache = !request.regenerate && !options?.db && !options?.providerClient;
+  const cacheDigest = canUseCache
+    ? createHash('sha256')
+        .update(
+          JSON.stringify({
+            jobTitle: request.jobTitle,
+            companyDisplay,
+            cleanRecipientName,
+            jdText,
+            truthPrompt,
+            providerMode,
+          }),
+        )
+        .digest('hex')
+        .slice(0, 24)
+    : null;
+
+  if (canUseCache && cacheDigest) {
+    const cachedGen = await cacheGet<GenerateCoverLetterResult>(
+      CACHE_KEYS.coverLetterGenerated(actorId, cacheDigest),
+    );
+    if (cachedGen) {
+      options?.onStage?.('cached');
+      return cachedGen;
+    }
   }
 
   let client: CoverLetterProviderClient;
@@ -314,7 +381,7 @@ export async function generateCoverLetter(
     client =
       options?.providerClient ??
       (await resolveProviderClient(actorId, {
-        db,
+        db: options?.db ?? db,
         fetchFn: options?.fetchFn,
         dnsLookup: options?.dnsLookup,
       }));
@@ -322,12 +389,7 @@ export async function generateCoverLetter(
     mapProviderError(error, providerMode);
   }
 
-  const companyDisplay = request.companyName?.trim() || 'the hiring team';
-  const cleanRecipientName = request.recipientName
-    ? request.recipientName.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120)
-    : '';
-  const jdText = request.jobDescription?.trim().slice(0, 8000) || 'Not provided.';
-  const truthPrompt = formatTruthForPrompt(truth);
+  options?.onStage?.('drafting');
 
   const systemPrompt = [
     'You write concise, professional job-application cover letters and email subject lines.',
@@ -432,6 +494,7 @@ export async function generateCoverLetter(
       continue;
     }
 
+    options?.onStage?.('verifying');
     const check = verifyCoverLetterGrounding(parsed.data, truth, { nowYear: options?.nowYear });
     if (!check.valid) {
       lastGroundingReasons = check.reasons;
@@ -442,11 +505,21 @@ export async function generateCoverLetter(
       ? 'No original PDF or DOCX resume is on record. You can still save this cover letter draft to Gmail, then attach your resume manually before sending.'
       : resumeStatus.warning;
 
-    return {
+    const generatedResult: GenerateCoverLetterResult = {
       ...parsed.data,
       providerMode,
       warning,
     };
+
+    if (canUseCache && cacheDigest) {
+      cacheSet(
+        CACHE_KEYS.coverLetterGenerated(actorId, cacheDigest),
+        generatedResult,
+        1800,
+      );
+    }
+
+    return generatedResult;
   }
 
   throw new CoverLetterError(
