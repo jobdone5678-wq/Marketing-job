@@ -1,5 +1,6 @@
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
+import { hasGmailSendScope } from '@/lib/cover-letters/types';
 import { emailConfig } from '@/lib/email-confirmations/config';
 import { decryptToken, equalSecret } from '@/lib/email-confirmations/crypto';
 import { encryptToken } from '@/lib/email-confirmations/crypto';
@@ -9,7 +10,6 @@ import { adminClient, checkDb, requireCaptureStaff } from '@/lib/email-confirmat
 
 const DEFAULT_RETURN_TO = '/dashboard/email-confirmations';
 const GMAIL_READONLY_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
-const GMAIL_COMPOSE_SCOPE = 'https://www.googleapis.com/auth/gmail.compose';
 
 function isAllowedRedirectOrigin(origin: string): boolean {
   try {
@@ -141,7 +141,7 @@ export async function GET(request: Request) {
 
     await invalidateCachePrefix(`coverletter:readiness:${profile.id}:`);
 
-    const mailStatus = grantedScopes.includes(GMAIL_COMPOSE_SCOPE)
+    const mailStatus = hasGmailSendScope(grantedScopes)
       ? 'connected'
       : 'connected_readonly';
     return NextResponse.redirect(

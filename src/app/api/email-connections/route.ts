@@ -1,11 +1,10 @@
+import { hasGmailSendScope } from '@/lib/cover-letters/types';
 import { gmailConfiguration } from '@/lib/email-confirmations/config';
 import {
   captureErrorResponse,
   checkDb,
   requireCaptureStaff,
 } from '@/lib/email-confirmations/server';
-
-const GMAIL_COMPOSE_SCOPE = 'https://www.googleapis.com/auth/gmail.compose';
 
 export async function GET() {
   try {
@@ -34,7 +33,7 @@ export async function GET() {
         ...row,
         granted_scopes: grantedScopes,
         has_draft_permission:
-          row?.status === 'connected' && grantedScopes.includes(GMAIL_COMPOSE_SCOPE),
+          row?.status === 'connected' && hasGmailSendScope(grantedScopes),
       };
     });
     return Response.json({

@@ -4,6 +4,7 @@ export type CoverLetterErrorCode =
   | 'GMAIL_NOT_CONNECTED'
   | 'GMAIL_RECONNECT_REQUIRED'
   | 'DRAFT_SAVE_IN_PROGRESS'
+  | 'EMAIL_SEND_IN_PROGRESS'
   | 'RESUME_TOO_LARGE'
   | 'NO_CANDIDATE_DATA'
   | 'DIRECT_PROVIDER_MODE'
@@ -28,8 +29,13 @@ export class CoverLetterError extends Error {
 
 export const GMAIL_READONLY_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
 export const GMAIL_COMPOSE_SCOPE = 'https://www.googleapis.com/auth/gmail.compose';
+export const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
 export const MAX_COVER_LETTER_ATTACHMENT_BYTES = 18 * 1024 * 1024;
 export const MAX_GMAIL_ENCODED_MESSAGE_BYTES = 25 * 1024 * 1024;
+
+export function hasGmailSendScope(scopes: readonly string[]): boolean {
+  return scopes.includes(GMAIL_COMPOSE_SCOPE) || scopes.includes(GMAIL_SEND_SCOPE);
+}
 
 export type GmailConnectionState =
   | 'connected_drafts'
@@ -42,6 +48,7 @@ export interface GmailReadinessStatus {
   configured: boolean;
   mailboxEmail: string | null;
   hasDraftPermission: boolean;
+  hasSendPermission: boolean;
   lastError: string | null;
 }
 
@@ -187,6 +194,33 @@ export const SaveCoverLetterDraftRequestSchema = z.object({
 
 export type SaveCoverLetterDraftRequest = z.infer<typeof SaveCoverLetterDraftRequestSchema>;
 
+export const SendCoverLetterEmailRequestSchema = z.object({
+  subject: z
+    .string()
+    .trim()
+    .min(1, 'Subject line is required.')
+    .max(200, 'Subject line must be 200 characters or fewer.')
+    .refine((value) => !/[\r\n]/.test(value), 'Subject must be a single line.'),
+  coverLetter: z
+    .string()
+    .trim()
+    .min(20, 'Cover letter must be at least 20 characters.')
+    .max(15000, 'Cover letter must be 15,000 characters or fewer.'),
+  jobTitle: z.string().trim().min(1).max(300),
+  companyName: optionalTrimmedText(200),
+  recipientEmail: z
+    .string()
+    .trim()
+    .min(1, 'Recipient email address is required to send via Gmail.')
+    .email('Enter a valid recipient email address.')
+    .max(320)
+    .refine((value) => !/[\r\n]/.test(value), 'Invalid email format.'),
+  recipientName: optionalTrimmedText(120),
+  clientRequestId: z.string().uuid().optional(),
+});
+
+export type SendCoverLetterEmailRequest = z.infer<typeof SendCoverLetterEmailRequestSchema>;
+
 export interface CoverLetterDbQueryBuilder
   extends PromiseLike<{ data: Record<string, unknown>[] | null; error: unknown }> {
   select: (columns?: string) => CoverLetterDbQueryBuilder;
@@ -268,5 +302,17 @@ export interface SaveCoverLetterDraftResponse {
   attachmentFilename: string | null;
   recipientIncluded: boolean;
   notes: string[];
+  warnings: string[];
+}
+
+export interface SendCoverLetterEmailResponse {
+  ok: true;
+  gmailMessageId: string;
+  gmailThreadId: string | null;
+  gmailSentUrl: string;
+  mailboxEmail: string;
+  recipientEmail: string;
+  hasAttachment: boolean;
+  attachmentFilename: string | null;
   warnings: string[];
 }

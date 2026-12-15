@@ -34,6 +34,12 @@ export interface GmailDraftResponse {
   };
 }
 
+export interface GmailSendResponse {
+  id: string;
+  threadId?: string;
+  labelIds?: string[];
+}
+
 export class GmailDraftApiError extends Error {
   status: number;
   insufficientScope: boolean;
@@ -107,6 +113,53 @@ function isGmailScopeOrAuthError(status: number, bodyText: string): boolean {
   );
 }
 
+async function sendGmailRawRequest<T extends { id?: string }>(
+  method: 'POST' | 'PUT',
+  path: string,
+  accessToken: string,
+  body: Record<string, unknown>,
+  messages: {
+    actionLabel: string;
+    reconnectMessage: string;
+    missingIdMessage: string;
+    notFoundMessage?: string;
+  },
+  fetchFn: typeof fetch = fetch,
+): Promise<T> {
+  const response = await fetchFn(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(GMAIL_DRAFT_REQUEST_TIMEOUT_MS),
+    cache: 'no-store',
+  });
+
+  if (!response.ok) {
+    const bodyText = await response.text().catch(() => '');
+    if (response.status === 404 && messages.notFoundMessage) {
+      throw new GmailDraftApiError(messages.notFoundMessage, 404, { notFound: true });
+    }
+    if (isGmailScopeOrAuthError(response.status, bodyText)) {
+      throw new GmailDraftApiError(messages.reconnectMessage, response.status, {
+        insufficientScope: true,
+      });
+    }
+    throw new GmailDraftApiError(
+      messages.actionLabel,
+      response.status >= 500 ? 502 : response.status,
+    );
+  }
+
+  const payload = (await response.json()) as T;
+  if (!payload?.id) {
+    throw new GmailDraftApiError(messages.missingIdMessage, 502);
+  }
+  return payload;
+}
+
 async function sendGmailDraftRequest(
   method: 'POST' | 'PUT',
   path: string,
@@ -114,44 +167,19 @@ async function sendGmailDraftRequest(
   rawBase64Url: string,
   fetchFn: typeof fetch = fetch,
 ): Promise<GmailDraftResponse> {
-  const response = await fetchFn(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, {
+  return sendGmailRawRequest<GmailDraftResponse>(
     method,
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
+    path,
+    accessToken,
+    { message: { raw: rawBase64Url } },
+    {
+      actionLabel: 'Gmail could not save the draft right now. Please retry.',
+      reconnectMessage: 'Reconnect Gmail to enable Drafts.',
+      missingIdMessage: 'Gmail did not return a draft identifier.',
+      notFoundMessage: 'Gmail draft was not found.',
     },
-    body: JSON.stringify({
-      message: {
-        raw: rawBase64Url,
-      },
-    }),
-    signal: AbortSignal.timeout(GMAIL_DRAFT_REQUEST_TIMEOUT_MS),
-    cache: 'no-store',
-  });
-
-  if (!response.ok) {
-    const bodyText = await response.text().catch(() => '');
-    if (response.status === 404) {
-      throw new GmailDraftApiError('Gmail draft was not found.', 404, { notFound: true });
-    }
-    if (isGmailScopeOrAuthError(response.status, bodyText)) {
-      throw new GmailDraftApiError(
-        'Reconnect Gmail to enable Drafts.',
-        response.status,
-        { insufficientScope: true },
-      );
-    }
-    throw new GmailDraftApiError(
-      'Gmail could not save the draft right now. Please retry.',
-      response.status >= 500 ? 502 : response.status,
-    );
-  }
-
-  const payload = (await response.json()) as GmailDraftResponse;
-  if (!payload?.id) {
-    throw new GmailDraftApiError('Gmail did not return a draft identifier.', 502);
-  }
-  return payload;
+    fetchFn,
+  );
 }
 
 export async function createGmailDraft(
@@ -177,12 +205,38 @@ export async function updateGmailDraft(
   );
 }
 
+/**
+ * Send an RFC 2822 raw email directly through the user's connected Gmail account.
+ */
+export async function sendGmailMessage(
+  accessToken: string,
+  rawBase64Url: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<GmailSendResponse> {
+  return sendGmailRawRequest<GmailSendResponse>(
+    'POST',
+    'messages/send',
+    accessToken,
+    { raw: rawBase64Url },
+    {
+      actionLabel: 'Gmail could not send the email right now. Please retry.',
+      reconnectMessage: 'Reconnect Gmail to enable sending emails.',
+      missingIdMessage: 'Gmail did not return a sent message identifier.',
+    },
+    fetchFn,
+  );
+}
+
 export function buildGmailDraftWebUrl(draftId: string, messageId?: string | null): string {
   const target = (messageId || '').trim();
   if (target) {
     return `https://mail.google.com/mail/u/0/#drafts?compose=${encodeURIComponent(target)}`;
   }
   return `https://mail.google.com/mail/u/0/#drafts/${encodeURIComponent(draftId)}`;
+}
+
+export function buildGmailSentWebUrl(messageId: string): string {
+  return `https://mail.google.com/mail/u/0/#sent/${encodeURIComponent(messageId.trim())}`;
 }
 
 export async function gmailJson<T>(path: string, accessToken: string): Promise<T> {

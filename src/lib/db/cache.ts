@@ -265,6 +265,8 @@ export const CACHE_KEYS = {
   gmailAccessToken: (connectionId: string) => `gmail:token:${connectionId}`,
   coverLetterSaveIdem: (userId: string, jobSlug: string, requestId: string) =>
     `coverletter:save:${userId}:${jobSlug}:${requestId}`,
+  coverLetterSendIdem: (userId: string, jobSlug: string, requestId: string) =>
+    `coverletter:send:${userId}:${jobSlug}:${requestId}`,
 } as const;
 
 /** Every per-user bundle key, for one-shot invalidation after a profile write. */

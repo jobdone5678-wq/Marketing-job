@@ -12,6 +12,7 @@ import {
   Loader2,
   Mail,
   RefreshCw,
+  Send,
   Sparkles,
   Upload,
   UserCheck,
@@ -21,7 +22,7 @@ import type {
   ContactDiscoveryResult,
   CoverLetterDraftReadinessResponse,
   DiscoveredContact,
-  SaveCoverLetterDraftResponse,
+  SendCoverLetterEmailResponse,
 } from '@/lib/cover-letters/types';
 
 interface CoverLetterDraftModalProps {
@@ -94,7 +95,7 @@ export function CoverLetterDraftModal({
   const [selectedContactEmail, setSelectedContactEmail] = React.useState<string | null>(null);
   const [generating, setGenerating] = React.useState(false);
   const [generationStatus, setGenerationStatus] = React.useState<string | null>(null);
-  const [saving, setSaving] = React.useState(false);
+  const [sending, setSending] = React.useState(false);
   const [connectingGmail, setConnectingGmail] = React.useState(false);
 
   const [subject, setSubject] = React.useState(() => readSessionDraft(jobSlug).subject);
@@ -109,11 +110,11 @@ export function CoverLetterDraftModal({
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [errorCode, setErrorCode] = React.useState<string | null>(null);
   const [providerMode, setProviderMode] = React.useState<string | null>(null);
-  const [savedResult, setSavedResult] = React.useState<SaveCoverLetterDraftResponse | null>(null);
+  const [sentResult, setSentResult] = React.useState<SendCoverLetterEmailResponse | null>(null);
 
-  const saveInFlightRef = React.useRef(false);
+  const sendInFlightRef = React.useRef(false);
   const generateAbortRef = React.useRef<AbortController | null>(null);
-  const savedBannerRef = React.useRef<HTMLDivElement>(null);
+  const sentBannerRef = React.useRef<HTMLDivElement>(null);
   const recipientTouchedRef = React.useRef(false);
   const autoAppliedForJobRef = React.useRef<string | null>(null);
 
@@ -242,6 +243,7 @@ export function CoverLetterDraftModal({
   const trimmedRecipientEmail = recipientEmail.trim();
   const recipientEmailInvalid =
     trimmedRecipientEmail.length > 0 && !EMAIL_PATTERN.test(trimmedRecipientEmail);
+  const recipientMissing = trimmedRecipientEmail.length === 0;
 
   const needsGmailConnect = readiness?.gmail.state === 'disconnected';
   const needsGmailReconnect =
@@ -286,7 +288,7 @@ export function CoverLetterDraftModal({
     setGenerationStatus('Loading verified profile...');
     setErrorMsg(null);
     setErrorCode(null);
-    setSavedResult(null);
+    setSentResult(null);
     try {
       const response = await fetch(
         `/api/jobs/${encodeURIComponent(jobSlug)}/cover-letter-draft/generate`,
@@ -386,23 +388,27 @@ export function CoverLetterDraftModal({
     }
   };
 
-  const handleSaveDraft = async () => {
-    if (saveInFlightRef.current || saving) return;
+  const handleSendEmail = async () => {
+    if (sendInFlightRef.current || sending) return;
     if (!subject.trim()) {
-      setErrorMsg('Enter an email subject line before saving.');
+      setErrorMsg('Enter an email subject line before sending.');
       return;
     }
     if (coverLetter.trim().length < 20) {
       setErrorMsg('Cover letter text must be at least 20 characters.');
       return;
     }
+    if (!trimmedRecipientEmail) {
+      setErrorMsg('Enter a recipient email address before sending.');
+      return;
+    }
     if (recipientEmailInvalid) {
-      setErrorMsg('Enter a valid recipient email address or leave it blank.');
+      setErrorMsg('Enter a valid recipient email address.');
       return;
     }
 
-    saveInFlightRef.current = true;
-    setSaving(true);
+    sendInFlightRef.current = true;
+    setSending(true);
     setErrorMsg(null);
     setErrorCode(null);
     const clientRequestId =
@@ -412,7 +418,7 @@ export function CoverLetterDraftModal({
 
     try {
       const response = await fetch(
-        `/api/jobs/${encodeURIComponent(jobSlug)}/cover-letter-draft`,
+        `/api/jobs/${encodeURIComponent(jobSlug)}/cover-letter-draft/send`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -421,7 +427,7 @@ export function CoverLetterDraftModal({
             coverLetter: coverLetter.trim(),
             jobTitle,
             companyName: companyName || null,
-            recipientEmail: trimmedRecipientEmail || null,
+            recipientEmail: trimmedRecipientEmail,
             recipientName: recipientName.trim() || null,
             clientRequestId,
           }),
@@ -429,24 +435,24 @@ export function CoverLetterDraftModal({
       );
       const data = await response.json();
       if (!response.ok) {
-        setErrorMsg(data.error || 'Could not save Gmail draft.');
+        setErrorMsg(data.error || 'Could not send email via Gmail.');
         setErrorCode(data.code || null);
         if (data.code === 'GMAIL_RECONNECT_REQUIRED') {
           void loadReadiness();
         }
         return;
       }
-      const typed = data as SaveCoverLetterDraftResponse;
-      setSavedResult(typed);
+      const typed = data as SendCoverLetterEmailResponse;
+      setSentResult(typed);
       void loadReadiness();
       window.setTimeout(() => {
-        savedBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        sentBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }, 50);
     } catch {
-      setErrorMsg('Network error while saving to Gmail Drafts. Please retry.');
+      setErrorMsg('Network error while sending email via Gmail. Please retry.');
     } finally {
-      saveInFlightRef.current = false;
-      setSaving(false);
+      sendInFlightRef.current = false;
+      setSending(false);
     }
   };
 
@@ -508,11 +514,11 @@ export function CoverLetterDraftModal({
               className="flex items-center gap-2 text-base font-bold text-neutral-900 dark:text-neutral-100"
             >
               <Mail className="size-4" />
-              <span>Draft Cover Letter in Gmail</span>
+              <span>Send Cover Letter via Gmail</span>
             </h2>
             <p className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
               {jobTitle}
-              {companyName ? ` · ${companyName}` : ''} — Saves strictly to your Gmail Drafts (never sent automatically).
+              {companyName ? ` · ${companyName}` : ''} — Review your cover letter and send it directly from your connected Gmail.
             </p>
           </div>
           <button
@@ -531,7 +537,7 @@ export function CoverLetterDraftModal({
           {oauthReturnStatus === 'connected' && (
             <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-200">
               <CheckCircle2 className="size-4 shrink-0" />
-              <span>Gmail connected with Draft permissions. You can now save your draft.</span>
+              <span>Gmail connected with Send permissions. You can now send your cover letter.</span>
             </div>
           )}
           {oauthReturnStatus === 'connected_readonly' && (
@@ -539,7 +545,7 @@ export function CoverLetterDraftModal({
               <div className="flex items-center gap-2">
                 <AlertTriangle className="size-4 shrink-0" />
                 <span>
-                  Gmail connected with read-only access. Grant Draft permission when reconnecting to save drafts.
+                  Gmail connected with read-only access. Grant Send permission when reconnecting to send emails.
                 </span>
               </div>
               <button
@@ -548,7 +554,7 @@ export function CoverLetterDraftModal({
                 disabled={connectingGmail}
                 className="shrink-0 rounded-lg bg-amber-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-800"
               >
-                Reconnect Gmail to enable Drafts
+                Reconnect Gmail to enable Sending
               </button>
             </div>
           )}
@@ -583,7 +589,7 @@ export function CoverLetterDraftModal({
                 {needsGmailConnect && (
                   <div className="mt-1.5 space-y-2">
                     <p className="text-neutral-600 dark:text-neutral-400">
-                      Gmail is not connected yet. Connect Gmail before saving a draft.
+                      Gmail is not connected yet. Connect Gmail before sending a cover letter.
                     </p>
                     <button
                       type="button"
@@ -601,7 +607,7 @@ export function CoverLetterDraftModal({
                     <p className="text-amber-800 dark:text-amber-300">
                       {readiness?.gmail.mailboxEmail
                         ? `${readiness.gmail.mailboxEmail} has read-only or expired access.`
-                        : 'Your Gmail permission needs an upgrade to save drafts.'}
+                        : 'Your Gmail permission needs an upgrade to send emails.'}
                     </p>
                     <button
                       type="button"
@@ -610,7 +616,7 @@ export function CoverLetterDraftModal({
                       className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
                     >
                       {connectingGmail && <Loader2 className="size-3 animate-spin" />}
-                      <span>Reconnect Gmail to enable Drafts</span>
+                      <span>Reconnect Gmail to enable Sending</span>
                     </button>
                   </div>
                 )}
@@ -650,7 +656,7 @@ export function CoverLetterDraftModal({
                 {!readiness?.resume.hasOriginalFile && readiness?.resume.hasProfileData && (
                   <div className="mt-1.5 space-y-1.5 text-amber-800 dark:text-amber-300">
                     <p>
-                      No original PDF/DOCX file found. Draft will save without an attachment.
+                      No original PDF/DOCX file found. Email will send without an attachment.
                     </p>
                     <Link
                       href="/dashboard/candidates"
@@ -680,11 +686,11 @@ export function CoverLetterDraftModal({
           )}
 
           {/* Persisted Draft on Revisit */}
-          {readiness?.savedDraft && !savedResult && (
+          {readiness?.savedDraft && !sentResult && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-neutral-200 bg-neutral-50 px-3.5 py-2.5 text-xs dark:border-neutral-800 dark:bg-neutral-800/60">
               <div className="text-neutral-700 dark:text-neutral-300">
-                <span className="font-semibold">Existing Gmail Draft saved</span> (
-                {new Date(readiness.savedDraft.updatedAt).toLocaleString()}). Saving again updates it in place.
+                <span className="font-semibold">Previous Gmail Draft found</span> (
+                {new Date(readiness.savedDraft.updatedAt).toLocaleString()}). Sending here sends a direct email via Gmail.
               </div>
               <a
                 href={readiness.savedDraft.gmailDraftUrl}
@@ -692,7 +698,7 @@ export function CoverLetterDraftModal({
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 font-semibold text-neutral-900 underline dark:text-white"
               >
-                <span>Open in Gmail Drafts</span>
+                <span>View Draft</span>
                 <ExternalLink className="size-3" />
               </a>
             </div>
@@ -715,7 +721,7 @@ export function CoverLetterDraftModal({
                       disabled={connectingGmail}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-amber-700"
                     >
-                      <span>Reconnect Gmail to enable Drafts</span>
+                      <span>Reconnect Gmail to enable Sending</span>
                     </button>
                   )}
                   {isProviderSettingsError && (
@@ -812,7 +818,7 @@ export function CoverLetterDraftModal({
             <div className="rounded-xl border border-dashed border-neutral-200 p-3 dark:border-neutral-700">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">
-                  Recipient Details (Optional)
+                  Recipient Details
                 </span>
                 <div className="flex items-center gap-2">
                   {(recipientEmail.trim() || recipientName.trim() || selectedContactEmail) && (
@@ -825,7 +831,7 @@ export function CoverLetterDraftModal({
                     </button>
                   )}
                   <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                    Leave blank to add recipient later in Gmail
+                    Required to send via Gmail
                   </span>
                 </div>
               </div>
@@ -905,8 +911,8 @@ export function CoverLetterDraftModal({
 
               {!loadingContacts && contactDiscovery && discoveredContacts.length === 0 && (
                 <p className="mt-2 text-[11px] text-neutral-500 dark:text-neutral-400">
-                  No recruiter email found automatically. Enter one manually below or leave blank to
-                  add it in Gmail before sending.
+                  No recruiter email found automatically. Enter the recipient email below before
+                  sending.
                 </p>
               )}
 
@@ -933,20 +939,21 @@ export function CoverLetterDraftModal({
                     htmlFor="cover-letter-recipient-email"
                     className="block text-[11px] text-neutral-500 dark:text-neutral-400"
                   >
-                    Recipient Email
+                    Recipient Email *
                   </label>
                   <input
                     id="cover-letter-recipient-email"
                     type="email"
+                    required
                     value={recipientEmail}
                     onChange={(e) => handleRecipientEmailChange(e.target.value)}
                     maxLength={320}
-                    placeholder="Optional — empty 'To' field in Gmail"
+                    placeholder="e.g. hiring@company.com"
                     className="mt-0.5 w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
                   />
                   {recipientEmailInvalid && (
                     <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">
-                      Enter a valid email address or leave blank.
+                      Enter a valid email address.
                     </p>
                   )}
                 </div>
@@ -954,42 +961,36 @@ export function CoverLetterDraftModal({
             </div>
           </div>
 
-          {/* Saved Draft Confirmation */}
-          {savedResult && (
+          {/* Sent Email Confirmation */}
+          {sentResult && (
             <div
-              ref={savedBannerRef}
+              ref={sentBannerRef}
               className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-950 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-100"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 font-semibold">
                   <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
                   <span>
-                    Gmail draft {savedResult.action === 'updated' ? 'updated' : 'created'} in{' '}
-                    {savedResult.mailboxEmail}
+                    Email sent from {sentResult.mailboxEmail} to {sentResult.recipientEmail}
                   </span>
                 </div>
                 <a
-                  href={savedResult.gmailDraftUrl}
+                  href={sentResult.gmailSentUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
                 >
-                  <span>Open in Gmail Drafts</span>
+                  <span>Open in Gmail Sent</span>
                   <ExternalLink className="size-3.5" />
                 </a>
               </div>
               <p className="text-[11px] opacity-85">
-                Draft ID: <code>{savedResult.gmailDraftId}</code>
-                {savedResult.hasAttachment && savedResult.attachmentFilename
-                  ? ` · Attached: ${savedResult.attachmentFilename}`
+                Message ID: <code>{sentResult.gmailMessageId}</code>
+                {sentResult.hasAttachment && sentResult.attachmentFilename
+                  ? ` · Attached: ${sentResult.attachmentFilename}`
                   : ' · No resume file attached'}
               </p>
-              {savedResult.notes.map((note, idx) => (
-                <p key={idx} className="text-[11px] font-medium">
-                  Note: {note}
-                </p>
-              ))}
-              {savedResult.warnings.map((warning, idx) => (
+              {sentResult.warnings.map((warning, idx) => (
                 <p
                   key={idx}
                   className="flex items-center gap-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-300"
@@ -1002,10 +1003,10 @@ export function CoverLetterDraftModal({
           )}
         </div>
 
-        {/* Footer Actions (Draft-Only: NEVER renders a Send Email button) */}
+        {/* Footer Actions */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-200 px-6 py-3.5 dark:border-neutral-800">
           <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-            Review and send manually from Gmail. Nothing is ever sent automatically.
+            Sends directly from your connected Gmail account to the recipient above.
           </p>
           <div className="flex items-center gap-2">
             <button
@@ -1017,25 +1018,20 @@ export function CoverLetterDraftModal({
             </button>
             <button
               type="button"
-              onClick={handleSaveDraft}
+              onClick={handleSendEmail}
               disabled={
-                saving ||
+                sending ||
                 !gmailReady ||
                 resumeOversized ||
                 !subject.trim() ||
                 coverLetter.trim().length < 20 ||
+                recipientMissing ||
                 recipientEmailInvalid
               }
               className="inline-flex items-center gap-1.5 rounded-lg bg-black px-4 py-2 text-xs font-semibold text-white transition hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-white dark:text-black dark:hover:bg-neutral-200"
             >
-              {saving && <Loader2 className="size-3.5 animate-spin" />}
-              <span>
-                {saving
-                  ? 'Saving Draft...'
-                  : readiness?.savedDraft
-                    ? 'Update Gmail Draft'
-                    : 'Save to Gmail Drafts'}
-              </span>
+              {sending ? <Loader2 className="size-3.5 animate-spin" /> : <Send className="size-3.5" />}
+              <span>{sending ? 'Sending Email...' : 'Send Cover Letter'}</span>
             </button>
           </div>
         </div>

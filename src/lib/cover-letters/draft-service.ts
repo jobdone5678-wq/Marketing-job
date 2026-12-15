@@ -1,9 +1,11 @@
 import { decryptToken, encryptToken } from '../email-confirmations/crypto';
 import {
   buildGmailDraftWebUrl,
+  buildGmailSentWebUrl,
   createGmailDraft,
   GmailDraftApiError,
   refreshGmailAccessToken,
+  sendGmailMessage,
   updateGmailDraft,
 } from '../email-confirmations/gmail';
 import { buildGmailDraftRawMessage, sanitizeAttachmentFilename } from '../email-confirmations/mime';
@@ -21,14 +23,19 @@ import {
 import {
   CoverLetterError,
   GMAIL_COMPOSE_SCOPE,
+  hasGmailSendScope,
   MAX_COVER_LETTER_ATTACHMENT_BYTES,
   SaveCoverLetterDraftRequestSchema,
+  SendCoverLetterEmailRequestSchema,
   type CoverLetterDbClient,
   type CoverLetterDraftReadinessResponse,
+  type CoverLetterErrorCode,
   type GmailReadinessStatus,
   type SaveCoverLetterDraftRequest,
   type SaveCoverLetterDraftResponse,
   type SavedCoverLetterDraftSummary,
+  type SendCoverLetterEmailRequest,
+  type SendCoverLetterEmailResponse,
 } from './types';
 
 interface EmailConnectionRow {
@@ -93,6 +100,16 @@ const recentSavedResults = new Map<
   { clientRequestId: string; response: SaveCoverLetterDraftResponse; expiresAt: number }
 >();
 
+const inFlightSends = new Map<
+  string,
+  { clientRequestId: string | null; promise: Promise<SendCoverLetterEmailResponse> }
+>();
+
+const recentSentResults = new Map<
+  string,
+  { clientRequestId: string; response: SendCoverLetterEmailResponse; expiresAt: number }
+>();
+
 async function getDb(injectedDb?: CoverLetterDbClient): Promise<CoverLetterDbClient> {
   if (injectedDb) return injectedDb;
   const admin = await import('@/lib/db/admin');
@@ -109,12 +126,14 @@ export function deriveGmailReadiness(
       configured,
       mailboxEmail: null,
       hasDraftPermission: false,
+      hasSendPermission: false,
       lastError: null,
     };
   }
 
   const scopes = Array.isArray(connection.granted_scopes) ? connection.granted_scopes : [];
   const hasComposeScope = scopes.includes(GMAIL_COMPOSE_SCOPE);
+  const hasSendPermission = hasGmailSendScope(scopes);
 
   if (connection.status === 'reconnect_required') {
     return {
@@ -122,16 +141,18 @@ export function deriveGmailReadiness(
       configured,
       mailboxEmail: connection.mailbox_email,
       hasDraftPermission: false,
+      hasSendPermission: false,
       lastError: connection.last_error,
     };
   }
 
-  if (!hasComposeScope) {
+  if (!hasSendPermission) {
     return {
       state: 'connected_readonly',
       configured,
       mailboxEmail: connection.mailbox_email,
       hasDraftPermission: false,
+      hasSendPermission: false,
       lastError: connection.last_error,
     };
   }
@@ -140,7 +161,8 @@ export function deriveGmailReadiness(
     state: 'connected_drafts',
     configured,
     mailboxEmail: connection.mailbox_email,
-    hasDraftPermission: true,
+    hasDraftPermission: hasComposeScope || hasSendPermission,
+    hasSendPermission,
     lastError: connection.last_error,
   };
 }
@@ -257,32 +279,42 @@ async function buildCoverLetterDraftReadiness(
   };
 }
 
-export async function saveCoverLetterDraft(
-  ownerId: string,
-  jobSlug: string,
-  rawInput: SaveCoverLetterDraftRequest,
-  options?: DraftServiceOptions,
-): Promise<SaveCoverLetterDraftResponse> {
-  const parsed = SaveCoverLetterDraftRequestSchema.parse(rawInput);
-  const lockKey = `${ownerId}::${jobSlug}`;
+async function runWithIdempotency<T>(params: {
+  lockKey: string;
+  clientRequestId?: string;
+  idemCacheKey: string | null;
+  inFlightMap: Map<string, { clientRequestId: string | null; promise: Promise<T> }>;
+  recentMap: Map<string, { clientRequestId: string; response: T; expiresAt: number }>;
+  inProgressMessage: string;
+  inProgressCode: CoverLetterErrorCode;
+  execute: () => Promise<T>;
+}): Promise<T> {
+  const {
+    lockKey,
+    clientRequestId,
+    idemCacheKey,
+    inFlightMap,
+    recentMap,
+    inProgressMessage,
+    inProgressCode,
+    execute,
+  } = params;
 
-  const cached = recentSavedResults.get(lockKey);
+  const cached = recentMap.get(lockKey);
   if (
-    parsed.clientRequestId &&
+    clientRequestId &&
     cached &&
-    cached.clientRequestId === parsed.clientRequestId &&
+    cached.clientRequestId === clientRequestId &&
     cached.expiresAt > Date.now()
   ) {
     return cached.response;
   }
 
-  if (parsed.clientRequestId && !options?.db) {
-    const sharedIdem = await cacheGet<SaveCoverLetterDraftResponse>(
-      CACHE_KEYS.coverLetterSaveIdem(ownerId, jobSlug, parsed.clientRequestId),
-    );
+  if (clientRequestId && idemCacheKey) {
+    const sharedIdem = await cacheGet<T>(idemCacheKey);
     if (sharedIdem) {
-      recentSavedResults.set(lockKey, {
-        clientRequestId: parsed.clientRequestId,
+      recentMap.set(lockKey, {
+        clientRequestId,
         response: sharedIdem,
         expiresAt: Date.now() + 30_000,
       });
@@ -290,22 +322,18 @@ export async function saveCoverLetterDraft(
     }
   }
 
-  const existingInFlight = inFlightSaves.get(lockKey);
+  const existingInFlight = inFlightMap.get(lockKey);
   if (existingInFlight) {
-    if (parsed.clientRequestId && existingInFlight.clientRequestId === parsed.clientRequestId) {
+    if (clientRequestId && existingInFlight.clientRequestId === clientRequestId) {
       return existingInFlight.promise;
     }
-    throw new CoverLetterError(
-      'A Gmail draft save is already in progress for this job. Please wait a moment.',
-      409,
-      'DRAFT_SAVE_IN_PROGRESS',
-    );
+    throw new CoverLetterError(inProgressMessage, 409, inProgressCode);
   }
 
-  const workPromise = executeSaveCoverLetterDraft(ownerId, jobSlug, parsed, options).then((res) => {
-    if (parsed.clientRequestId) {
-      recentSavedResults.set(lockKey, {
-        clientRequestId: parsed.clientRequestId,
+  const workPromise = execute().then((res) => {
+    if (clientRequestId) {
+      recentMap.set(lockKey, {
+        clientRequestId,
         response: res,
         expiresAt: Date.now() + 30_000,
       });
@@ -313,24 +341,62 @@ export async function saveCoverLetterDraft(
     return res;
   });
 
-  inFlightSaves.set(lockKey, {
-    clientRequestId: parsed.clientRequestId ?? null,
+  inFlightMap.set(lockKey, {
+    clientRequestId: clientRequestId ?? null,
     promise: workPromise,
   });
 
   try {
     return await workPromise;
   } finally {
-    inFlightSaves.delete(lockKey);
+    inFlightMap.delete(lockKey);
   }
 }
 
-async function executeSaveCoverLetterDraft(
-  ownerId: string,
-  jobSlug: string,
-  parsed: SaveCoverLetterDraftRequest,
-  options?: DraftServiceOptions,
-): Promise<SaveCoverLetterDraftResponse> {
+interface PreparedGmailExecution {
+  db: CoverLetterDbClient;
+  connection: EmailConnectionRow;
+  built: ReturnType<typeof buildGmailDraftRawMessage>;
+  hasAttachment: boolean;
+  warnings: string[];
+  existingDraft: CoverLetterDraftRow | null;
+  executeWithToken: <T>(
+    operation: (accessToken: string) => Promise<T>,
+    failureFallbackMessage: string,
+  ) => Promise<T>;
+}
+
+async function prepareGmailExecution(params: {
+  ownerId: string;
+  jobSlug: string;
+  subject: string;
+  bodyText: string;
+  recipientEmail?: string | null;
+  recipientName?: string | null;
+  requireScope: (scopes: readonly string[]) => boolean;
+  notConnectedMessage: string;
+  reconnectMessage: string;
+  noCandidateMessage: string;
+  missingResumeWarning: string;
+  loadExistingDraft: boolean;
+  options?: DraftServiceOptions;
+}): Promise<PreparedGmailExecution> {
+  const {
+    ownerId,
+    jobSlug,
+    subject,
+    bodyText,
+    recipientEmail,
+    recipientName,
+    requireScope,
+    notConnectedMessage,
+    reconnectMessage,
+    noCandidateMessage,
+    missingResumeWarning,
+    loadExistingDraft,
+    options,
+  } = params;
+
   const db = await getDb(options?.db);
   const canCacheTokens = !options?.db && !options?.fetchFn;
 
@@ -341,29 +407,23 @@ async function executeSaveCoverLetterDraft(
       db: options?.db,
       includeBytes: true,
     }),
-    db
-      .from('cover_letter_drafts')
-      .select('*')
-      .eq('owner_id', ownerId)
-      .eq('job_slug', jobSlug)
-      .maybeSingle(),
+    loadExistingDraft
+      ? db
+          .from('cover_letter_drafts')
+          .select('*')
+          .eq('owner_id', ownerId)
+          .eq('job_slug', jobSlug)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
   ]);
 
   if (!connection || connection.status === 'disconnected') {
-    throw new CoverLetterError(
-      'Connect your Gmail account before saving a cover letter draft.',
-      403,
-      'GMAIL_NOT_CONNECTED',
-    );
+    throw new CoverLetterError(notConnectedMessage, 403, 'GMAIL_NOT_CONNECTED');
   }
 
   const scopes = Array.isArray(connection.granted_scopes) ? connection.granted_scopes : [];
-  if (connection.status === 'reconnect_required' || !scopes.includes(GMAIL_COMPOSE_SCOPE)) {
-    throw new CoverLetterError(
-      'Reconnect Gmail to enable Drafts.',
-      409,
-      'GMAIL_RECONNECT_REQUIRED',
-    );
+  if (connection.status === 'reconnect_required' || !requireScope(scopes)) {
+    throw new CoverLetterError(reconnectMessage, 409, 'GMAIL_RECONNECT_REQUIRED');
   }
 
   const cfg = options?.readEmailConfig
@@ -381,27 +441,20 @@ async function executeSaveCoverLetterDraft(
     : null;
 
   if (!attachment && !truth.hasProfileData) {
-    throw new CoverLetterError(
-      'Upload a resume or complete your candidate profile before saving a cover letter draft.',
-      422,
-      'NO_CANDIDATE_DATA',
-    );
+    throw new CoverLetterError(noCandidateMessage, 422, 'NO_CANDIDATE_DATA');
   }
 
   const warnings: string[] = [];
   if (!attachment) {
-    warnings.push(
-      rawResumeRes.warning ||
-        'No original PDF or DOCX resume is attached. Upload your resume or attach it manually in Gmail before sending.',
-    );
+    warnings.push(rawResumeRes.warning || missingResumeWarning);
   }
 
   const built = buildGmailDraftRawMessage({
     fromEmail: connection.mailbox_email,
-    recipientEmail: parsed.recipientEmail,
-    recipientName: parsed.recipientName,
-    subject: parsed.subject,
-    bodyText: parsed.coverLetter,
+    recipientEmail,
+    recipientName,
+    subject,
+    bodyText,
     attachment,
   });
 
@@ -426,6 +479,19 @@ async function executeSaveCoverLetterDraft(
     return fresh;
   };
 
+  const markReconnectRequired = async (): Promise<never> => {
+    await db
+      .from('email_connections')
+      .update({
+        status: 'reconnect_required',
+        last_error: reconnectMessage,
+      })
+      .eq('id', connection.id)
+      .eq('owner_id', ownerId);
+    await invalidateCacheKey(CACHE_KEYS.coverLetterReadiness(ownerId, jobSlug), options?.db);
+    throw new CoverLetterError(reconnectMessage, 409, 'GMAIL_RECONNECT_REQUIRED');
+  };
+
   let accessToken: string | null = null;
   let usedCachedToken = false;
   if (canCacheTokens) {
@@ -445,20 +511,7 @@ async function executeSaveCoverLetterDraft(
       accessToken = await mintFreshAccessToken();
     } catch (error) {
       if (error instanceof GmailDraftApiError && error.insufficientScope) {
-        await db
-          .from('email_connections')
-          .update({
-            status: 'reconnect_required',
-            last_error: 'Reconnect Gmail to enable Drafts.',
-          })
-          .eq('id', connection.id)
-          .eq('owner_id', ownerId);
-        await invalidateCacheKey(CACHE_KEYS.coverLetterReadiness(ownerId, jobSlug), options?.db);
-        throw new CoverLetterError(
-          'Reconnect Gmail to enable Drafts.',
-          409,
-          'GMAIL_RECONNECT_REQUIRED',
-        );
+        return markReconnectRequired();
       }
       throw new CoverLetterError(
         error instanceof Error ? error.message : 'Unable to authenticate with Gmail.',
@@ -468,9 +521,101 @@ async function executeSaveCoverLetterDraft(
     }
   }
 
-  const existingDraft = (existingDraftRes?.data as CoverLetterDraftRow | null) ?? null;
+  const executeWithToken = async <T>(
+    operation: (token: string) => Promise<T>,
+    failureFallbackMessage: string,
+  ): Promise<T> => {
+    try {
+      return await operation(accessToken!);
+    } catch (error) {
+      if (usedCachedToken && error instanceof GmailDraftApiError && error.status === 401) {
+        try {
+          await invalidateCacheKey(tokenCacheKey);
+          accessToken = await mintFreshAccessToken();
+          return await operation(accessToken);
+        } catch (retryError) {
+          if (retryError instanceof GmailDraftApiError && retryError.insufficientScope) {
+            return markReconnectRequired();
+          }
+          throw new CoverLetterError(
+            retryError instanceof Error ? retryError.message : failureFallbackMessage,
+            retryError instanceof GmailDraftApiError ? retryError.status : 502,
+            'PROVIDER_ERROR',
+          );
+        }
+      }
+      if (error instanceof GmailDraftApiError && error.insufficientScope) {
+        return markReconnectRequired();
+      }
+      throw new CoverLetterError(
+        error instanceof Error ? error.message : failureFallbackMessage,
+        error instanceof GmailDraftApiError ? error.status : 502,
+        'PROVIDER_ERROR',
+      );
+    }
+  };
 
-  const sendDraftWithToken = async (token: string) => {
+  return {
+    db,
+    connection,
+    built,
+    hasAttachment: Boolean(attachment),
+    warnings,
+    existingDraft: (existingDraftRes?.data as CoverLetterDraftRow | null) ?? null,
+    executeWithToken,
+  };
+}
+
+export async function saveCoverLetterDraft(
+  ownerId: string,
+  jobSlug: string,
+  rawInput: SaveCoverLetterDraftRequest,
+  options?: DraftServiceOptions,
+): Promise<SaveCoverLetterDraftResponse> {
+  const parsed = SaveCoverLetterDraftRequestSchema.parse(rawInput);
+  return runWithIdempotency({
+    lockKey: `${ownerId}::${jobSlug}`,
+    clientRequestId: parsed.clientRequestId,
+    idemCacheKey:
+      parsed.clientRequestId && !options?.db
+        ? CACHE_KEYS.coverLetterSaveIdem(ownerId, jobSlug, parsed.clientRequestId)
+        : null,
+    inFlightMap: inFlightSaves,
+    recentMap: recentSavedResults,
+    inProgressMessage: 'A Gmail draft save is already in progress for this job. Please wait a moment.',
+    inProgressCode: 'DRAFT_SAVE_IN_PROGRESS',
+    execute: () => executeSaveCoverLetterDraft(ownerId, jobSlug, parsed, options),
+  });
+}
+
+async function executeSaveCoverLetterDraft(
+  ownerId: string,
+  jobSlug: string,
+  parsed: SaveCoverLetterDraftRequest,
+  options?: DraftServiceOptions,
+): Promise<SaveCoverLetterDraftResponse> {
+  const prepared = await prepareGmailExecution({
+    ownerId,
+    jobSlug,
+    subject: parsed.subject,
+    bodyText: parsed.coverLetter,
+    recipientEmail: parsed.recipientEmail,
+    recipientName: parsed.recipientName,
+    requireScope: (scopes) => scopes.includes(GMAIL_COMPOSE_SCOPE),
+    notConnectedMessage: 'Connect your Gmail account before saving a cover letter draft.',
+    reconnectMessage: 'Reconnect Gmail to enable Drafts.',
+    noCandidateMessage:
+      'Upload a resume or complete your candidate profile before saving a cover letter draft.',
+    missingResumeWarning:
+      'No original PDF or DOCX resume is attached. Upload your resume or attach it manually in Gmail before sending.',
+    loadExistingDraft: true,
+    options,
+  });
+
+  const { db, connection, built, hasAttachment, warnings, existingDraft, executeWithToken } =
+    prepared;
+
+  const { gmailResponse, action } = await executeWithToken(async (token) => {
     if (existingDraft?.gmail_draft_id) {
       try {
         const res = await updateGmailDraft(
@@ -490,69 +635,7 @@ async function executeSaveCoverLetterDraft(
     }
     const res = await createGmailDraft(token, built.rawBase64Url, options?.fetchFn);
     return { gmailResponse: res, action: 'created' as const };
-  };
-
-  let action: 'created' | 'updated' | 'recreated' = 'created';
-  let gmailResponse;
-
-  try {
-    ({ gmailResponse, action } = await sendDraftWithToken(accessToken));
-  } catch (error) {
-    if (
-      usedCachedToken &&
-      error instanceof GmailDraftApiError &&
-      error.status === 401
-    ) {
-      try {
-        await invalidateCacheKey(tokenCacheKey);
-        accessToken = await mintFreshAccessToken();
-        ({ gmailResponse, action } = await sendDraftWithToken(accessToken));
-      } catch (retryError) {
-        if (retryError instanceof GmailDraftApiError && retryError.insufficientScope) {
-          await db
-            .from('email_connections')
-            .update({
-              status: 'reconnect_required',
-              last_error: 'Reconnect Gmail to enable Drafts.',
-            })
-            .eq('id', connection.id)
-            .eq('owner_id', ownerId);
-          await invalidateCacheKey(CACHE_KEYS.coverLetterReadiness(ownerId, jobSlug), options?.db);
-          throw new CoverLetterError(
-            'Reconnect Gmail to enable Drafts.',
-            409,
-            'GMAIL_RECONNECT_REQUIRED',
-          );
-        }
-        throw new CoverLetterError(
-          retryError instanceof Error ? retryError.message : 'Gmail could not save the draft.',
-          retryError instanceof GmailDraftApiError ? retryError.status : 502,
-          'PROVIDER_ERROR',
-        );
-      }
-    } else if (error instanceof GmailDraftApiError && error.insufficientScope) {
-      await db
-        .from('email_connections')
-        .update({
-          status: 'reconnect_required',
-          last_error: 'Reconnect Gmail to enable Drafts.',
-        })
-        .eq('id', connection.id)
-        .eq('owner_id', ownerId);
-      await invalidateCacheKey(CACHE_KEYS.coverLetterReadiness(ownerId, jobSlug), options?.db);
-      throw new CoverLetterError(
-        'Reconnect Gmail to enable Drafts.',
-        409,
-        'GMAIL_RECONNECT_REQUIRED',
-      );
-    } else {
-      throw new CoverLetterError(
-        error instanceof Error ? error.message : 'Gmail could not save the draft.',
-        error instanceof GmailDraftApiError ? error.status : 502,
-        'PROVIDER_ERROR',
-      );
-    }
-  }
+  }, 'Gmail could not save the draft.');
 
   const gmailMessageId = gmailResponse.message?.id ?? null;
   const gmailDraftUrl = buildGmailDraftWebUrl(gmailResponse.id, gmailMessageId);
@@ -574,7 +657,7 @@ async function executeSaveCoverLetterDraft(
         subject: parsed.subject,
         recipient_email: parsed.recipientEmail ?? null,
         recipient_name: parsed.recipientName ?? null,
-        has_attachment: Boolean(attachment),
+        has_attachment: hasAttachment,
         attachment_filename: built.attachmentFilename,
         last_client_request_id: parsed.clientRequestId ?? null,
         created_at: existingDraft?.created_at ?? nowIso,
@@ -596,7 +679,7 @@ async function executeSaveCoverLetterDraft(
     gmailMessageId,
     gmailDraftUrl,
     mailboxEmail: connection.mailbox_email,
-    hasAttachment: Boolean(attachment),
+    hasAttachment,
     attachmentFilename: built.attachmentFilename,
     recipientIncluded,
     notes,
@@ -608,6 +691,84 @@ async function executeSaveCoverLetterDraft(
   if (parsed.clientRequestId && !options?.db) {
     cacheSet(
       CACHE_KEYS.coverLetterSaveIdem(ownerId, jobSlug, parsed.clientRequestId),
+      result,
+      SAVE_IDEMPOTENCY_TTL_SECONDS,
+    );
+  }
+
+  return result;
+}
+
+/**
+ * Send the cover letter (and optional resume attachment) directly via Gmail messages.send.
+ */
+export async function sendCoverLetterEmail(
+  ownerId: string,
+  jobSlug: string,
+  rawInput: SendCoverLetterEmailRequest,
+  options?: DraftServiceOptions,
+): Promise<SendCoverLetterEmailResponse> {
+  const parsed = SendCoverLetterEmailRequestSchema.parse(rawInput);
+  return runWithIdempotency({
+    lockKey: `${ownerId}::${jobSlug}`,
+    clientRequestId: parsed.clientRequestId,
+    idemCacheKey:
+      parsed.clientRequestId && !options?.db
+        ? CACHE_KEYS.coverLetterSendIdem(ownerId, jobSlug, parsed.clientRequestId)
+        : null,
+    inFlightMap: inFlightSends,
+    recentMap: recentSentResults,
+    inProgressMessage: 'A Gmail email send is already in progress for this job. Please wait a moment.',
+    inProgressCode: 'EMAIL_SEND_IN_PROGRESS',
+    execute: () => executeSendCoverLetterEmail(ownerId, jobSlug, parsed, options),
+  });
+}
+
+async function executeSendCoverLetterEmail(
+  ownerId: string,
+  jobSlug: string,
+  parsed: SendCoverLetterEmailRequest,
+  options?: DraftServiceOptions,
+): Promise<SendCoverLetterEmailResponse> {
+  const prepared = await prepareGmailExecution({
+    ownerId,
+    jobSlug,
+    subject: parsed.subject,
+    bodyText: parsed.coverLetter,
+    recipientEmail: parsed.recipientEmail,
+    recipientName: parsed.recipientName,
+    requireScope: hasGmailSendScope,
+    notConnectedMessage: 'Connect your Gmail account before sending a cover letter.',
+    reconnectMessage: 'Reconnect Gmail to enable sending emails.',
+    noCandidateMessage:
+      'Upload a resume or complete your candidate profile before sending a cover letter.',
+    missingResumeWarning:
+      'No original PDF or DOCX resume file was found, so the email was sent without a resume attachment.',
+    loadExistingDraft: false,
+    options,
+  });
+
+  const { connection, built, hasAttachment, warnings, executeWithToken } = prepared;
+  const gmailResponse = await executeWithToken(
+    (token) => sendGmailMessage(token, built.rawBase64Url, options?.fetchFn),
+    'Gmail could not send the email.',
+  );
+
+  const result: SendCoverLetterEmailResponse = {
+    ok: true,
+    gmailMessageId: gmailResponse.id,
+    gmailThreadId: gmailResponse.threadId ?? null,
+    gmailSentUrl: buildGmailSentWebUrl(gmailResponse.id),
+    mailboxEmail: connection.mailbox_email,
+    recipientEmail: parsed.recipientEmail,
+    hasAttachment,
+    attachmentFilename: built.attachmentFilename,
+    warnings,
+  };
+
+  if (parsed.clientRequestId && !options?.db) {
+    cacheSet(
+      CACHE_KEYS.coverLetterSendIdem(ownerId, jobSlug, parsed.clientRequestId),
       result,
       SAVE_IDEMPOTENCY_TTL_SECONDS,
     );
