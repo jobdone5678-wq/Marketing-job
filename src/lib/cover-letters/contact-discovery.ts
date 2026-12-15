@@ -4,11 +4,14 @@ import { discoverCompanyWebsiteContacts } from './company-contacts';
 import {
   dedupeDiscoveredContacts,
   extractFallbackJobContacts,
+  validateAndBuildContact,
 } from './contact-extraction';
 import {
   fetchFreeHireRecruiterContacts,
   type FreeHireLookupResult,
 } from './freehire-contacts';
+import { resolveOutreachAccessContext } from '../recruiter-outreach/access-policy';
+import { getAuthorizedContactsForJob } from '../recruiter-outreach/contact-repository';
 import {
   DiscoverRecruiterContactsRequestSchema,
   type ContactDiscoveryResult,
@@ -82,6 +85,38 @@ export async function discoverRecruiterContacts(
 
   const db = await getDb(options?.db);
   const shouldLookupWebsite = options?.enableWebsiteDiscovery ?? !options?.db;
+  const shouldLookupFreeHire =
+    parsed.isFreeHireJob !== false &&
+    Boolean(cleanSlug) &&
+    (Boolean(options?.fetchFn) || process.env.FREEHIRE_RECRUITER_LOOKUP_ENABLED !== 'false');
+
+  const persistedContacts: DiscoveredContact[] = [];
+  try {
+    const accessCtx = await resolveOutreachAccessContext(
+      { id: actorId, email: null },
+      { db: db as unknown as Parameters<typeof resolveOutreachAccessContext>[1] extends infer O ? O extends { db?: infer D } ? D : never : never },
+    );
+    const linked = await getAuthorizedContactsForJob(
+      accessCtx,
+      cleanSlug,
+      db as unknown as Parameters<typeof getAuthorizedContactsForJob>[2],
+    );
+    for (const item of linked) {
+      if (!item.contact.email) continue;
+      const source =
+        item.contact.discoverySource === 'manual' ? 'job_record' : item.contact.discoverySource;
+      const built = validateAndBuildContact({
+        email: item.contact.email,
+        name: item.contact.fullName,
+        role: item.contact.jobTitle || item.contact.headline,
+        source,
+        verified: item.contact.verificationStatus === 'verified',
+      });
+      if (built) persistedContacts.push(built);
+    }
+  } catch {
+    // Non-blocking fallback when outreach tables are not present
+  }
 
   let freehireResult: FreeHireLookupResult | null = null;
   let fallbackContacts: DiscoveredContact[];
@@ -103,7 +138,7 @@ export async function discoverRecruiterContacts(
       )
     : Promise.resolve<DiscoveredContact[]>([]);
 
-  if (parsed.isFreeHireJob !== false && cleanSlug) {
+  if (shouldLookupFreeHire) {
     const [fhRes, fbRes, webRes] = await Promise.all([
       fetchFreeHireRecruiterContacts(cleanSlug, {
         db,
@@ -131,11 +166,15 @@ export async function discoverRecruiterContacts(
     websiteContacts = webRes;
 
     if (freehireResult.ok && freehireResult.contacts.length > 0) {
+      const combined = dedupeDiscoveredContacts([
+        ...persistedContacts,
+        ...freehireResult.contacts,
+      ]);
       const result: ContactDiscoveryResult = {
         jobSlug: cleanSlug,
-        contacts: freehireResult.contacts,
+        contacts: combined,
         sourceStatus: 'freehire',
-        autoSelectedContact: selectAutoSelectedContact(freehireResult.contacts),
+        autoSelectedContact: selectAutoSelectedContact(combined),
         cached: freehireResult.cached,
         discoveredAt: freehireResult.fetchedAt,
       };
@@ -161,6 +200,7 @@ export async function discoverRecruiterContacts(
   }
 
   const mergedFallbackContacts = dedupeDiscoveredContacts([
+    ...persistedContacts,
     ...fallbackContacts,
     ...websiteContacts,
   ]);
@@ -169,7 +209,7 @@ export async function discoverRecruiterContacts(
     jobSlug: cleanSlug,
     contacts: mergedFallbackContacts,
     sourceStatus: mergedFallbackContacts.length > 0 ? 'fallback' : 'empty',
-    autoSelectedContact: null,
+    autoSelectedContact: selectAutoSelectedContact(mergedFallbackContacts),
     cached: freehireResult?.cached ?? false,
     discoveredAt: freehireResult?.fetchedAt ?? new Date(nowMs).toISOString(),
   };

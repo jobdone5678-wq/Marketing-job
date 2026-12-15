@@ -14,8 +14,9 @@ export interface NavItem {
 }
 
 const SECTIONS: [string, string[]][] = [
-  ['Workspace', ['candidates', 'submissions', 'rtr']],
-  ['Opportunities', ['jobs']],
+  ['Workspace', ['candidates']],
+  ['Opportunities', ['jobs', 'recruiter-outreach']],
+  ['Pipeline', ['submissions', 'rtr']],
   ['Connections', ['email-confirmations']],
 ];
 

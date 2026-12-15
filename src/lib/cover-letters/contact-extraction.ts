@@ -69,6 +69,7 @@ const ASSET_EXTENSION_REGEX =
   /\.(?:png|jpe?g|gif|svg|webp|ico|css|js|mjs|ts|woff2?|ttf|eot|pdf|docx?|zip)$/i;
 
 export const SOURCE_LABELS: Record<DiscoveredContactSource, string> = {
+  prospeo: 'Prospeo',
   freehire: 'FreeHire',
   job_record: 'Job Record',
   job_description: 'Job Description',
@@ -172,11 +173,15 @@ export function validateAndBuildContact(input: {
     role: sanitizeSingleLineText(input.role, 120),
     source: input.source,
     sourceLabel: SOURCE_LABELS[input.source],
-    verified: input.source === 'freehire' ? Boolean(input.verified) : false,
+    verified:
+      input.source === 'freehire' || input.source === 'prospeo'
+        ? Boolean(input.verified)
+        : false,
   };
 }
 
 function contactPriority(contact: DiscoveredContact): number {
+  if (contact.source === 'prospeo' && contact.verified) return 6;
   if (contact.source === 'freehire' && contact.verified) return 5;
   if (contact.source === 'freehire') return 4;
   if (contact.source === 'job_record') return 3;
@@ -208,7 +213,10 @@ export function dedupeDiscoveredContacts(
       ...primary,
       name: primary.name ?? secondary.name,
       role: primary.role ?? secondary.role,
-      verified: primary.source === 'freehire' ? existing.verified || validated.verified : false,
+      verified:
+        primary.source === 'freehire' || primary.source === 'prospeo'
+          ? existing.verified || validated.verified
+          : false,
     });
   }
 

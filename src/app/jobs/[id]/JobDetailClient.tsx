@@ -31,6 +31,8 @@ import { JobTabNavigation } from '@/components/jobs/detail/JobTabNavigation';
 import { JobDescriptionTab } from '@/components/jobs/detail/JobDescriptionTab';
 import { JobCompanyTab } from '@/components/jobs/detail/JobCompanyTab';
 import { JobDiscussionTab } from '@/components/jobs/detail/JobDiscussionTab';
+import { JobDiscoveryBadge } from '@/components/recruiter-outreach/JobDiscoveryBadge';
+import type { JobDiscoveryStatus } from '@/lib/recruiter-outreach/types';
 
 interface JobDetailClientProps {
   job: Job;
@@ -38,6 +40,7 @@ interface JobDetailClientProps {
   copies?: JobCopy[];
   candidateResume?: { text?: string; skills?: string[] } | null;
   canDraftCoverLetter?: boolean;
+  discoveryStatus?: { status: JobDiscoveryStatus; contactCount: number } | null;
 }
 
 export function JobDetailClient({
@@ -45,6 +48,7 @@ export function JobDetailClient({
   similarJobs = [],
   candidateResume,
   canDraftCoverLetter = false,
+  discoveryStatus = null,
 }: JobDetailClientProps) {
   const pathname = usePathname();
   const { savedJobs, toggleSavedJob } = useJobBookmarks();
@@ -379,6 +383,14 @@ export function JobDetailClient({
                   <Mail className="size-3.5" />
                   <span>Draft &amp; Send Cover Letter</span>
                 </button>
+              )}
+
+              {discoveryStatus && (
+                <JobDiscoveryBadge
+                  jobSlug={job.public_slug}
+                  status={discoveryStatus.status}
+                  contactCount={discoveryStatus.contactCount}
+                />
               )}
             </div>
           </div>

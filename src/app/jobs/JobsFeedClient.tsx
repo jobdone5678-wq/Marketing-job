@@ -4,6 +4,7 @@ import { useState, useTransition, useMemo, useCallback } from 'react';
 import { useRouter, useSearchParams, usePathname } from 'next/navigation';
 import { Briefcase, RotateCcw, AlertCircle } from 'lucide-react';
 import type { Job, Slice, FacetsData } from '@/lib/jobs/nextkinhr-types';
+import type { JobDiscoveryStatus } from '@/lib/recruiter-outreach/types';
 import { useJobBookmarks } from '@/hooks/use-job-bookmarks';
 import { CATEGORY_LABELS, getCountryFlag, getCountryName } from '@/lib/jobs/nextkinhr-formatters';
 import { JobCard } from '@/components/jobs/feed/JobCard';
@@ -24,6 +25,7 @@ interface JobsFeedClientProps {
   facets?: FacetsData;
   appliedKeys?: string[];
   candidateResume?: { text: string; skills: string[] } | null;
+  discoveryStatuses?: Record<string, { status: JobDiscoveryStatus; contactCount: number }>;
   error?: string | null;
 }
 
@@ -34,6 +36,7 @@ export function JobsFeedClient({
   facets,
   appliedKeys = [],
   candidateResume = null,
+  discoveryStatuses = {},
   error = null,
 }: JobsFeedClientProps) {
   const router = useRouter();
@@ -343,6 +346,7 @@ export function JobsFeedClient({
                       atsMatch={atsMatch}
                       isApplied={isApplied}
                       hasResumeProfile={hasResumeProfile}
+                      discoveryStatus={discoveryStatuses[job.public_slug] ?? null}
                     />
                   );
                 })}

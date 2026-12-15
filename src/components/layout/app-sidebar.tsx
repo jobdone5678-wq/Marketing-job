@@ -20,6 +20,7 @@ import {
   SendHorizontalIcon,
   CompassIcon,
   FileSignatureIcon,
+  UserSearchIcon,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 
@@ -37,6 +38,12 @@ const candidateNavItems: NavItem[] = [
     title: 'Current Jobs',
     url: '/dashboard/jobs',
     icon: <CompassIcon className={ICON} />,
+  },
+  {
+    id: 'recruiter-outreach',
+    title: 'Recruiter Outreach',
+    url: '/dashboard/recruiter-outreach',
+    icon: <UserSearchIcon className={ICON} />,
   },
   {
     id: 'submissions',
