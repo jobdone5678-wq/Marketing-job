@@ -25,13 +25,12 @@ const optionalRate = z.preprocess((value) => {
   return value;
 }, z.string().nullable().optional());
 
+const VALID_RTR_TYPES = new Set(['vendor_rtr', 'client_rtr', 'direct_rtr', 'w2', 'c2c', 'full_time']);
 const rtrTypeSchema = z.preprocess((value) => {
-  if (typeof value !== 'string') return 'vendor_rtr';
+  if (typeof value !== 'string') return 'w2';
   const normalized = value.trim().toLowerCase();
-  return normalized === 'vendor_rtr' || normalized === 'client_rtr' || normalized === 'direct_rtr'
-    ? normalized
-    : 'vendor_rtr';
-}, z.enum(['vendor_rtr', 'client_rtr', 'direct_rtr']));
+  return VALID_RTR_TYPES.has(normalized) ? normalized : 'w2';
+}, z.enum(['vendor_rtr', 'client_rtr', 'direct_rtr', 'w2', 'c2c', 'full_time']));
 
 const rtrStatusSchema = z.preprocess((value) => {
   if (typeof value !== 'string') return 'received';
@@ -446,7 +445,7 @@ Your task is to perform high-precision OCR and extract all detectable terms into
   "vendor_contact_name": string or null (name of recruiter or account manager),
   "vendor_contact_email": string or null,
   "vendor_contact_phone": string or null,
-  "rtr_type": "vendor_rtr" | "client_rtr" | "direct_rtr",
+  "rtr_type": "w2" | "c2c" | "full_time" (W2 employment, Corp-to-Corp, or Full Time; legacy values "vendor_rtr" | "client_rtr" | "direct_rtr" are also accepted),
   "rtr_status": "signed" | "received" | "expired" | "rejected" (determine if signed/acknowledged by candidate or merely received/pending),
   "rtr_date": string or null (date in YYYY-MM-DD or as written in document),
   "expiration_date": string or null (exclusivity end date or expiration in YYYY-MM-DD),

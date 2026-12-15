@@ -195,7 +195,7 @@ export interface RTRDocumentReference {
   vendor_contact_name?: string | null;
   vendor_contact_email?: string | null;
   vendor_contact_phone?: string | null;
-  rtr_type: 'vendor_rtr' | 'client_rtr' | 'direct_rtr';
+  rtr_type: 'vendor_rtr' | 'client_rtr' | 'direct_rtr' | 'w2' | 'c2c' | 'full_time';
   rtr_status: 'received' | 'signed' | 'expired' | 'rejected';
   rtr_date: string;
   expiration_date?: string | null;
@@ -205,6 +205,7 @@ export interface RTRDocumentReference {
   monthly_rate?: string | null;
   annual_rate?: string | null;
   currency?: string | null;
+  follow_up_days?: number | null;
   created_at: string;
 }
 

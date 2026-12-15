@@ -66,7 +66,7 @@ interface RTRItem {
   mime_type: string;
   document_url?: string | null;
   base64?: string | null;
-  rtr_type: 'vendor_rtr' | 'client_rtr' | 'direct_rtr';
+  rtr_type: 'vendor_rtr' | 'client_rtr' | 'direct_rtr' | 'w2' | 'c2c' | 'full_time';
   rtr_status: 'received' | 'signed' | 'expired' | 'rejected';
   rtr_date: string;
   expiration_date?: string | null;
@@ -82,6 +82,7 @@ interface RTRItem {
   currency?: string | null;
   representation_clause?: string | null;
   notes?: string | null;
+  follow_up_days?: number | null;
   created_at: string;
 }
 
@@ -235,19 +236,9 @@ export default function RTRManagementPage() {
   async function handleSaveRtr(e: React.FormEvent) {
     e.preventDefault();
     if (saving) return;
-    if (!extractedData.filename) {
-      toast.error('Please provide or scan an RTR document.');
-      return;
-    }
-
-    // The vendor recruiter email is mandatory: the agreement is worthless if the agency
-    // contact cannot be reached.
+    // Recruiter email is validated only when provided
     const recruiterEmail = (extractedData.vendor_contact_email || '').trim();
-    if (!recruiterEmail) {
-      toast.error('Vendor recruiter email is required.');
-      return;
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(recruiterEmail)) {
+    if (recruiterEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(recruiterEmail)) {
       toast.error('Enter a valid vendor recruiter email address.');
       return;
     }
@@ -256,6 +247,7 @@ export default function RTRManagementPage() {
     try {
       const payload = {
         ...extractedData,
+        filename: extractedData.filename || (ocrFile ? ocrFile.name : undefined),
         candidate_id: selectedCandidateId || null,
         candidate_name: extractedData.candidate_name || undefined,
         rtr_date: toIsoDate(extractedData.rtr_date) || new Date().toISOString().slice(0, 10),
@@ -379,7 +371,7 @@ export default function RTRManagementPage() {
             onClick={() => {
               setExtractedData({
                 rtr_status: 'received',
-                rtr_type: 'vendor_rtr',
+                rtr_type: 'w2',
                 rtr_date: new Date().toISOString().slice(0, 10),
                 currency: 'USD',
               });
@@ -595,8 +587,8 @@ export default function RTRManagementPage() {
                             </Badge>
                           )}
                         </div>
-                        <div className="text-muted-foreground font-mono text-[11px]">
-                          {doc.rtr_type.replace('_', ' ')}
+                        <div className="text-muted-foreground font-mono text-[11px] uppercase">
+                          {({ w2: 'W2', c2c: 'C2C', full_time: 'Full Time', vendor_rtr: 'Vendor RTR', client_rtr: 'Client RTR', direct_rtr: 'Direct RTR' } as Record<string, string>)[doc.rtr_type] || doc.rtr_type.replace('_', ' ')}
                         </div>
                       </td>
 
@@ -606,6 +598,11 @@ export default function RTRManagementPage() {
                         {doc.expiration_date && (
                           <div className="text-muted-foreground text-[11px]">
                             Expires: {doc.expiration_date}
+                          </div>
+                        )}
+                        {doc.follow_up_days && (
+                          <div className="text-primary mt-0.5 text-[11px] font-medium">
+                            Follow-up: every {doc.follow_up_days}d
                           </div>
                         )}
                       </td>
@@ -673,10 +670,10 @@ export default function RTRManagementPage() {
               <Wand2 className="size-3.5" />
               AI OCR Ingestion
             </div>
-            <DialogTitle className="text-[20px]">Upload & Extract RTR Document</DialogTitle>
+            <DialogTitle className="text-[20px]">New RTR Record</DialogTitle>
             <DialogDescription className="text-[13px]">
-              Upload an image (PNG, JPG, WEBP) or PDF of a Right to Represent agreement. The OCR
-              engine automatically extracts key terms, rates, and candidate info.
+              Optionally upload an image (PNG, JPG, WEBP) or PDF to auto-extract agreement details,
+              or fill in the fields manually below.
             </DialogDescription>
           </DialogHeader>
 
@@ -806,11 +803,10 @@ export default function RTRManagementPage() {
               {/* Recruiter Email */}
               <div className="space-y-1">
                 <Label className="text-[13px] font-medium">
-                  Vendor Recruiter Email <span className="text-destructive">*</span>
+                  Vendor Recruiter Email
                 </Label>
                 <Input
                   type="email"
-                  required
                   value={extractedData.vendor_contact_email || ''}
                   onChange={(e) =>
                     setExtractedData({
@@ -821,9 +817,6 @@ export default function RTRManagementPage() {
                   placeholder="recruiter@agency.com"
                   className="h-9 text-[13px]"
                 />
-                <p className="text-muted-foreground text-[11px]">
-                  Required. The agency contact has to be reachable for this agreement.
-                </p>
               </div>
 
               {/* Recruiter Phone */}
@@ -846,7 +839,7 @@ export default function RTRManagementPage() {
               <div className="space-y-1">
                 <Label className="text-[13px] font-medium">RTR Type</Label>
                 <select
-                  value={extractedData.rtr_type || 'vendor_rtr'}
+                  value={extractedData.rtr_type || 'w2'}
                   onChange={(e) =>
                     setExtractedData({
                       ...extractedData,
@@ -855,9 +848,9 @@ export default function RTRManagementPage() {
                   }
                   className="border-border bg-background h-9 w-full rounded-[10px] border px-3 text-[13px]"
                 >
-                  <option value="vendor_rtr">Vendor RTR (Agency)</option>
-                  <option value="client_rtr">Client Direct RTR</option>
-                  <option value="direct_rtr">Direct Candidate Representation</option>
+                  <option value="w2">W2</option>
+                  <option value="c2c">C2C</option>
+                  <option value="full_time">Full Time</option>
                 </select>
               </div>
 
@@ -883,6 +876,29 @@ export default function RTRManagementPage() {
                   }
                   className="h-9 text-[13px]"
                 />
+              </div>
+
+              {/* Follow-up Reminder */}
+              <div className="space-y-1">
+                <Label className="text-[13px] font-medium">Follow-up Reminder</Label>
+                <select
+                  value={extractedData.follow_up_days ?? ''}
+                  onChange={(e) =>
+                    setExtractedData({
+                      ...extractedData,
+                      follow_up_days: e.target.value ? Number(e.target.value) : null,
+                    })
+                  }
+                  className="border-border bg-background h-9 w-full rounded-[10px] border px-3 text-[13px]"
+                >
+                  <option value="">No follow-up</option>
+                  <option value="1">Every 1 day</option>
+                  <option value="3">Every 3 days</option>
+                  <option value="7">Every 7 days</option>
+                </select>
+                <p className="text-muted-foreground text-[11px]">
+                  Get notified to follow up on this RTR at the chosen interval.
+                </p>
               </div>
 
               {/* Representation Clause Summary */}
@@ -955,8 +971,8 @@ export default function RTRManagementPage() {
                   <div className="text-muted-foreground font-mono text-[11px]">
                     RTR Type
                   </div>
-                  <div className="text-foreground mt-0.5 font-medium capitalize">
-                    {selectedDoc.rtr_type.replace('_', ' ')}
+                  <div className="text-foreground mt-0.5 font-medium">
+                    {({ w2: 'W2', c2c: 'C2C', full_time: 'Full Time', vendor_rtr: 'Vendor RTR', client_rtr: 'Client RTR', direct_rtr: 'Direct RTR' } as Record<string, string>)[selectedDoc.rtr_type] || selectedDoc.rtr_type.replace('_', ' ')}
                   </div>
                 </div>
                 <div>

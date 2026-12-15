@@ -129,7 +129,9 @@ export function JobsFeedClient({
 
   const clearAllFilters = useCallback(() => {
     startTransition(() => {
-      router.push(pathname);
+      // Use a marker param so the server knows this is an explicit reset,
+      // not a bare first visit (which applies profile-based defaults).
+      router.push(`${pathname}?all=1`);
     });
   }, [pathname, router]);
 

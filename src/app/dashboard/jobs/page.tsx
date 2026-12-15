@@ -1,11 +1,13 @@
 import type { Metadata } from 'next';
 import { Suspense } from 'react';
+import { redirect } from 'next/navigation';
 import { searchNextkinhrJobs, getNextkinhrFacets } from '@/lib/jobs/nextkinhr-api';
 import { JobsFeedClient } from '@/app/jobs/JobsFeedClient';
 import { JobsFeedSkeleton } from '@/components/jobs/feed/JobsFeedSkeleton';
 import { requireProfile } from '@/lib/auth/require-profile';
 import { database } from '@/lib/db/admin';
 import { candidateJobApplications } from '@/lib/jobs/applications';
+import { ALL_ROLES } from '@/lib/profile/roles-data';
 
 export const metadata: Metadata = {
   title: 'Jobs · Dashboard',
@@ -18,6 +20,12 @@ interface PageProps {
 
 export default async function DashboardJobsPage({ searchParams }: PageProps) {
   const params = await searchParams;
+
+  // Detect a completely bare URL (no query params at all). When the candidate
+  // has a country or role on file, redirect once so the feed starts with
+  // personalised defaults the user can then change or clear.
+  const hasAnyParam = Object.keys(params).length > 0;
+
   const page = Math.max(1, parseInt(typeof params.page === 'string' ? params.page : '1', 10) || 1);
   const pageSize = 20;
   const offset = (page - 1) * pageSize;
@@ -58,8 +66,72 @@ export default async function DashboardJobsPage({ searchParams }: PageProps) {
             ].filter(Boolean);
         candidateResume = { text, skills: skillsList };
       }
+
+      // Apply personalised defaults on a bare URL visit
+      if (!hasAnyParam && profile) {
+        const defaults = new URLSearchParams();
+
+        // Country default: try resume_countries first, then confirmed_facts location countries,
+        // then resolve from contacts.location text (e.g. "India" → "in")
+        const resumeCountries: string[] = Array.isArray(profile.resume_countries)
+          ? profile.resume_countries
+          : [];
+        let profileCountry = resumeCountries[0]?.toLowerCase();
+
+        if (!profileCountry && candidate) {
+          const facts = (candidate.confirmed_facts || {}) as Record<string, any>;
+          const locCountries: string[] = Array.isArray(facts.location?.countries)
+            ? facts.location.countries
+            : [];
+          profileCountry = locCountries[0]?.toLowerCase();
+
+          if (!profileCountry) {
+            const contactLocation = String(facts.full_address || facts.contacts?.location || facts.location?.whereBased || '').trim();
+            const explicitCountry = typeof facts.country === 'string' ? facts.country : undefined;
+            if (contactLocation || explicitCountry) {
+              const { baseCountry } = await import('@/lib/profile/base-country');
+              const { COUNTRIES: countryList } = await import('@/lib/profile/countries');
+              const resolved = baseCountry(explicitCountry, contactLocation);
+              if (resolved) {
+                const match = countryList.find(
+                  (c) => c.name.toLowerCase() === resolved.toLowerCase() ||
+                         c.code.toLowerCase() === resolved.toLowerCase()
+                );
+                if (match) profileCountry = match.code.toLowerCase();
+              }
+              if (!profileCountry && contactLocation) {
+                const direct = countryList.find(
+                  (c) => c.name.toLowerCase() === contactLocation.toLowerCase()
+                );
+                if (direct) profileCountry = direct.code.toLowerCase();
+              }
+            }
+          }
+        }
+        if (profileCountry) defaults.set('countries', profileCountry);
+
+        // Role default: confirmed_facts.roles stores labels ("Full-Stack"),
+        // but the category filter needs ids ("fullstack")
+        if (candidate) {
+          const facts = (candidate.confirmed_facts || {}) as Record<string, any>;
+          const roles: string[] = Array.isArray(facts.roles) ? facts.roles : [];
+          const firstRole = roles[0];
+          if (firstRole) {
+            const match = ALL_ROLES.find(
+              (r) => r.id === firstRole || r.label === firstRole
+            );
+            if (match) defaults.set('category', match.id);
+          }
+        }
+
+        if (defaults.size > 0) {
+          redirect(`/dashboard/jobs?${defaults.toString()}`);
+        }
+      }
     }
-  } catch {
+  } catch (err) {
+    // Allow redirect to propagate (Next.js throws NEXT_REDIRECT)
+    if (err && typeof err === 'object' && 'digest' in err) throw err;
     // Unauthenticated or guest view fallback
   }
 

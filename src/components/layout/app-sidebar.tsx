@@ -20,6 +20,7 @@ import {
   SendHorizontalIcon,
   CompassIcon,
   FileSignatureIcon,
+  DownloadIcon,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 
@@ -125,6 +126,13 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
       </SidebarContent>
 
       <SidebarFooter className="gap-3 p-4 pt-0">
+        <Link
+          href="/auth/jobseeker/connected"
+          className="text-muted-foreground hover:text-foreground hover:bg-accent flex items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium transition-colors"
+        >
+          <DownloadIcon className="size-4 stroke-[1.5]" />
+          <span>Get NextKin HR Extension</span>
+        </Link>
         <NavUser user={currentUser} />
       </SidebarFooter>
     </Sidebar>

@@ -7,7 +7,7 @@ import { z } from 'zod';
 
 const updateRtrSchema = z.object({
   rtr_status: z.enum(['received', 'signed', 'expired', 'rejected']).optional(),
-  rtr_type: z.enum(['vendor_rtr', 'client_rtr', 'direct_rtr']).optional(),
+  rtr_type: z.enum(['vendor_rtr', 'client_rtr', 'direct_rtr', 'w2', 'c2c', 'full_time']).optional(),
   rtr_date: z.string().optional(),
   expiration_date: z.string().nullable().optional(),
   company_name: z.string().nullable().optional(),

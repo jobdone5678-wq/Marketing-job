@@ -40,11 +40,11 @@ const createRtrSchema = z.object({
   candidate_name: z.string().nullable().optional(),
   submission_id: z.string().uuid().nullable().optional(),
   vendor_id: z.string().uuid().nullable().optional(),
-  filename: z.string().min(1).max(255),
+  filename: z.string().max(255).optional().default('Manual_RTR_Entry'),
   mime_type: z.string().default('application/pdf'),
   document_url: z.string().nullable().optional(),
   base64: z.string().nullable().optional(),
-  rtr_type: z.enum(['vendor_rtr', 'client_rtr', 'direct_rtr']).default('vendor_rtr'),
+  rtr_type: z.enum(['vendor_rtr', 'client_rtr', 'direct_rtr', 'w2', 'c2c', 'full_time']).default('w2'),
   rtr_status: z.enum(['received', 'signed', 'expired', 'rejected']).default('received'),
   rtr_date: z
     .string()
@@ -66,6 +66,7 @@ const createRtrSchema = z.object({
   ocr_raw_text: z.string().nullable().optional(),
   ocr_extracted_data: z.record(z.string(), z.unknown()).optional(),
   notes: z.string().nullable().optional(),
+  follow_up_days: z.number().int().min(1).max(30).nullable().optional(),
   create_submission: z.boolean().optional().default(false),
 });
 
@@ -159,7 +160,7 @@ export async function GET(request: Request) {
     let rtrQuery = db
       .from('rtr_documents')
       .select(
-        'id, submission_id, candidate_id, vendor_id, filename, mime_type, document_url, rtr_type, rtr_status, rtr_date, expiration_date, vendor_name, vendor_contact_name, vendor_contact_email, vendor_contact_phone, hourly_rate, daily_rate, monthly_rate, annual_rate, currency, notes, created_at, candidate:candidates(id, full_name, email, phone)'
+        'id, submission_id, candidate_id, vendor_id, filename, mime_type, document_url, rtr_type, rtr_status, rtr_date, expiration_date, vendor_name, vendor_contact_name, vendor_contact_email, vendor_contact_phone, hourly_rate, daily_rate, monthly_rate, annual_rate, currency, notes, follow_up_days, created_at, candidate:candidates(id, full_name, email, phone)'
       )
       .order('rtr_date', { ascending: false });
 
@@ -580,6 +581,7 @@ export async function POST(request: Request) {
         hourly_rate: parsedHourlyRate,
         currency: body.currency,
         notes: body.notes || null,
+        follow_up_days: body.follow_up_days ?? null,
         uploaded_by: profile.id,
       };
 

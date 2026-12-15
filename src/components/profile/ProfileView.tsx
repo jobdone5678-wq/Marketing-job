@@ -965,13 +965,6 @@ export function ProfileView() {
                   <Field label="Phone">
                     <Input value={profile.contacts.phone} onChange={(e) => setContact('phone', e.target.value)} />
                   </Field>
-                  <Field label="Location">
-                    <Input
-                      value={profile.contacts.location}
-                      onChange={(e) => setContact('location', e.target.value)}
-                      placeholder="City, Country"
-                    />
-                  </Field>
                   <Field
                     label="Date of birth (optional)"
                     hint={birthAge !== null ? `Age ${birthAge} — fills date of birth and age questions` : undefined}
@@ -1126,15 +1119,19 @@ export function ProfileView() {
               </Group>
             </Section>
 
-            <Section title="Location" description="All optional — used to tailor your job filters.">
+            <Section title="Location" description="Used for your job feed defaults and autofill. Set your city once here — it fills applications and filters jobs by country.">
               <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="Where you're based">
+                <Field label="Your location" hint="City, Country — also shown on applications">
                   <Input
                     value={profile.location.whereBased}
                     onChange={(e) =>
-                      updateProfile((p) => ({ ...p, location: { ...p.location, whereBased: e.target.value } }))
+                      updateProfile((p) => ({
+                        ...p,
+                        contacts: { ...p.contacts, location: e.target.value },
+                        location: { ...p.location, whereBased: e.target.value },
+                      }))
                     }
-                    placeholder="e.g. Austin, United States"
+                    placeholder="e.g. Hyderabad, India"
                   />
                 </Field>
                 <Field label="Timezone">
@@ -1154,7 +1151,7 @@ export function ProfileView() {
                 </Field>
               </div>
 
-              <Group label="Remote regions" hint="Where you can work remotely">
+              <Group label="Remote regions" hint="Regions you'd accept remote work from — filters your job feed">
                 <div className="flex flex-wrap gap-1.5">
                   {REMOTE_REGIONS.map((region) => (
                     <Chip
@@ -1173,7 +1170,7 @@ export function ProfileView() {
                 </div>
               </Group>
 
-              <Group label="Specific countries">
+              <Group label="Preferred job countries" hint="Specific countries you want to see jobs from">
                 <div className="relative">
                   <Input
                     aria-label="Search countries"
@@ -1653,7 +1650,7 @@ export function ProfileView() {
           <>
             <Section
               title="Work authorization"
-              description="Countries you can legally work in. Also answer the United States question below for autofill."
+              description="Countries where you have legal permission to work (visa, citizenship, or work permit). Used to auto-answer 'Are you authorized to work in…?' on applications."
             >
               <div className="relative">
                 <Input
