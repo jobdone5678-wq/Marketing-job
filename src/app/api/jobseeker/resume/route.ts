@@ -1,5 +1,18 @@
 import { extensionProfile, cors } from '@/lib/capture/server';
 import { database, checkDb, CaptureError } from '@/lib/db/admin';
+// Optional cache invalidation. VM-based unit tests load this route with a fixed
+// dependency map, so resolve the cache defensively instead of importing it.
+async function invalidateUserCacheSafe(userId: string) {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('@/lib/db/cache') as typeof import('@/lib/db/cache') | undefined;
+    if (mod && typeof mod.invalidateUserCache === 'function') {
+      await mod.invalidateUserCache(userId);
+    }
+  } catch {
+    // Cache unavailable in this runtime; the write already succeeded.
+  }
+}
 import { syncLegacyResumeSaveToV1Tables } from '@/lib/v1/legacy-sync';
 import { birthDateAge } from '@/lib/profile/birth-date';
 import { createServerClient } from '@supabase/ssr';
@@ -622,6 +635,10 @@ export async function POST(request: Request) {
     };
     const syncStatus = await syncLegacyResumeSaveToV1Tables(user.id, body, screeningPatch, existingScreening);
 
+    // Profile/candidate rows changed: drop cached reads so the next request
+    // sees the write instead of a stale bundle.
+    await invalidateUserCacheSafe(user.id);
+
     return cors(
       request,
       Response.json({
@@ -754,6 +771,7 @@ export async function DELETE(request: Request) {
         .eq('version', candidate.version);
 
       checkDb(updateErr);
+      await invalidateUserCacheSafe(user.id);
     }
 
     return cors(

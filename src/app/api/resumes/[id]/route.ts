@@ -1,4 +1,5 @@
 import { protectedRoute } from '@/lib/http/protected-route';
+import { invalidateUserCache } from '@/lib/db/cache';
 import { database, checkDb, CaptureError } from '@/lib/db/admin';
 import { ownDocument } from '@/lib/resumes/repository';
 type Context = { params: Promise<{ id: string }> };
@@ -40,6 +41,7 @@ export async function DELETE(request: Request, context: Context) {
       .remove([document.object_path]);
     if (storageError)
       throw new CaptureError('Document disabled; storage cleanup needs an administrator.', 503);
+    await invalidateUserCache(profile.id);
     return { deleted: true };
   });
 }

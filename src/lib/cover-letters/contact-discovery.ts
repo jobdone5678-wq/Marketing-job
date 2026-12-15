@@ -1,4 +1,10 @@
-import { extractFallbackJobContacts } from './contact-extraction';
+import { createHash } from 'node:crypto';
+import { cacheGet, cacheSet, CACHE_KEYS } from '../db/cache';
+import { discoverCompanyWebsiteContacts } from './company-contacts';
+import {
+  dedupeDiscoveredContacts,
+  extractFallbackJobContacts,
+} from './contact-extraction';
 import {
   fetchFreeHireRecruiterContacts,
   type FreeHireLookupResult,
@@ -14,6 +20,8 @@ import {
 export interface DiscoverRecruiterContactsOptions {
   db?: CoverLetterDbClient;
   fetchFn?: typeof fetch;
+  companyFetchFn?: typeof fetch;
+  enableWebsiteDiscovery?: boolean;
   apiBase?: string;
   apiKey?: string | null;
   timeoutMs?: number;
@@ -41,24 +49,89 @@ export async function discoverRecruiterContacts(
   options?: DiscoverRecruiterContactsOptions,
 ): Promise<ContactDiscoveryResult> {
   const parsed = DiscoverRecruiterContactsRequestSchema.parse(rawInput ?? {});
-  const db = await getDb(options?.db);
   const nowMs = options?.nowMs ?? Date.now();
   const cleanSlug = jobSlug.trim();
+  const useCache = !options?.db && !options?.fetchFn && !options?.bypassMemoryCache;
+
+  const jdHash = useCache
+    ? createHash('sha256')
+        .update(
+          JSON.stringify({
+            jobTitle: parsed.jobTitle ?? null,
+            companyName: parsed.companyName ?? null,
+            companySlug: parsed.companySlug ?? null,
+            jobUrl: parsed.jobUrl ?? null,
+            applyUrl: parsed.applyUrl ?? null,
+            jobDescription: parsed.jobDescription ?? null,
+            isFreeHireJob: parsed.isFreeHireJob !== false,
+          }),
+        )
+        .digest('hex')
+        .slice(0, 16)
+    : '';
+  const cacheKey = useCache
+    ? CACHE_KEYS.userRecruiterContacts(actorId, cleanSlug, jdHash)
+    : null;
+
+  if (cacheKey) {
+    const cachedHit = await cacheGet<ContactDiscoveryResult>(cacheKey);
+    if (cachedHit) {
+      return { ...cachedHit, cached: true };
+    }
+  }
+
+  const db = await getDb(options?.db);
+  const shouldLookupWebsite = options?.enableWebsiteDiscovery ?? !options?.db;
 
   let freehireResult: FreeHireLookupResult | null = null;
+  let fallbackContacts: DiscoveredContact[];
+  let websiteContacts: DiscoveredContact[] = [];
+
+  const websitePromise = shouldLookupWebsite
+    ? discoverCompanyWebsiteContacts(
+        {
+          companyName: parsed.companyName ?? null,
+          companySlug: parsed.companySlug ?? null,
+          jobUrl: parsed.jobUrl ?? null,
+          applyUrl: parsed.applyUrl ?? null,
+        },
+        {
+          apiBase: options?.apiBase,
+          fetchFn: options?.companyFetchFn,
+          useCache: !options?.bypassMemoryCache,
+        },
+      )
+    : Promise.resolve<DiscoveredContact[]>([]);
+
   if (parsed.isFreeHireJob !== false && cleanSlug) {
-    freehireResult = await fetchFreeHireRecruiterContacts(cleanSlug, {
-      db,
-      fetchFn: options?.fetchFn,
-      apiBase: options?.apiBase,
-      apiKey: options?.apiKey,
-      timeoutMs: options?.timeoutMs,
-      nowMs,
-      bypassMemoryCache: options?.bypassMemoryCache,
-    });
+    const [fhRes, fbRes, webRes] = await Promise.all([
+      fetchFreeHireRecruiterContacts(cleanSlug, {
+        db,
+        fetchFn: options?.fetchFn,
+        apiBase: options?.apiBase,
+        apiKey: options?.apiKey,
+        timeoutMs: options?.timeoutMs,
+        nowMs,
+        bypassMemoryCache: options?.bypassMemoryCache,
+      }),
+      extractFallbackJobContacts(
+        actorId,
+        cleanSlug,
+        {
+          jobTitle: parsed.jobTitle ?? null,
+          companyName: parsed.companyName ?? null,
+          jobDescription: parsed.jobDescription ?? null,
+        },
+        db,
+      ),
+      websitePromise,
+    ]);
+    freehireResult = fhRes;
+    fallbackContacts = fbRes;
+    websiteContacts = webRes;
 
     if (freehireResult.ok && freehireResult.contacts.length > 0) {
-      return {
+      const result: ContactDiscoveryResult = {
         jobSlug: cleanSlug,
         contacts: freehireResult.contacts,
         sourceStatus: 'freehire',
@@ -66,26 +139,46 @@ export async function discoverRecruiterContacts(
         cached: freehireResult.cached,
         discoveredAt: freehireResult.fetchedAt,
       };
+      if (cacheKey) cacheSet(cacheKey, result, 300);
+      return result;
     }
+  } else {
+    const [fbRes, webRes] = await Promise.all([
+      extractFallbackJobContacts(
+        actorId,
+        cleanSlug,
+        {
+          jobTitle: parsed.jobTitle ?? null,
+          companyName: parsed.companyName ?? null,
+          jobDescription: parsed.jobDescription ?? null,
+        },
+        db,
+      ),
+      websitePromise,
+    ]);
+    fallbackContacts = fbRes;
+    websiteContacts = webRes;
   }
 
-  const fallbackContacts = await extractFallbackJobContacts(
-    actorId,
-    cleanSlug,
-    {
-      jobTitle: parsed.jobTitle ?? null,
-      companyName: parsed.companyName ?? null,
-      jobDescription: parsed.jobDescription ?? null,
-    },
-    db,
-  );
+  const mergedFallbackContacts = dedupeDiscoveredContacts([
+    ...fallbackContacts,
+    ...websiteContacts,
+  ]);
 
-  return {
+  const result: ContactDiscoveryResult = {
     jobSlug: cleanSlug,
-    contacts: fallbackContacts,
-    sourceStatus: fallbackContacts.length > 0 ? 'fallback' : 'empty',
+    contacts: mergedFallbackContacts,
+    sourceStatus: mergedFallbackContacts.length > 0 ? 'fallback' : 'empty',
     autoSelectedContact: null,
     cached: freehireResult?.cached ?? false,
     discoveredAt: freehireResult?.fetchedAt ?? new Date(nowMs).toISOString(),
   };
+  const transientUpstreamFailure =
+    freehireResult?.reason === 'rate_limited' ||
+    freehireResult?.reason === 'timeout' ||
+    freehireResult?.reason === 'upstream_error';
+  if (cacheKey && (!transientUpstreamFailure || mergedFallbackContacts.length > 0)) {
+    cacheSet(cacheKey, result, mergedFallbackContacts.length > 0 ? 300 : 120);
+  }
+  return result;
 }

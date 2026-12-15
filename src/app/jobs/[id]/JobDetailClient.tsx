@@ -264,6 +264,9 @@ export function JobDetailClient({
           jobSlug={job.public_slug}
           jobTitle={job.title}
           companyName={job.company || ''}
+          companySlug={job.company_slug}
+          jobUrl={job.url || job.source_url}
+          applyUrl={job.apply_url}
           jobDescription={job.description}
           isFreeHireJob={Boolean(job.public_slug)}
           oauthReturnStatus={oauthReturnStatus}
@@ -374,7 +377,7 @@ export function JobDetailClient({
                   className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-3.5 py-2 text-xs font-semibold text-neutral-800 shadow-2xs transition hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
                 >
                   <Mail className="size-3.5" />
-                  <span>Draft Cover Letter in Gmail</span>
+                  <span>Draft &amp; Send Cover Letter</span>
                 </button>
               )}
             </div>

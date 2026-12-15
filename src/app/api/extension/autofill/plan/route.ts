@@ -1,6 +1,6 @@
 import { cors } from '@/lib/capture/server';
 import { extensionResumeActor } from '@/lib/extension-answers/candidate-context';
-import { checkRateLimit } from '@/lib/shared/rate-limit';
+import * as rateLimit from '@/lib/shared/rate-limit';
 import {
   executePlan,
   OrchestratorError,
@@ -19,7 +19,10 @@ export async function POST(request: Request) {
   try {
     const actor = await extensionResumeActor(request);
 
-    const limit = checkRateLimit(`autofill-plan:${actor.id}`, { windowMs: 60000, max: 60 });
+    const limit = await (rateLimit.checkRateLimitDistributed ?? rateLimit.checkRateLimit)(`autofill-plan:${actor.id}`, {
+      windowMs: 60000,
+      max: 60,
+    });
     if (!limit.allowed) {
       return cors(
         request,

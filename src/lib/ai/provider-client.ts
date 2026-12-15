@@ -527,7 +527,8 @@ function isUnsupportedParamError(status: number, bodyText: string): boolean {
     lower.includes('unsupported_parameter') ||
     lower.includes('unrecognized request argument') ||
     lower.includes('extra_forbidden') ||
-    lower.includes('json_object')
+    lower.includes('json_object') ||
+    lower.includes('reasoning_effort')
   );
 }
 
@@ -603,6 +604,13 @@ export class ProviderClient {
 
   protected get isSubqEndpoint(): boolean {
     return URL.canParse(this.baseUrl) && new URL(this.baseUrl).origin === 'https://api.subq.ai';
+  }
+
+  protected get supportsReasoningEffortParam(): boolean {
+    if (this.isSubqEndpoint) return true;
+    const host = URL.canParse(this.baseUrl) ? new URL(this.baseUrl).hostname.toLowerCase() : '';
+    if (host === 'api.tokenrouter.com' || host === 'openrouter.ai') return true;
+    return /(?:^|\/)(?:deepseek|o1|o3|o4|gpt-5|r1|qwq)/i.test(this.model);
   }
 
   protected requestTemperature(temperature?: number): number | undefined {
@@ -708,7 +716,7 @@ export class ProviderClient {
       model: this.model,
       messages: effectiveMessages,
       temperature: this.requestTemperature(options?.temperature),
-      reasoning_effort: this.isSubqEndpoint ? options?.reasoningEffort : undefined,
+      reasoning_effort: this.supportsReasoningEffortParam ? options?.reasoningEffort : undefined,
     };
 
     if (options?.maxTokens !== undefined) {

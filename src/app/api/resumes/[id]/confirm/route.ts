@@ -1,4 +1,5 @@
 import { protectedRoute } from '@/lib/http/protected-route';
+import { invalidateUserCache } from '@/lib/db/cache';
 import { database, checkDb, CaptureError } from '@/lib/db/admin';
 import { ownDocument } from '@/lib/resumes/repository';
 import { candidateInput } from '@/lib/candidate/candidate-input';
@@ -123,6 +124,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         subject_id: candidateId,
         metadata: { document_id: id },
       });
+    await invalidateUserCache(profile.id);
     return { candidateId };
   });
 }

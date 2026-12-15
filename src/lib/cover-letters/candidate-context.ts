@@ -1,5 +1,6 @@
 import { resolveCanonicalCandidateRecord } from '../candidate/context-resolver';
 import { listExperienceBank } from '../candidate/experience';
+import { cached as cachedValue, CACHE_KEYS } from '../db/cache';
 import { sanitizeAttachmentFilename } from '../email-confirmations/mime';
 import {
   CoverLetterError,
@@ -61,6 +62,17 @@ function formatPeriod(p?: { year?: number | null; month?: number | null } | null
 }
 
 export async function assembleCandidateTruthContext(
+  ownerId: string,
+  injectedDb?: CoverLetterDbClient,
+): Promise<CandidateTruthContext> {
+  return cachedValue(
+    CACHE_KEYS.coverLetterTruth(ownerId),
+    () => loadCandidateTruthContextUncached(ownerId, injectedDb),
+    { ttlSeconds: 60, db: injectedDb },
+  );
+}
+
+async function loadCandidateTruthContextUncached(
   ownerId: string,
   injectedDb?: CoverLetterDbClient,
 ): Promise<CandidateTruthContext> {
@@ -287,6 +299,7 @@ export interface ResumeResolutionResult {
   hasOriginalFile: boolean;
   documentId: string | null;
   filename: string | null;
+  rawFilename?: string | null;
   sizeBytes: number | null;
   oversized: boolean;
   attachment: OriginalResumeAttachment | null;
@@ -321,6 +334,31 @@ interface CandidateDocumentRow {
 }
 
 export async function resolveCandidateOriginalResume(
+  ownerId: string,
+  candidateName: string | null,
+  options?: { db?: CoverLetterDbClient; includeBytes?: boolean },
+): Promise<ResumeResolutionResult> {
+  const includeBytes = options?.includeBytes ?? true;
+
+  if (!includeBytes) {
+    const rawMeta = await cachedValue(
+      CACHE_KEYS.coverLetterResumeMeta(ownerId),
+      () => loadCandidateOriginalResumeUncached(ownerId, null, { db: options?.db, includeBytes: false }),
+      { ttlSeconds: 45, db: options?.db },
+    );
+    if (!rawMeta.hasOriginalFile || !rawMeta.rawFilename) {
+      return rawMeta;
+    }
+    return {
+      ...rawMeta,
+      filename: sanitizeAttachmentFilename(candidateName, rawMeta.rawFilename),
+    };
+  }
+
+  return loadCandidateOriginalResumeUncached(ownerId, candidateName, options);
+}
+
+async function loadCandidateOriginalResumeUncached(
   ownerId: string,
   candidateName: string | null,
   options?: { db?: CoverLetterDbClient; includeBytes?: boolean },
@@ -395,7 +433,7 @@ export async function resolveCandidateOriginalResume(
 
   const sanitizedName = sanitizeAttachmentFilename(candidateName, chosen.filename);
 
-  if (!includeBytes && !chosen.object_path) {
+  if (!chosen.object_path) {
     return {
       hasOriginalFile: false,
       documentId: null,
@@ -407,9 +445,73 @@ export async function resolveCandidateOriginalResume(
     };
   }
 
-  const { data: fileBlob, error: downloadError } = await db.storage
-    .from('candidate-resumes')
-    .download(chosen.object_path);
+  const storage = db.storage.from('candidate-resumes');
+
+  // Metadata-only path. The readiness check runs every time the cover-letter
+  // modal opens; downloading the whole resume just to read its size made that
+  // 2-5s. Ask Storage for the object info instead.
+  if (!includeBytes) {
+    let sizeBytes: number | null = null;
+    if (typeof storage.info === 'function') {
+      try {
+        const { data, error } = await storage.info(chosen.object_path);
+        if (error || !data) {
+          return {
+            hasOriginalFile: false,
+            documentId: null,
+            filename: null,
+            sizeBytes: null,
+            oversized: false,
+            attachment: null,
+            warning:
+              'Your stored original resume file could not be retrieved from storage. Upload a fresh PDF or DOCX, or save this draft without an attachment.',
+          };
+        }
+        const raw = data.size ?? data.contentLength;
+        sizeBytes = typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+      } catch {
+        return {
+          hasOriginalFile: false,
+          documentId: null,
+          filename: null,
+          sizeBytes: null,
+          oversized: false,
+          attachment: null,
+          warning:
+            'Your stored original resume file could not be retrieved from storage. Upload a fresh PDF or DOCX, or save this draft without an attachment.',
+        };
+      }
+    }
+
+    if (sizeBytes === 0) {
+      return {
+        hasOriginalFile: false,
+        documentId: null,
+        filename: null,
+        sizeBytes: 0,
+        oversized: false,
+        attachment: null,
+        warning: 'Your stored original resume file is empty and was not attached.',
+      };
+    }
+
+    const oversized =
+      sizeBytes !== null && sizeBytes > MAX_COVER_LETTER_ATTACHMENT_BYTES;
+    return {
+      hasOriginalFile: true,
+      documentId: chosen.id,
+      filename: sanitizedName,
+      rawFilename: chosen.filename,
+      sizeBytes,
+      oversized,
+      attachment: null,
+      warning: oversized
+        ? `Your resume (${(sizeBytes! / (1024 * 1024)).toFixed(1)} MB) exceeds the 18 MB attachment cap.`
+        : null,
+    };
+  }
+
+  const { data: fileBlob, error: downloadError } = await storage.download(chosen.object_path);
 
   if (downloadError || !fileBlob) {
     return {
@@ -454,40 +556,28 @@ export async function resolveCandidateOriginalResume(
 
   const oversized = sizeBytes > MAX_COVER_LETTER_ATTACHMENT_BYTES;
   if (oversized) {
-    if (includeBytes) {
-      throw new CoverLetterError(
-        `Your resume (${(sizeBytes / (1024 * 1024)).toFixed(1)} MB) exceeds Gmail's ~18 MB raw attachment limit. Upload a smaller PDF or DOCX resume to attach it.`,
-        413,
-        'RESUME_TOO_LARGE',
-      );
-    }
-    return {
-      hasOriginalFile: true,
-      documentId: chosen.id,
-      filename: sanitizedName,
-      sizeBytes,
-      oversized: true,
-      attachment: null,
-      warning: `Your resume (${(sizeBytes / (1024 * 1024)).toFixed(1)} MB) exceeds the 18 MB attachment cap.`,
-    };
+    throw new CoverLetterError(
+      `Your resume (${(sizeBytes / (1024 * 1024)).toFixed(1)} MB) exceeds Gmail's ~18 MB raw attachment limit. Upload a smaller PDF or DOCX resume to attach it.`,
+      413,
+      'RESUME_TOO_LARGE',
+    );
   }
 
   return {
     hasOriginalFile: true,
     documentId: chosen.id,
     filename: sanitizedName,
+    rawFilename: chosen.filename,
     sizeBytes,
     oversized: false,
-    attachment: includeBytes
-      ? {
-          documentId: chosen.id,
-          rawFilename: chosen.filename,
-          attachmentFilename: sanitizedName,
-          mimeType,
-          bytes,
-          sizeBytes,
-        }
-      : null,
+    attachment: {
+      documentId: chosen.id,
+      rawFilename: chosen.filename,
+      attachmentFilename: sanitizedName,
+      mimeType,
+      bytes,
+      sizeBytes,
+    },
     warning: null,
   };
 }

@@ -44,36 +44,41 @@ export async function updateSession(request: NextRequest) {
     }
   );
 
-  // Do not run code between createServerClient and
-  // supabase.auth.getClaims(). A simple mistake could make it very hard to debug
-  // issues with users being randomly logged out.
-
+  // getClaims() verifies the access token locally via the project JWKS instead
+  // of round-tripping to the Auth server on every navigation. It falls back to
+  // getUser() automatically for legacy symmetric signing keys.
   const {
-    data: { user },
-  } = await supabase.auth.getUser();
+    data: claimsData,
+    error: claimsError,
+  } = await supabase.auth.getClaims();
+
+  const userId =
+    !claimsError && typeof claimsData?.claims?.sub === 'string'
+      ? claimsData.claims.sub
+      : null;
 
   // Unauthenticated user trying to access protected /dashboard routes
-  if (!user && pathname.startsWith('/dashboard')) {
+  if (!userId && pathname.startsWith('/dashboard')) {
     const url = request.nextUrl.clone();
     url.pathname = '/';
     return NextResponse.redirect(url);
   }
 
   let profile: { role: string; status: string } | null = null;
-  if (user && (pathname === '/' || pathname.startsWith('/dashboard'))) {
+  if (userId && (pathname === '/' || pathname.startsWith('/dashboard'))) {
     const isLive = process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'production';
-    const cached = isLive ? middlewareProfileCache.get(user.id) : null;
+    const cached = isLive ? middlewareProfileCache.get(userId) : null;
     if (cached && cached.expiresAt > Date.now()) {
       profile = { role: cached.role, status: cached.status };
     } else {
       const result = await supabase
         .from('profiles')
         .select('role,status')
-        .eq('id', user.id)
+        .eq('id', userId)
         .single();
       profile = result.error ? null : result.data;
       if (isLive && profile) {
-        middlewareProfileCache.set(user.id, { ...profile, expiresAt: Date.now() + 2500 });
+        middlewareProfileCache.set(userId, { ...profile, expiresAt: Date.now() + 5000 });
       }
     }
     if (pathname.startsWith('/dashboard') && !profileAccess(profile)) {
@@ -85,7 +90,7 @@ export async function updateSession(request: NextRequest) {
   }
   // Active candidates can go straight to the portal.
   if (
-    user &&
+    userId &&
     pathname === '/' &&
     profileAccess(profile) &&
     !request.nextUrl.searchParams.has('error')
