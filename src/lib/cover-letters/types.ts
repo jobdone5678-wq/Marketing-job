@@ -258,7 +258,11 @@ export interface CoverLetterDbClient {
   };
 }
 
-export type DiscoveredContactSource = 'freehire' | 'job_record' | 'job_description';
+export type DiscoveredContactSource =
+  | 'freehire'
+  | 'job_record'
+  | 'job_description'
+  | 'company_website';
 
 export interface DiscoveredContact {
   email: string;
@@ -283,6 +287,9 @@ export interface ContactDiscoveryResult {
 export const DiscoverRecruiterContactsRequestSchema = z.object({
   jobTitle: optionalTrimmedText(300),
   companyName: optionalTrimmedText(200),
+  companySlug: optionalTrimmedText(200),
+  jobUrl: optionalTrimmedText(1000),
+  applyUrl: optionalTrimmedText(1000),
   jobDescription: optionalTrimmedText(20000),
   isFreeHireJob: z.boolean().optional().default(true),
 });

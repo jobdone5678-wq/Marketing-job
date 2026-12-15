@@ -25,7 +25,13 @@ export interface FreeHireLookupResult {
   contacts: DiscoveredContact[];
   cached: boolean;
   fetchedAt: string;
-  reason?: 'timeout' | 'rate_limited' | 'not_found' | 'upstream_error' | 'invalid_payload';
+  reason?:
+    | 'timeout'
+    | 'rate_limited'
+    | 'not_found'
+    | 'unauthenticated'
+    | 'upstream_error'
+    | 'invalid_payload';
 }
 
 interface CacheEntry {
@@ -297,6 +303,16 @@ export async function fetchFreeHireRecruiterContacts(
       cacheSet(CACHE_KEYS.recruiterContacts(slug), res, NEGATIVE_NOT_FOUND_TTL_SECONDS);
     }
     return res;
+  }
+
+  if (response.status === 401 || response.status === 403) {
+    return {
+      ok: false,
+      contacts: [],
+      cached: false,
+      fetchedAt: fallbackIso,
+      reason: 'unauthenticated',
+    };
   }
 
   if (response.status === 429) {

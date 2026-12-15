@@ -48,6 +48,11 @@ const PLACEHOLDER_DOMAINS = new Set([
   'placeholder.com',
   'invalid',
   'localhost',
+  'website.com',
+  'elementskit.com',
+  'wixpress.com',
+  'sentry.io',
+  'wordpress.org',
 ]);
 
 const PLACEHOLDER_LOCAL_PARTS = new Set([
@@ -67,6 +72,7 @@ export const SOURCE_LABELS: Record<DiscoveredContactSource, string> = {
   freehire: 'FreeHire',
   job_record: 'Job Record',
   job_description: 'Job Description',
+  company_website: 'Company Website',
 };
 
 export function sanitizeSingleLineText(
@@ -87,7 +93,12 @@ export function normalizeContactEmail(raw: unknown): string | null {
   if (!candidate) return null;
 
   candidate = candidate.replace(/^mailto:/i, '').trim();
-  candidate = candidate.replace(/^[<("'[{]+/, '').replace(/[>"')\]}.,;:!?]+$/, '').trim();
+  try {
+    candidate = decodeURIComponent(candidate);
+  } catch {
+    // Keep original if malformed percent encoding
+  }
+  candidate = candidate.replace(/^[<("'[{%\s]+/, '').replace(/[>"')\]}.,;:!?\s]+$/, '').trim();
 
   if (!candidate || candidate.length > 320) return null;
   if (!STRICT_EMAIL_REGEX.test(candidate)) return null;
@@ -166,9 +177,10 @@ export function validateAndBuildContact(input: {
 }
 
 function contactPriority(contact: DiscoveredContact): number {
-  if (contact.source === 'freehire' && contact.verified) return 4;
-  if (contact.source === 'freehire') return 3;
-  if (contact.source === 'job_record') return 2;
+  if (contact.source === 'freehire' && contact.verified) return 5;
+  if (contact.source === 'freehire') return 4;
+  if (contact.source === 'job_record') return 3;
+  if (contact.source === 'company_website') return 2;
   return 1;
 }
 
@@ -204,10 +216,16 @@ export function dedupeDiscoveredContacts(
 }
 
 export function stripHtmlForEmailExtraction(raw: string): string {
-  return raw
+  const mailtoEmails: string[] = [];
+  const cleanedHtml = raw
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
-    .replace(/href\s*=\s*["']mailto:([^"'?#]+)(?:[?#][^"']*)?["']/gi, ' $1 ')
+    .replace(/href\s*=\s*["']mailto:([^"'?#]+)(?:[?#][^"']*)?["']/gi, (_match, addr: string) => {
+      mailtoEmails.push(addr);
+      return ' ';
+    });
+
+  const strippedText = cleanedHtml
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;|&#160;/gi, ' ')
     .replace(/&lt;/gi, '<')
@@ -215,6 +233,8 @@ export function stripHtmlForEmailExtraction(raw: string): string {
     .replace(/&amp;/gi, '&')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'");
+
+  return mailtoEmails.length > 0 ? `${mailtoEmails.join(' ')} ${strippedText}` : strippedText;
 }
 
 export function extractEmailsFromJobDescription(

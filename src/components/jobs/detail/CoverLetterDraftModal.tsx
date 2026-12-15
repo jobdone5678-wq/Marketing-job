@@ -30,6 +30,9 @@ interface CoverLetterDraftModalProps {
   jobSlug: string;
   jobTitle: string;
   companyName: string;
+  companySlug?: string;
+  jobUrl?: string;
+  applyUrl?: string;
   jobDescription?: string;
   isFreeHireJob?: boolean;
   oauthReturnStatus?: 'connected' | 'connected_readonly' | 'connection_failed' | 'reconnect' | null;
@@ -81,6 +84,9 @@ export function CoverLetterDraftModal({
   jobSlug,
   jobTitle,
   companyName,
+  companySlug,
+  jobUrl,
+  applyUrl,
   jobDescription,
   isFreeHireJob = true,
   oauthReturnStatus,
@@ -186,6 +192,9 @@ export function CoverLetterDraftModal({
           body: JSON.stringify({
             jobTitle,
             companyName: companyName || null,
+            companySlug: companySlug || null,
+            jobUrl: jobUrl || null,
+            applyUrl: applyUrl || null,
             jobDescription: jobDescription || null,
             isFreeHireJob,
           }),
@@ -236,7 +245,18 @@ export function CoverLetterDraftModal({
       generateAbortRef.current?.abort();
       generateAbortRef.current = null;
     };
-  }, [isOpen, jobSlug, jobTitle, companyName, jobDescription, isFreeHireJob, loadReadiness]);
+  }, [
+    isOpen,
+    jobSlug,
+    jobTitle,
+    companyName,
+    companySlug,
+    jobUrl,
+    applyUrl,
+    jobDescription,
+    isFreeHireJob,
+    loadReadiness,
+  ]);
 
   if (!isOpen) return null;
 

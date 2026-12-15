@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto';
 import { cacheGet, cacheSet, CACHE_KEYS } from '../db/cache';
-import { extractFallbackJobContacts } from './contact-extraction';
+import { discoverCompanyWebsiteContacts } from './company-contacts';
+import {
+  dedupeDiscoveredContacts,
+  extractFallbackJobContacts,
+} from './contact-extraction';
 import {
   fetchFreeHireRecruiterContacts,
   type FreeHireLookupResult,
@@ -16,6 +20,8 @@ import {
 export interface DiscoverRecruiterContactsOptions {
   db?: CoverLetterDbClient;
   fetchFn?: typeof fetch;
+  companyFetchFn?: typeof fetch;
+  enableWebsiteDiscovery?: boolean;
   apiBase?: string;
   apiKey?: string | null;
   timeoutMs?: number;
@@ -53,6 +59,9 @@ export async function discoverRecruiterContacts(
           JSON.stringify({
             jobTitle: parsed.jobTitle ?? null,
             companyName: parsed.companyName ?? null,
+            companySlug: parsed.companySlug ?? null,
+            jobUrl: parsed.jobUrl ?? null,
+            applyUrl: parsed.applyUrl ?? null,
             jobDescription: parsed.jobDescription ?? null,
             isFreeHireJob: parsed.isFreeHireJob !== false,
           }),
@@ -72,12 +81,30 @@ export async function discoverRecruiterContacts(
   }
 
   const db = await getDb(options?.db);
+  const shouldLookupWebsite = options?.enableWebsiteDiscovery ?? !options?.db;
 
   let freehireResult: FreeHireLookupResult | null = null;
   let fallbackContacts: DiscoveredContact[];
+  let websiteContacts: DiscoveredContact[] = [];
+
+  const websitePromise = shouldLookupWebsite
+    ? discoverCompanyWebsiteContacts(
+        {
+          companyName: parsed.companyName ?? null,
+          companySlug: parsed.companySlug ?? null,
+          jobUrl: parsed.jobUrl ?? null,
+          applyUrl: parsed.applyUrl ?? null,
+        },
+        {
+          apiBase: options?.apiBase,
+          fetchFn: options?.companyFetchFn,
+          useCache: !options?.bypassMemoryCache,
+        },
+      )
+    : Promise.resolve<DiscoveredContact[]>([]);
 
   if (parsed.isFreeHireJob !== false && cleanSlug) {
-    const [fhRes, fbRes] = await Promise.all([
+    const [fhRes, fbRes, webRes] = await Promise.all([
       fetchFreeHireRecruiterContacts(cleanSlug, {
         db,
         fetchFn: options?.fetchFn,
@@ -97,9 +124,11 @@ export async function discoverRecruiterContacts(
         },
         db,
       ),
+      websitePromise,
     ]);
     freehireResult = fhRes;
     fallbackContacts = fbRes;
+    websiteContacts = webRes;
 
     if (freehireResult.ok && freehireResult.contacts.length > 0) {
       const result: ContactDiscoveryResult = {
@@ -114,28 +143,42 @@ export async function discoverRecruiterContacts(
       return result;
     }
   } else {
-    fallbackContacts = await extractFallbackJobContacts(
-      actorId,
-      cleanSlug,
-      {
-        jobTitle: parsed.jobTitle ?? null,
-        companyName: parsed.companyName ?? null,
-        jobDescription: parsed.jobDescription ?? null,
-      },
-      db,
-    );
+    const [fbRes, webRes] = await Promise.all([
+      extractFallbackJobContacts(
+        actorId,
+        cleanSlug,
+        {
+          jobTitle: parsed.jobTitle ?? null,
+          companyName: parsed.companyName ?? null,
+          jobDescription: parsed.jobDescription ?? null,
+        },
+        db,
+      ),
+      websitePromise,
+    ]);
+    fallbackContacts = fbRes;
+    websiteContacts = webRes;
   }
+
+  const mergedFallbackContacts = dedupeDiscoveredContacts([
+    ...fallbackContacts,
+    ...websiteContacts,
+  ]);
 
   const result: ContactDiscoveryResult = {
     jobSlug: cleanSlug,
-    contacts: fallbackContacts,
-    sourceStatus: fallbackContacts.length > 0 ? 'fallback' : 'empty',
+    contacts: mergedFallbackContacts,
+    sourceStatus: mergedFallbackContacts.length > 0 ? 'fallback' : 'empty',
     autoSelectedContact: null,
     cached: freehireResult?.cached ?? false,
     discoveredAt: freehireResult?.fetchedAt ?? new Date(nowMs).toISOString(),
   };
-  if (cacheKey && freehireResult?.reason !== 'rate_limited') {
-    cacheSet(cacheKey, result, 180);
+  const transientUpstreamFailure =
+    freehireResult?.reason === 'rate_limited' ||
+    freehireResult?.reason === 'timeout' ||
+    freehireResult?.reason === 'upstream_error';
+  if (cacheKey && (!transientUpstreamFailure || mergedFallbackContacts.length > 0)) {
+    cacheSet(cacheKey, result, mergedFallbackContacts.length > 0 ? 300 : 120);
   }
   return result;
 }

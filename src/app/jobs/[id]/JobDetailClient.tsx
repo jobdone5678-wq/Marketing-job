@@ -264,6 +264,9 @@ export function JobDetailClient({
           jobSlug={job.public_slug}
           jobTitle={job.title}
           companyName={job.company || ''}
+          companySlug={job.company_slug}
+          jobUrl={job.url || job.source_url}
+          applyUrl={job.apply_url}
           jobDescription={job.description}
           isFreeHireJob={Boolean(job.public_slug)}
           oauthReturnStatus={oauthReturnStatus}

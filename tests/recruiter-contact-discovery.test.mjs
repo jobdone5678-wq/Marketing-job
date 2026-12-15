@@ -15,6 +15,11 @@ import {
   clearFreeHireContactMemoryCache,
   FREEHIRE_CONTACT_CACHE_TTL_MS,
 } from '../src/lib/cover-letters/freehire-contacts.ts';
+import {
+  discoverCompanyWebsiteContacts,
+  isStronglyMatchingCompanyName,
+  stripLegalSuffixes,
+} from '../src/lib/cover-letters/company-contacts.ts';
 
 function makeDiscoveryDb({
   candidate = { id: 'cand-1', user_id: 'user-1', full_name: 'Jane Doe' },
@@ -485,4 +490,132 @@ test('US4: 15-minute cache serves populated and empty FreeHire results across re
   );
   assert.equal(errFetchCount, 2);
   assert.equal(retrySuccess.contacts[0].email, 'recovered@acme.com');
+});
+
+test('company website discovery resolves contacts when FreeHire returns 401 unauthenticated', async () => {
+  clearFreeHireContactMemoryCache();
+  assert.equal(normalizeContactEmail('mailto:%20syed.k@majeestech.com'), 'syed.k@majeestech.com');
+  assert.equal(stripLegalSuffixes('MAJEES TECHNICAL SERVICES LLC'), 'MAJEES TECHNICAL SERVICES');
+  assert.equal(isStronglyMatchingCompanyName('MAJEES TECHNICAL SERVICES LLC', 'Majees Technical Services'), true);
+  assert.equal(isStronglyMatchingCompanyName('Stripe', 'StripersOnline'), false);
+
+  const db = makeDiscoveryDb();
+  let freehireCalls = 0;
+
+  const result = await discoverRecruiterContacts(
+    'user-1',
+    'bms-engineer-majees',
+    {
+      jobTitle: 'Building Management Systems Engineer',
+      companyName: 'MAJEES TECHNICAL SERVICES LLC',
+      companySlug: 'majees-technical-services',
+      applyUrl: 'https://freehire.me/api/v1/go/bms-engineer-majees?src=web',
+      jobDescription: '<p>Great BMS role without email in JD.</p>',
+    },
+    {
+      db,
+      enableWebsiteDiscovery: true,
+      fetchFn: async () => {
+        freehireCalls++;
+        return new Response(JSON.stringify({ error: 'not authenticated' }), { status: 401 });
+      },
+      companyFetchFn: async (url) => {
+        const target = String(url);
+        if (target.includes('/api/v1/companies/majees-technical-services')) {
+          return new Response(JSON.stringify({ data: { company: { company_info: {} } } }), {
+            status: 200,
+          });
+        }
+        if (target.includes('autocomplete.clearbit.com')) {
+          return new Response(
+            JSON.stringify([
+              { name: 'Unrelated Co', domain: 'unrelated.com' },
+              { name: 'Majees Technical Services', domain: 'majeestech.com' },
+            ]),
+            { status: 200 },
+          );
+        }
+        if (target === 'https://majeestech.com/careers') {
+          return new Response(
+            '<a href="mailto:%20syed.k@majeestech.com">Apply</a> <a href="mailto:%20recruit@majeestech.com">Recruit</a> <a href="mailto:info@elementskit.com">Plugin</a> <a href="mailto:sales@majeestech.com">Sales</a>',
+            { status: 200 },
+          );
+        }
+        if (target === 'https://majeestech.com/') {
+          return new Response('<p>Contact info@majeestech.com or noreply@majeestech.com</p>', {
+            status: 200,
+          });
+        }
+        return new Response('Not found', { status: 404 });
+      },
+    },
+  );
+
+  assert.equal(freehireCalls, 1);
+  assert.equal(db.cacheRows.has('bms-engineer-majees'), false);
+  assert.equal(result.sourceStatus, 'fallback');
+  assert.equal(result.autoSelectedContact, null);
+  assert.deepEqual(
+    result.contacts.map((c) => ({ email: c.email, role: c.role, sourceLabel: c.sourceLabel })),
+    [
+      { email: 'recruit@majeestech.com', role: 'Careers / Recruiting', sourceLabel: 'Company Website' },
+      { email: 'syed.k@majeestech.com', role: 'Hiring / Careers Contact', sourceLabel: 'Company Website' },
+      { email: 'info@majeestech.com', role: 'General Company Contact', sourceLabel: 'Company Website' },
+    ],
+  );
+});
+
+test('discoverCompanyWebsiteContacts resolves website from FreeHire company metadata and direct applyUrl', async () => {
+  const fromFreeHireCompany = await discoverCompanyWebsiteContacts(
+    {
+      companyName: 'Robinhood',
+      companySlug: 'robinhood',
+    },
+    {
+      useCache: false,
+      fetchFn: async (url) => {
+        const target = String(url);
+        if (target.includes('/api/v1/companies/robinhood')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                company: {
+                  company_info: { website: 'https://robinhood.com' },
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        if (target === 'https://robinhood.com/careers') {
+          return new Response('Email recruiting@robinhood.com or info@thirdparty.com', { status: 200 });
+        }
+        return new Response('', { status: 404 });
+      },
+    },
+  );
+  assert.deepEqual(
+    fromFreeHireCompany.map((c) => c.email),
+    ['recruiting@robinhood.com'],
+  );
+
+  const fromDirectUrl = await discoverCompanyWebsiteContacts(
+    {
+      companyName: 'Acme Robotics',
+      applyUrl: 'https://acmerobotics.com/jobs/controls-eng',
+    },
+    {
+      useCache: false,
+      fetchFn: async (url) => {
+        if (String(url) === 'https://acmerobotics.com/jobs/controls-eng') {
+          return new Response('Send resume to talent@acmerobotics.com', { status: 200 });
+        }
+        return new Response('', { status: 404 });
+      },
+    },
+  );
+  assert.deepEqual(
+    fromDirectUrl.map((c) => c.email),
+    ['talent@acmerobotics.com'],
+  );
 });

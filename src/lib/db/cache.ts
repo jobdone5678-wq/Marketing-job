@@ -259,6 +259,7 @@ export const CACHE_KEYS = {
     `coverletter:readiness:${userId}:${jobSlug}`,
   coverLetterGenerated: (userId: string, digest: string) => `coverletter:gen:${userId}:${digest}`,
   recruiterContacts: (jobSlug: string) => `coverletter:contacts:${jobSlug}`,
+  companyWebsiteContacts: (companyKey: string) => `coverletter:company-contacts:${companyKey}`,
   userRecruiterContacts: (userId: string, jobSlug: string, jdHash: string) =>
     `coverletter:ucontacts:${userId}:${jobSlug}:${jdHash}`,
   aiProviderMode: (userId: string) => `ai:mode:${userId}`,
