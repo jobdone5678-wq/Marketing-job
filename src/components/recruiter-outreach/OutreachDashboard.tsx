@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import {
   BriefcaseIcon,
   InfoIcon,
+  MailIcon,
   MessageSquareReplyIcon,
   RefreshCwIcon,
   UserSearchIcon,
@@ -313,6 +314,14 @@ export function OutreachDashboard({ initialData }: { initialData?: DashboardPayl
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            onClick={() => setComposerState({ open: true, contact: null, action: 'compose' })}
+            className="h-9 rounded-[12px] px-3.5 text-[13px]"
+          >
+            <MailIcon className="mr-1.5 size-3.5" />
+            Draft &amp; Send Cover Letter
+          </Button>
           <Button
             type="button"
             variant="outline"

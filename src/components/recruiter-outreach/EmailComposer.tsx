@@ -40,10 +40,11 @@ export function EmailComposer({
   onClose,
   onSuccess,
 }: EmailComposerProps) {
-  if (!isOpen || !contact) return null;
+  if (!isOpen) return null;
+  const instanceKey = contact ? `${contact.associationId}:${initialAction}` : `custom:${initialAction}`;
   return (
     <EmailComposerInner
-      key={`${contact.associationId}:${initialAction}`}
+      key={instanceKey}
       contact={contact}
       initialAction={initialAction}
       onClose={onClose}
@@ -58,7 +59,7 @@ function EmailComposerInner({
   onClose,
   onSuccess,
 }: {
-  contact: OutreachDashboardContactItem;
+  contact: OutreachDashboardContactItem | null;
   initialAction?: 'compose' | 'generate' | 'draft' | 'send';
   onClose: () => void;
   onSuccess: () => void;
@@ -66,14 +67,26 @@ function EmailComposerInner({
   const [readiness, setReadiness] = React.useState<CoverLetterDraftReadinessResponse | null>(null);
   const [loadingReadiness, setLoadingReadiness] = React.useState(false);
 
+  const [fallbackJobSlug] = React.useState(() => `outreach-${crypto.randomUUID().slice(0, 8)}`);
+  const effectiveJobSlug = contact?.jobSlug || fallbackJobSlug;
+  const recruiterContactId =
+    contact && !contact.associationId.startsWith('msg:') ? contact.contactId : null;
+
+  const initialRole =
+    contact?.jobTitle && contact.jobTitle !== 'Recruiter & Talent Acquisition'
+      ? contact.jobTitle
+      : 'General Application';
+  const [targetRole, setTargetRole] = React.useState(initialRole);
+  const [companyName, setCompanyName] = React.useState(() => contact?.companyName || '');
+
   const [subject, setSubject] = React.useState(
     () =>
-      contact.subject ||
-      `Application for ${contact.jobTitle}${contact.companyName ? ` at ${contact.companyName}` : ''}`,
+      contact?.subject ||
+      `Application for ${initialRole}${contact?.companyName ? ` at ${contact.companyName}` : ''}`,
   );
-  const [bodyText, setBodyText] = React.useState(() => contact.bodyText || '');
-  const [recipientEmail, setRecipientEmail] = React.useState(() => contact.email || '');
-  const [recipientName, setRecipientName] = React.useState(() => contact.recruiterName || '');
+  const [bodyText, setBodyText] = React.useState(() => contact?.bodyText || '');
+  const [recipientEmail, setRecipientEmail] = React.useState(() => contact?.email || '');
+  const [recipientName, setRecipientName] = React.useState(() => contact?.recruiterName || '');
 
   const [attachmentConfirmed, setAttachmentConfirmed] = React.useState(true);
   const [sendConfirmed, setSendConfirmed] = React.useState(false);
@@ -109,14 +122,14 @@ function EmailComposerInner({
   }, []);
 
   const handleGenerateCoverLetter = React.useCallback(async () => {
-    if (!contact || generating) return;
+    if (generating) return;
     setGenerating(true);
     setGenerationStatus('Loading verified profile...');
     setErrorMsg(null);
 
     try {
       const response = await fetch(
-        `/api/jobs/${encodeURIComponent(contact.jobSlug)}/cover-letter-draft/generate`,
+        `/api/jobs/${encodeURIComponent(effectiveJobSlug)}/cover-letter-draft/generate`,
         {
           method: 'POST',
           headers: {
@@ -124,9 +137,9 @@ function EmailComposerInner({
             Accept: 'text/event-stream, application/json',
           },
           body: JSON.stringify({
-            jobTitle: contact.jobTitle,
-            companyName: contact.companyName || undefined,
-            recipientName: recipientName.trim() || contact.recruiterName || null,
+            jobTitle: targetRole.trim() || 'General Application',
+            companyName: companyName.trim() || undefined,
+            recipientName: recipientName.trim() || contact?.recruiterName || null,
             regenerate: Boolean(bodyText.trim()),
           }),
         },
@@ -186,19 +199,19 @@ function EmailComposerInner({
       setGenerating(false);
       setGenerationStatus(null);
     }
-  }, [contact, generating, recipientName, bodyText]);
+  }, [effectiveJobSlug, targetRole, companyName, contact, generating, recipientName, bodyText]);
 
   React.useEffect(() => {
-    void Promise.resolve().then(() => loadReadiness(contact.jobSlug));
-  }, [contact.jobSlug, loadReadiness]);
+    void Promise.resolve().then(() => loadReadiness(effectiveJobSlug));
+  }, [effectiveJobSlug, loadReadiness]);
 
   React.useEffect(() => {
-    if (initialAction !== 'generate' || contact.bodyText) return;
-    const key = `${contact.associationId}:${initialAction}`;
+    if (initialAction !== 'generate' || contact?.bodyText) return;
+    const key = `${contact?.associationId ?? 'custom'}:${initialAction}`;
     if (autoTriggeredRef.current === key) return;
     autoTriggeredRef.current = key;
     void Promise.resolve().then(() => handleGenerateCoverLetter());
-  }, [contact.associationId, contact.bodyText, initialAction, handleGenerateCoverLetter]);
+  }, [contact, initialAction, handleGenerateCoverLetter]);
 
   const gmailReady = readiness?.gmail.state === 'connected_drafts';
   const needsGmailConnect = readiness?.gmail.state === 'disconnected';
@@ -237,10 +250,10 @@ function EmailComposerInner({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          jobSlug: contact.jobSlug,
-          jobTitle: contact.jobTitle,
-          companyName: contact.companyName,
-          recruiterContactId: contact.contactId,
+          jobSlug: effectiveJobSlug,
+          jobTitle: targetRole.trim() || 'General Application',
+          companyName: companyName.trim() || null,
+          recruiterContactId,
           recipientEmail: recipientEmail.trim() || null,
           recipientName: recipientName.trim() || null,
           subject: subject.trim(),
@@ -273,10 +286,10 @@ function EmailComposerInner({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          jobSlug: contact.jobSlug,
-          jobTitle: contact.jobTitle,
-          companyName: contact.companyName,
-          recruiterContactId: contact.contactId,
+          jobSlug: effectiveJobSlug,
+          jobTitle: targetRole.trim() || 'General Application',
+          companyName: companyName.trim() || null,
+          recruiterContactId,
           recipientEmail: recipientEmail.trim(),
           recipientName: recipientName.trim() || null,
           subject: subject.trim(),
@@ -322,11 +335,11 @@ function EmailComposerInner({
           <div>
             <h2 id="outreach-composer-title" className="text-foreground flex items-center gap-2 text-[16px] font-semibold">
               <Mail className="size-4" />
-              <span>Compose &amp; Send via Gmail</span>
+              <span>Draft &amp; Send Cover Letter via Gmail</span>
             </h2>
             <p className="text-muted-foreground mt-0.5 text-[12px]">
-              {contact.jobTitle}
-              {contact.companyName ? ` · ${contact.companyName}` : ''}
+              {targetRole || 'General Application'}
+              {companyName ? ` · ${companyName}` : ''}
             </p>
           </div>
           <button
@@ -432,7 +445,7 @@ function EmailComposerInner({
             </div>
           )}
 
-          {/* Recipient Fields */}
+          {/* Recipient & Target Role Fields */}
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label htmlFor="composer-recipient-name" className="text-muted-foreground block text-[11px] font-medium">
@@ -443,19 +456,47 @@ function EmailComposerInner({
                 type="text"
                 value={recipientName}
                 onChange={(e) => setRecipientName(e.target.value)}
+                placeholder="e.g. Hiring Manager"
                 className="border-input bg-background mt-1 h-9 w-full rounded-[10px] border px-3 text-[13px]"
               />
             </div>
             <div>
               <label htmlFor="composer-recipient-email" className="text-muted-foreground block text-[11px] font-medium">
-                Authorized Recipient Email *
+                Recipient Email *
               </label>
               <input
                 id="composer-recipient-email"
                 type="email"
                 value={recipientEmail}
                 onChange={(e) => setRecipientEmail(e.target.value)}
+                placeholder="e.g. recruiter@company.com"
                 className="border-input bg-background mt-1 h-9 w-full rounded-[10px] border px-3 font-mono text-[13px]"
+              />
+            </div>
+            <div>
+              <label htmlFor="composer-target-role" className="text-muted-foreground block text-[11px] font-medium">
+                Target Role / Position
+              </label>
+              <input
+                id="composer-target-role"
+                type="text"
+                value={targetRole}
+                onChange={(e) => setTargetRole(e.target.value)}
+                placeholder="e.g. Software Engineer or General Application"
+                className="border-input bg-background mt-1 h-9 w-full rounded-[10px] border px-3 text-[13px]"
+              />
+            </div>
+            <div>
+              <label htmlFor="composer-company-name" className="text-muted-foreground block text-[11px] font-medium">
+                Company Name
+              </label>
+              <input
+                id="composer-company-name"
+                type="text"
+                value={companyName}
+                onChange={(e) => setCompanyName(e.target.value)}
+                placeholder="e.g. Acme Corp"
+                className="border-input bg-background mt-1 h-9 w-full rounded-[10px] border px-3 text-[13px]"
               />
             </div>
           </div>
@@ -539,7 +580,7 @@ function EmailComposerInner({
               className="h-9 rounded-[10px] px-4 text-[13px]"
             >
               {sending ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : <Send className="mr-1.5 size-3.5" />}
-              {sending ? 'Sending...' : 'Review & Send'}
+              {sending ? 'Sending...' : 'Send Cover Letter'}
             </Button>
           </div>
         </div>

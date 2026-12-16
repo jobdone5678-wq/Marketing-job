@@ -7,7 +7,6 @@ import {
   ExternalLinkIcon,
   FileEditIcon,
   MailIcon,
-  SendIcon,
   SparklesIcon,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -102,12 +101,18 @@ export function RecruiterContactsTable({
                     )}
                   </td>
                   <td className="max-w-[200px] px-4 py-3">
-                    <Link
-                      href={`/dashboard/jobs/${encodeURIComponent(item.jobSlug)}`}
-                      className="text-foreground hover:text-primary inline-flex items-center gap-1 font-medium underline-offset-2 hover:underline"
-                    >
-                      <span className="truncate">{item.jobTitle}</span>
-                    </Link>
+                    {item.jobSlug.startsWith('direct-') || item.jobSlug.startsWith('outreach-') ? (
+                      <span className="text-muted-foreground truncate text-[12px]">
+                        {item.jobTitle || 'Direct Outreach'}
+                      </span>
+                    ) : (
+                      <Link
+                        href={`/dashboard/jobs/${encodeURIComponent(item.jobSlug)}`}
+                        className="text-foreground hover:text-primary inline-flex items-center gap-1 font-medium underline-offset-2 hover:underline"
+                      >
+                        <span className="truncate">{item.jobTitle}</span>
+                      </Link>
+                    )}
                   </td>
                   <td className="px-4 py-3 font-mono text-[12px]">
                     {item.emailRedacted ? (
@@ -140,38 +145,28 @@ export function RecruiterContactsTable({
                   </td>
                   <td className="px-4 py-3 text-right">
                     <div className="flex flex-wrap items-center justify-end gap-1.5">
-                      <Link
-                        href={`/dashboard/jobs/${encodeURIComponent(item.jobSlug)}`}
-                        className="border-border hover:bg-accent inline-flex h-7 items-center gap-1 rounded-[8px] border px-2 text-[11px] font-medium"
-                        title="View Related Job"
-                      >
-                        <ExternalLinkIcon className="size-3" />
-                        <span>Job</span>
-                      </Link>
+                      {!item.jobSlug.startsWith('direct-') && !item.jobSlug.startsWith('outreach-') && (
+                        <Link
+                          href={`/dashboard/jobs/${encodeURIComponent(item.jobSlug)}`}
+                          className="border-border hover:bg-accent inline-flex h-7 items-center gap-1 rounded-[8px] border px-2 text-[11px] font-medium"
+                          title="View Related Job"
+                        >
+                          <ExternalLinkIcon className="size-3" />
+                          <span>Job</span>
+                        </Link>
+                      )}
 
                       {!isSentOrReplied && !item.suppressed && (
                         <>
                           <Button
                             type="button"
                             size="sm"
-                            variant="outline"
-                            onClick={() => onCompose(item, 'compose')}
-                            className="h-7 rounded-[8px] px-2 text-[11px]"
-                            title="Compose Email"
-                          >
-                            <MailIcon className="mr-1 size-3" />
-                            Compose
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
                             onClick={() => onCompose(item, 'generate')}
-                            className="h-7 rounded-[8px] px-2 text-[11px]"
-                            title="Generate Cover Letter"
+                            className="h-7 rounded-[8px] px-2.5 text-[11px]"
+                            title="Draft AI Cover Letter & Send via Gmail"
                           >
                             <SparklesIcon className="mr-1 size-3" />
-                            AI Letter
+                            Draft &amp; Send Cover Letter
                           </Button>
                           <Button
                             type="button"
@@ -187,12 +182,13 @@ export function RecruiterContactsTable({
                           <Button
                             type="button"
                             size="sm"
-                            onClick={() => onCompose(item, 'send')}
+                            variant="outline"
+                            onClick={() => onCompose(item, 'compose')}
                             className="h-7 rounded-[8px] px-2 text-[11px]"
-                            title="Review & Send"
+                            title="Compose Custom Email"
                           >
-                            <SendIcon className="mr-1 size-3" />
-                            Review &amp; Send
+                            <MailIcon className="mr-1 size-3" />
+                            Compose
                           </Button>
                         </>
                       )}
