@@ -24,6 +24,8 @@ export type ProspeoErrorCode =
   | 'INSUFFICIENT_CREDITS'
   | 'NO_MATCH'
   | 'INVALID_DATAPOINTS'
+  | 'PLAN_REQUIRED'
+  | 'INVALID_FILTERS'
   | 'RATE_LIMITED'
   | 'TIMEOUT'
   | 'INVALID_RESPONSE'
@@ -262,6 +264,13 @@ export class ProspeoClient {
   ): ProspeoClientError {
     const parsedErr = ProspeoErrorResponseSchema.safeParse(payload);
     const providerCode = parsedErr.success ? parsedErr.data.error_code ?? null : null;
+    const providerMsg = parsedErr.success ? parsedErr.data.message ?? null : null;
+    const filterErr =
+      parsedErr.success && parsedErr.data.filter_error !== undefined
+        ? typeof parsedErr.data.filter_error === 'string'
+          ? parsedErr.data.filter_error
+          : JSON.stringify(parsedErr.data.filter_error)
+        : null;
     const retryAfterSeconds = parseRetryAfterSeconds(headers);
 
     if (providerCode === 'INVALID_API_KEY' || status === 401) {
@@ -285,6 +294,22 @@ export class ProspeoClient {
         providerErrorCode: providerCode,
       });
     }
+    if (providerCode === 'PLAN_REQUIRED') {
+      const detail = filterErr || providerMsg || 'A filter requires a higher Prospeo plan.';
+      return new ProspeoClientError(`Prospeo plan restriction: ${detail}`, {
+        code: 'PLAN_REQUIRED',
+        status: 400,
+        providerErrorCode: providerCode,
+      });
+    }
+    if (providerCode === 'INVALID_FILTERS') {
+      const detail = filterErr || providerMsg || 'Invalid Prospeo search filters.';
+      return new ProspeoClientError(`Prospeo filter error: ${detail}`, {
+        code: 'INVALID_FILTERS',
+        status: 400,
+        providerErrorCode: providerCode,
+      });
+    }
     if (providerCode === 'INVALID_DATAPOINTS') {
       return new ProspeoClientError('Prospeo rejected the lookup parameters.', {
         code: 'INVALID_DATAPOINTS',
@@ -303,9 +328,12 @@ export class ProspeoClient {
       });
     }
 
+    const detailSuffix = [providerCode, providerMsg, filterErr].filter(Boolean).join(' — ');
     const retryable = status >= 500 || status === 408;
     return new ProspeoClientError(
-      `Prospeo request failed with HTTP ${status}.`,
+      detailSuffix
+        ? `Prospeo request failed with HTTP ${status}: ${detailSuffix}`
+        : `Prospeo request failed with HTTP ${status}.`,
       {
         code: 'UPSTREAM_ERROR',
         status: status >= 500 ? 502 : status,

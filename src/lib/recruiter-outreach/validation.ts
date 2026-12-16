@@ -2,11 +2,14 @@ import { z } from 'zod';
 
 const optionalNullableString = z.string().nullable().optional();
 
-export const ProspeoErrorResponseSchema = z.object({
-  error: z.literal(true),
-  error_code: optionalNullableString,
-  message: optionalNullableString,
-});
+export const ProspeoErrorResponseSchema = z
+  .object({
+    error: z.literal(true),
+    error_code: optionalNullableString,
+    message: optionalNullableString,
+    filter_error: z.unknown().optional(),
+  })
+  .passthrough();
 
 export const ProspeoAccountInformationResponseSchema = z.object({
   error: z.literal(false),
@@ -264,3 +267,22 @@ export const OutreachSuppressionSchema = z.object({
   reason: z.enum(['unsubscribed', 'bounced', 'blocked', 'manual_opt_out', 'spam_complaint']),
   notes: z.string().trim().max(500).nullable().optional(),
 });
+
+export const OutreachDirectDiscoverSchema = z.discriminatedUnion('mode', [
+  z
+    .object({
+      mode: z.literal('company'),
+      companyName: z.string().trim().max(200).optional(),
+      companyDomain: z.string().trim().max(255).optional(),
+      targetRole: z.string().trim().max(150).optional(),
+    })
+    .refine(
+      (v) => Boolean(v.companyName?.trim() || v.companyDomain?.trim()),
+      'Enter a company name or company website/domain.',
+    ),
+  z.object({
+    mode: z.literal('current_jobs'),
+    query: z.string().trim().max(150).optional(),
+    limit: z.number().int().min(1).max(10).optional().default(5),
+  }),
+]);

@@ -27,6 +27,7 @@ import { RecruiterContactsTable } from './RecruiterContactsTable';
 import { DiscoveryQueue } from './DiscoveryQueue';
 import { EmailComposer } from './EmailComposer';
 import { ProspeoAdminPanel } from './ProspeoAdminPanel';
+import { PullContactsPanel } from './PullContactsPanel';
 import { JobDiscoveryBadge } from './JobDiscoveryBadge';
 
 export type OutreachTab =
@@ -378,6 +379,14 @@ export function OutreachDashboard({ initialData }: { initialData?: DashboardPayl
 
       {/* Admin-only Prospeo Integration Panel */}
       {data?.access.isAdmin && <ProspeoAdminPanel />}
+
+      {/* Direct Email & Contact Discovery inside Recruiter Outreach */}
+      {data && (
+        <PullContactsPanel
+          canAccessProspeo={data.access.canAccessProspeo}
+          onComplete={() => loadData(true)}
+        />
+      )}
 
       {/* Tabs */}
       <div

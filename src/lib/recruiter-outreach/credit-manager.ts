@@ -235,36 +235,48 @@ export class CreditManager {
 
     const db = await this.getDb();
     if (typeof db.rpc === 'function') {
-      const { data, error } = await db.rpc('reserve_prospeo_credits', {
-        p_operation: params.operation,
-        p_amount: amount,
-        p_monthly_limit: this.config.monthlyCreditLimit,
-        p_daily_limit: dailyLimit,
-        p_provider_remaining: providerRemaining,
-        p_workspace_owner_id: params.workspaceOwnerId,
-        p_job_slug: params.jobSlug,
-        p_idempotency_key: params.idempotencyKey,
-        p_fingerprint: params.fingerprint ?? null,
-        p_provider_checked_at: accountInfo?.checkedAt ?? null,
-      });
-      if (error) {
-        throw new Error('Failed to reserve Prospeo credits atomically.');
-      }
-      const row = (Array.isArray(data) ? data[0] : data) as Record<string, unknown> | undefined;
-      if (!row) {
-        throw new Error('Credit reservation returned no status row.');
-      }
-      const allowed = Boolean(row.allowed);
-      const reason = String(row.reason || (allowed ? 'reserved' : 'quota_exhausted')) as CreditReservation['reason'];
-      return {
-        allowed,
-        reservationId: row.reservation_id ? String(row.reservation_id) : null,
-        reason,
-        monthlyUsed: Number(row.monthly_used) || 0,
-        dailyCount: Number(row.daily_count) || 0,
-        effectiveRemaining: Number(row.effective_remaining) || 0,
-        accountInfo,
+      const attemptReserve = async (idempotencyKey: string): Promise<CreditReservation> => {
+        const { data, error } = await db.rpc!('reserve_prospeo_credits', {
+          p_operation: params.operation,
+          p_amount: amount,
+          p_monthly_limit: this.config.monthlyCreditLimit,
+          p_daily_limit: dailyLimit,
+          p_provider_remaining: providerRemaining,
+          p_workspace_owner_id: params.workspaceOwnerId,
+          p_job_slug: params.jobSlug,
+          p_idempotency_key: idempotencyKey,
+          p_fingerprint: params.fingerprint ?? null,
+          p_provider_checked_at: accountInfo?.checkedAt ?? null,
+        });
+        if (error) {
+          throw new Error('Failed to reserve Prospeo credits atomically.');
+        }
+        const row = (Array.isArray(data) ? data[0] : data) as Record<string, unknown> | undefined;
+        if (!row) {
+          throw new Error('Credit reservation returned no status row.');
+        }
+        const allowed = Boolean(row.allowed);
+        const reason = String(
+          row.reason || (allowed ? 'reserved' : 'quota_exhausted'),
+        ) as CreditReservation['reason'];
+        return {
+          allowed,
+          reservationId: row.reservation_id ? String(row.reservation_id) : null,
+          reason,
+          monthlyUsed: Number(row.monthly_used) || 0,
+          dailyCount: Number(row.daily_count) || 0,
+          effectiveRemaining: Number(row.effective_remaining) || 0,
+          accountInfo,
+        };
       };
+
+      const first = await attemptReserve(params.idempotencyKey);
+      // A released/failed prior attempt returns allowed=false + reason='idempotent_replay';
+      // re-reserve once with a retry-scoped key so failed searches can be retried cleanly.
+      if (!first.allowed && first.reason === 'idempotent_replay') {
+        return attemptReserve(`${params.idempotencyKey}:retry:${Date.now()}`);
+      }
+      return first;
     }
 
     return this.reserveInMemory({

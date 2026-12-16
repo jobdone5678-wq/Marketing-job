@@ -281,3 +281,81 @@ test('CreditManager enforces lower of local limit vs Prospeo balance, prevents c
   });
   assert.equal(afterRelease.allowed, true);
 });
+
+test('ProspeoClient surfaces PLAN_REQUIRED and INVALID_FILTERS details and CreditManager retries released RPC idempotency keys', async () => {
+  const client = new ProspeoClient({
+    apiKey: 'test-key',
+    requestsPerSecond: 100,
+    requestsPerMinute: 100,
+    rateLimitCheck: async () => ({ allowed: true, resetInMs: 0 }),
+    fetchFn: async () =>
+      new Response(
+        JSON.stringify({
+          error: true,
+          error_code: 'PLAN_REQUIRED',
+          filter_error: 'person_contact_details (STARTER+)',
+        }),
+        { status: 400 },
+      ),
+  });
+
+  await assert.rejects(
+    () =>
+      client.searchPerson({
+        filters: {
+          company: { names: { include: ['Acme'] } },
+          person_contact_details: { email: ['VERIFIED'] },
+        },
+      }),
+    (err) =>
+      err instanceof ProspeoClientError &&
+      err.code === 'PLAN_REQUIRED' &&
+      err.message.includes('person_contact_details'),
+  );
+
+  // Verify CreditManager retries once with a retry-scoped key when RPC reports released idempotent_replay
+  const seenKeys = [];
+  const mockDb = {
+    async rpc(fn, params) {
+      if (fn === 'reserve_prospeo_credits') {
+        seenKeys.push(params.p_idempotency_key);
+        if (seenKeys.length === 1) {
+          return {
+            data: [{ allowed: false, reservation_id: 'old-res', reason: 'idempotent_replay', monthly_used: 0, daily_count: 0, effective_remaining: 10 }],
+            error: null,
+          };
+        }
+        return {
+          data: [{ allowed: true, reservation_id: 'new-res', reason: 'reserved', monthly_used: 1, daily_count: 1, effective_remaining: 9 }],
+          error: null,
+        };
+      }
+      return { data: null, error: null };
+    },
+  };
+  const prospeoForAccount = new ProspeoClient({
+    apiKey: 'test-key',
+    requestsPerSecond: 100,
+    requestsPerMinute: 100,
+    rateLimitCheck: async () => ({ allowed: true, resetInMs: 0 }),
+    fetchFn: async () =>
+      new Response(
+        JSON.stringify({
+          error: false,
+          response: { current_plan: 'FREE', current_team_members: 1, remaining_credits: 10, used_credits: 0 },
+        }),
+        { status: 200 },
+      ),
+  });
+  const cm = new CreditManager({ db: mockDb, prospeoClient: prospeoForAccount });
+  const res = await cm.reserveCredit({
+    operation: 'search',
+    workspaceOwnerId: 'u1',
+    jobSlug: 'job-retry',
+    idempotencyKey: 'search:u1:job:job-retry',
+  });
+  assert.equal(res.allowed, true);
+  assert.equal(res.reservationId, 'new-res');
+  assert.equal(seenKeys.length, 2);
+  assert.ok(seenKeys[1].startsWith('search:u1:job:job-retry:retry:'));
+});

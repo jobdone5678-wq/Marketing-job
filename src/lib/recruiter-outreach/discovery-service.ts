@@ -52,6 +52,7 @@ export interface DiscoveryExecutionInput {
   job: OutreachJobRecord;
   jobDescription?: string | null;
   category?: string | null;
+  extraSearchTitles?: string[];
 }
 
 export interface DiscoveryExecutionResult {
@@ -87,6 +88,9 @@ export function buildProspeoRecruiterSearchFilters(input: {
   companyName?: string | null;
   companyDomain?: string | null;
   onlyVerifiedEmail: boolean;
+  includeContactDetailsFilter?: boolean;
+  extraTitles?: string[];
+  omitMatchMode?: boolean;
 }): ProspeoSearchPersonFilters {
   const companyFilter: NonNullable<ProspeoSearchPersonFilters['company']> = {};
   if (input.companyDomain) {
@@ -95,15 +99,25 @@ export function buildProspeoRecruiterSearchFilters(input: {
     companyFilter.names = { include: [stripLegalSuffixes(input.companyName) || input.companyName] };
   }
 
+  const titles = Array.from(
+    new Set(
+      [
+        ...(input.extraTitles ?? []).map((t) => t.trim()).filter(Boolean),
+        ...RECRUITING_SEARCH_TITLES,
+      ].slice(0, 15),
+    ),
+  );
+
   const filters: ProspeoSearchPersonFilters = {
     company: companyFilter,
-    person_job_title: {
-      include: RECRUITING_SEARCH_TITLES,
-      match_mode: 'CONTAINS',
-    },
+    person_job_title: input.omitMatchMode
+      ? { include: titles }
+      : { include: titles, match_mode: 'CONTAINS' },
   };
 
-  if (input.onlyVerifiedEmail) {
+  // Note: person_contact_details in /search-person requires a paid Prospeo tier (PLAN_REQUIRED on Free).
+  // Verified email filtering is enforced during /enrich-person (only_verified_email) and persistence.
+  if (input.includeContactDetailsFilter && input.onlyVerifiedEmail) {
     filters.person_contact_details = {
       email: ['VERIFIED'],
       operator: 'AND',
@@ -420,6 +434,8 @@ export async function runJobContactDiscovery(
       companyName: job.companyName,
       companyDomain,
       onlyVerifiedEmail: cfg.onlyVerifiedEmail,
+      includeContactDetailsFilter: false,
+      extraTitles: input.extraSearchTitles,
     });
 
     const searchFingerprint = createHash('sha256')
@@ -473,7 +489,27 @@ export async function runJobContactDiscovery(
 
         const runSearch = (async () => {
           try {
-            const res = await prospeo.searchPerson({ page: 1, filters });
+            let res: ProspeoSearchPersonResult;
+            try {
+              res = await prospeo.searchPerson({ page: 1, filters });
+            } catch (searchErr) {
+              if (
+                searchErr instanceof ProspeoClientError &&
+                (searchErr.code === 'PLAN_REQUIRED' || searchErr.code === 'INVALID_FILTERS')
+              ) {
+                const fallbackFilters = buildProspeoRecruiterSearchFilters({
+                  companyName: job.companyName,
+                  companyDomain,
+                  onlyVerifiedEmail: cfg.onlyVerifiedEmail,
+                  includeContactDetailsFilter: false,
+                  extraTitles: input.extraSearchTitles,
+                  omitMatchMode: true,
+                });
+                res = await prospeo.searchPerson({ page: 1, filters: fallbackFilters });
+              } else {
+                throw searchErr;
+              }
+            }
             const charged = res.free || res.results.length === 0 ? 0 : 1;
             await creditManager.reconcileCredit({
               reservationId: reservation.reservationId!,
@@ -527,7 +563,7 @@ export async function runJobContactDiscovery(
     }
 
     // Rank returned profiles deterministically (plus optional AI tie-breaker without PII)
-    let ranked = rankRecruiterProfiles(
+    const allRanked = rankRecruiterProfiles(
       {
         title: job.title,
         companyName: job.companyName,
@@ -537,7 +573,11 @@ export async function runJobContactDiscovery(
         description: jdText,
       },
       searchResult.results,
-    ).filter((c) => c.isRecruitingRole || c.classification === 'JOB_SPECIFIC');
+    );
+    let ranked = allRanked.filter((c) => c.isRecruitingRole || c.classification === 'JOB_SPECIFIC');
+    if (ranked.length === 0 && input.extraSearchTitles && input.extraSearchTitles.length > 0) {
+      ranked = allRanked.filter((c) => c.classification !== 'UNVERIFIED');
+    }
 
     if (options.enableAiTieBreaker && ranked.length > 1) {
       ranked = await refineRelevanceRankingWithAI(

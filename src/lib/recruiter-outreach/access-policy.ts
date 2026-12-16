@@ -101,6 +101,7 @@ export async function resolveOutreachAccessContext(
   options?: { db?: WorkspaceAccessDb; config?: RecruiterOutreachConfig },
 ): Promise<OutreachAccessContext> {
   let dbRow: WorkspaceAccessRow | null = null;
+  let resolvedEmail = user.email ?? null;
   try {
     const db = await getDb(options?.db);
     const { data } = await db
@@ -109,13 +110,24 @@ export async function resolveOutreachAccessContext(
       .eq('user_id', user.id)
       .maybeSingle();
     dbRow = (data as WorkspaceAccessRow | null) ?? null;
+
+    if (!resolvedEmail) {
+      const { data: profileRow } = await db
+        .from('profiles')
+        .select('email')
+        .eq('id', user.id)
+        .maybeSingle();
+      if (profileRow && typeof profileRow.email === 'string' && profileRow.email.trim()) {
+        resolvedEmail = profileRow.email.trim();
+      }
+    }
   } catch {
     dbRow = null;
   }
 
   return resolveOutreachAccessFromInputs({
     userId: user.id,
-    email: user.email,
+    email: resolvedEmail,
     dbRow,
     config: options?.config,
   });

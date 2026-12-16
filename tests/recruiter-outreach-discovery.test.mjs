@@ -2,9 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getRecruiterOutreachConfig } from '../src/lib/recruiter-outreach/config.ts';
 import { CreditManager } from '../src/lib/recruiter-outreach/credit-manager.ts';
-import { runJobContactDiscovery } from '../src/lib/recruiter-outreach/discovery-service.ts';
+import {
+  buildProspeoRecruiterSearchFilters,
+  runJobContactDiscovery,
+} from '../src/lib/recruiter-outreach/discovery-service.ts';
 import { ProspeoClient } from '../src/lib/recruiter-outreach/providers/prospeo.ts';
 import {
+  discoverContactsDirect,
   processContactDiscoveryTask,
   registerJobsForDiscovery,
   requeueDiscoveryJobs,
@@ -524,4 +528,107 @@ test('Quota exhaustion stops discovery gracefully and queue retry recovers after
   assert.equal(retried.requeued, 1);
   assert.equal(db.tables.contact_discovery_queue[0].status, 'pending');
   assert.equal(db.tables.contact_discovery_queue[0].attempts, 1);
+});
+
+test('buildProspeoRecruiterSearchFilters omits paid person_contact_details by default and discoverContactsDirect pulls company emails on demand', async () => {
+  const defaultFilters = buildProspeoRecruiterSearchFilters({
+    companyName: 'Stripe',
+    companyDomain: 'stripe.com',
+    onlyVerifiedEmail: true,
+  });
+  assert.equal(defaultFilters.person_contact_details, undefined);
+  assert.deepEqual(defaultFilters.company?.websites?.include, ['stripe.com']);
+
+  const db = createOutreachMemoryDb();
+  const cfg = getRecruiterOutreachConfig({
+    PROSPEO_API_KEY: 'test-key',
+    PROSPEO_ENABLED: 'true',
+    PROSPEO_FREE_ONLY: 'true',
+    PROSPEO_ONLY_VERIFIED_EMAIL: 'true',
+    FREEHIRE_RECRUITER_LOOKUP_ENABLED: 'false',
+  });
+
+  const capturedSearchBodies = [];
+  const prospeo = new ProspeoClient({
+    apiKey: 'test-key',
+    requestsPerSecond: 100,
+    requestsPerMinute: 100,
+    rateLimitCheck: async () => ({ allowed: true, resetInMs: 0 }),
+    fetchFn: async (url, init) => {
+      const target = String(url);
+      if (target.endsWith('/account-information')) {
+        return new Response(
+          JSON.stringify({
+            error: false,
+            response: { current_plan: 'FREE', current_team_members: 1, remaining_credits: 50, used_credits: 0 },
+          }),
+          { status: 200 },
+        );
+      }
+      if (target.endsWith('/search-person')) {
+        const body = JSON.parse(String(init.body));
+        capturedSearchBodies.push(body);
+        return new Response(
+          JSON.stringify({
+            error: false,
+            free: false,
+            results: [
+              {
+                person: {
+                  person_id: 'p-stripe-1',
+                  full_name: 'Jordan Lee',
+                  current_job_title: 'Technical Recruiter',
+                },
+                company: { name: 'Stripe', website: 'stripe.com' },
+              },
+            ],
+            pagination: { current_page: 1, per_page: 25, total_page: 1, total_count: 1 },
+          }),
+          { status: 200 },
+        );
+      }
+      if (target.endsWith('/enrich-person')) {
+        return new Response(
+          JSON.stringify({
+            error: false,
+            free_enrichment: false,
+            person: {
+              person_id: 'p-stripe-1',
+              full_name: 'Jordan Lee',
+              current_job_title: 'Technical Recruiter',
+              email: { status: 'VERIFIED', revealed: true, email: 'jordan.lee@stripe.com' },
+            },
+            company: { name: 'Stripe', website: 'stripe.com' },
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected ${target}`);
+    },
+  });
+
+  const cm = new CreditManager({ db: {}, prospeoClient: prospeo, config: cfg });
+  const { job, result } = await discoverContactsDirect(
+    'user-1',
+    {
+      companyName: 'Stripe',
+      companyDomain: 'https://stripe.com/jobs',
+      targetRole: 'Technical Recruiter',
+    },
+    {
+      db,
+      prospeoClient: prospeo,
+      creditManager: cm,
+      config: cfg,
+      companyFetchFn: async () => new Response('', { status: 404 }),
+    },
+  );
+
+  assert.equal(job.companyDomain, 'stripe.com');
+  assert.equal(result.status, 'contacts_available');
+  assert.equal(result.contactsSaved, 1);
+  assert.equal(result.contacts[0].email, 'jordan.lee@stripe.com');
+  assert.equal(capturedSearchBodies[0].filters.person_contact_details, undefined);
+  assert.equal(db.tables.contact_discovery_queue.length, 1);
+  assert.equal(db.tables.contact_discovery_queue[0].status, 'completed');
 });

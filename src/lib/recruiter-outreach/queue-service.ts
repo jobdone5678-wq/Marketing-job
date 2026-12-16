@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { extractPublicCompanyOrigin } from '../cover-letters/company-contacts';
 import { getRecruiterOutreachConfig, type RecruiterOutreachConfig } from './config';
 import {
@@ -5,9 +6,13 @@ import {
   upsertOutreachJobIdempotent,
   type OutreachDbClient,
 } from './contact-repository';
-import { runJobContactDiscovery, type DiscoveryServiceOptions } from './discovery-service';
+import {
+  runJobContactDiscovery,
+  type DiscoveryExecutionResult,
+  type DiscoveryServiceOptions,
+} from './discovery-service';
 import { inferJobDepartment } from './relevance-service';
-import type { OutreachJobRecord } from './types';
+import type { OutreachAccessContext, OutreachJobRecord } from './types';
 
 export interface RegisterJobInput {
   public_slug: string;
@@ -441,4 +446,103 @@ export async function drainPendingDiscoveryForWorkspace(
   }
 
   return processed;
+}
+
+function toLookupSlugPart(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+}
+
+/**
+ * Directly discovers recruiter contacts and verified emails for a company/domain/role
+ * from the Recruiter Outreach page without requiring a pre-imported job posting.
+ */
+export async function discoverContactsDirect(
+  workspaceOwnerId: string,
+  input: {
+    companyName?: string | null;
+    companyDomain?: string | null;
+    targetRole?: string | null;
+    accessContext?: OutreachAccessContext;
+  },
+  options?: DiscoveryServiceOptions,
+): Promise<{
+  job: OutreachJobRecord;
+  result: DiscoveryExecutionResult;
+}> {
+  const db = await getDb(options?.db);
+  const normalizedDomain =
+    extractPublicCompanyOrigin(input.companyDomain)?.rootDomain ?? null;
+  const cleanCompany = input.companyName?.trim() || normalizedDomain || null;
+  const cleanRole = input.targetRole?.trim() || 'Recruiter & Talent Acquisition';
+
+  const identitySeed = JSON.stringify({
+    company: (cleanCompany || '').toLowerCase(),
+    domain: normalizedDomain || '',
+    role: cleanRole.toLowerCase(),
+  });
+  const shortHash = createHash('sha256').update(identitySeed).digest('hex').slice(0, 10);
+  const slugBase = toLookupSlugPart(normalizedDomain || cleanCompany || 'company') || 'company';
+  const jobSlug = `direct-${slugBase}-${shortHash}`;
+
+  const { job } = await upsertOutreachJobIdempotent(
+    workspaceOwnerId,
+    {
+      jobSlug,
+      title: cleanRole,
+      companyName: cleanCompany,
+      companyDomain: normalizedDomain,
+      department: inferJobDepartment(cleanRole),
+      jobUrl: normalizedDomain ? `https://${normalizedDomain}` : null,
+    },
+    db,
+  );
+
+  const result = await runJobContactDiscovery(
+    {
+      job,
+      category: cleanRole,
+      extraSearchTitles: input.targetRole?.trim() ? [input.targetRole.trim()] : undefined,
+    },
+    {
+      ...options,
+      db,
+      accessContext: input.accessContext ?? options?.accessContext,
+    },
+  );
+
+  const queueStatus =
+    result.status === 'contacts_available'
+      ? 'completed'
+      : result.status === 'no_contact_found'
+        ? 'no_contact_found'
+        : result.status === 'quota_exhausted'
+          ? 'quota_exhausted'
+          : 'failed';
+
+  await db.from('contact_discovery_queue').upsert(
+    {
+      workspace_owner_id: workspaceOwnerId,
+      outreach_job_id: job.id,
+      canonical_job_key: job.canonicalJobKey,
+      job_slug: job.jobSlug,
+      status: queueStatus,
+      attempts: 1,
+      max_attempts: 3,
+      next_retry_at: result.nextRetryAt,
+      last_error: result.errorMessage,
+      result_summary: {
+        contactsSaved: result.contactsSaved,
+        usedProspeo: result.usedProspeo,
+        directLookup: true,
+      },
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'workspace_owner_id,canonical_job_key' },
+  );
+
+  return { job, result };
 }
