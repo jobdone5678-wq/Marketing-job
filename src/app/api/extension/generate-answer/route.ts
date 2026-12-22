@@ -240,7 +240,7 @@ export async function POST(request: Request) {
     const timeout = AbortSignal.timeout(30_000);
     const signal = AbortSignal.any([request.signal, timeout]);
     try {
-      const client = await resolveProviderClient(actor.id, { signal });
+      const client = await resolveProviderClient(actor.id, { signal, task: 'generate_answer' });
       const experience = prefetchedExperience;
       if (/recraft|dall-e|midjourney|flux|stable-diffusion/i.test(client.model)) {
         throw new CaptureError('The configured model generates images. Select a text model.', 422);

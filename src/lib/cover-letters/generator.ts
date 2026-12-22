@@ -384,6 +384,7 @@ export async function generateCoverLetter(
         db: options?.db ?? db,
         fetchFn: options?.fetchFn,
         dnsLookup: options?.dnsLookup,
+        task: 'cover_letter',
       }));
   } catch (error) {
     mapProviderError(error, providerMode);

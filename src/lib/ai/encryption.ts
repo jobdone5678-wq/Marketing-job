@@ -188,3 +188,154 @@ export function decryptSecret(
     throw new AuthenticationError('Decryption failed: secret authentication or AAD mismatch');
   }
 }
+
+// ---------------------------------------------------------------------------
+// Versioned secret encryption
+//
+// v1 (legacy): AAD = `${userId}:${origin}` (see encryptSecret/decryptSecret).
+// v2: AAD = `v2:${userId}:${providerId}:${authType}:${origin}` so credentials
+// cannot be swapped between providers, auth types, or users.
+// ---------------------------------------------------------------------------
+
+export const CURRENT_ENCRYPTION_VERSION = 2 as const;
+
+export interface VersionedEncryptedSecretPayload extends EncryptedSecretPayload {
+  encryptionVersion: 2;
+  aad: string;
+}
+
+export interface VersionedSecretRecord {
+  encrypted_payload?: string | null;
+  encrypted?: string | null;
+  iv: string;
+  auth_tag?: string | null;
+  authTag?: string | null;
+  key_origin?: string | null;
+  encryption_version?: number | null;
+  encryptionVersion?: number | null;
+}
+
+export function buildSecretAad(userId: string, origin: string): string {
+  return `${userId}:${origin}`;
+}
+
+export function buildVersionedSecretAad(
+  userId: string,
+  providerId: string,
+  authType: string,
+  origin: string
+): string {
+  return `v2:${userId}:${providerId}:${authType}:${origin}`;
+}
+
+function encryptWithAad(
+  plain: string,
+  aad: string,
+  keyOverride?: string | Buffer
+): EncryptedSecretPayload {
+  const key = getEncryptionKey(keyOverride);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(Buffer.from(aad, 'utf8'));
+
+  const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+
+  return {
+    encrypted: encrypted.toString('hex'),
+    iv: iv.toString('hex'),
+    authTag: authTag.toString('hex'),
+  };
+}
+
+export function encryptSecretVersioned(
+  plain: string,
+  userId: string,
+  providerId: string,
+  authType: string,
+  origin: string,
+  keyOverride?: string | Buffer
+): VersionedEncryptedSecretPayload {
+  if (!userId || typeof userId !== 'string' || !userId.trim()) {
+    throw new Error('userId is required for secret encryption');
+  }
+  if (!providerId || typeof providerId !== 'string' || !providerId.trim()) {
+    throw new Error('providerId is required for versioned secret encryption');
+  }
+  if (!authType || typeof authType !== 'string' || !authType.trim()) {
+    throw new Error('authType is required for versioned secret encryption');
+  }
+  if (!origin || typeof origin !== 'string' || !origin.trim()) {
+    throw new Error('origin is required for versioned secret encryption');
+  }
+  if (plain === undefined || plain === null) {
+    throw new Error('plain secret value is required');
+  }
+
+  const aad = buildVersionedSecretAad(userId, providerId, authType, origin);
+  return {
+    ...encryptWithAad(plain, aad, keyOverride),
+    encryptionVersion: CURRENT_ENCRYPTION_VERSION,
+    aad,
+  };
+}
+
+export function decryptSecretVersioned(
+  record: VersionedSecretRecord,
+  userId: string,
+  providerId?: string | null,
+  authType?: string | null,
+  origin?: string | null,
+  keyOverride?: string | Buffer
+): string {
+  if (!record || typeof record !== 'object') {
+    throw new AuthenticationError('Invalid payload: expected secret record object');
+  }
+  if (!userId || typeof userId !== 'string' || !userId.trim()) {
+    throw new AuthenticationError('userId is required for secret decryption');
+  }
+
+  const version = record.encryption_version ?? record.encryptionVersion ?? 1;
+  const effectiveOrigin = origin ?? record.key_origin ?? undefined;
+  if (!effectiveOrigin || typeof effectiveOrigin !== 'string' || !effectiveOrigin.trim()) {
+    throw new AuthenticationError('origin is required for secret decryption');
+  }
+
+  let aad: string;
+  if (version >= 2) {
+    const pid = providerId?.trim();
+    const at = authType?.trim();
+    if (!pid || !at) {
+      throw new AuthenticationError(
+        'providerId and authType are required for version 2 secret decryption'
+      );
+    }
+    aad = buildVersionedSecretAad(userId, pid, at, effectiveOrigin);
+  } else {
+    aad = buildSecretAad(userId, effectiveOrigin);
+  }
+
+  const encryptedValue = record.encrypted_payload ?? record.encrypted;
+  const authTagValue = record.auth_tag ?? record.authTag;
+  if (!encryptedValue || !authTagValue) {
+    throw new AuthenticationError('Invalid payload: missing ciphertext or auth tag');
+  }
+
+  const key = getEncryptionKey(keyOverride);
+  const iv = parseBuffer(record.iv, 'iv', 12);
+  const authTag = parseBuffer(authTagValue, 'authTag', 16);
+  const encrypted = parseBuffer(encryptedValue, 'encrypted');
+
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(authTag);
+    decipher.setAAD(Buffer.from(aad, 'utf8'));
+    const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+    return decrypted.toString('utf8');
+  } catch (err) {
+    if (err instanceof AuthenticationError) {
+      throw err;
+    }
+    throw new AuthenticationError('Decryption failed: secret authentication or AAD mismatch');
+  }
+}

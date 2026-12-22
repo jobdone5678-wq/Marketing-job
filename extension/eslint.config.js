@@ -35,6 +35,14 @@ export default ts.config(
     languageOptions: { globals: { ...globals.node } },
   },
 
+  // Tests use non-null assertions to unwrap fixture lookups; production code stays strict.
+  {
+    files: ['**/*.test.ts'],
+    rules: {
+      '@typescript-eslint/no-non-null-assertion': 'off',
+    },
+  },
+
   // Allow intentionally-unused names prefixed with `_`.
   {
     rules: {

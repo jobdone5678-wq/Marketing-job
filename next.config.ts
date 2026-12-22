@@ -38,9 +38,6 @@ const nextConfig: NextConfig = {
       { source: '/jobs/:id', destination: '/dashboard/jobs/:id', permanent: false },
     ];
   },
-  typescript: {
-    ignoreBuildErrors: true,
-  },
 };
 
 export default nextConfig;

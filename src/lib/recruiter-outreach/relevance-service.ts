@@ -4,6 +4,13 @@ import type {
   RelevanceClassification,
 } from './types';
 
+/**
+ * Server-managed owner ID used only when a relevance ranking caller cannot supply an
+ * authenticated actor ID. A UUID with no user rows resolves to the documented server
+ * default AI configuration without exposing per-user credentials.
+ */
+const SERVER_MANAGED_RELEVANCE_ACTOR_ID = '00000000-0000-4000-8000-000000000000';
+
 export interface RelevanceJobContext {
   title: string;
   companyName?: string | null;
@@ -300,6 +307,9 @@ export async function refineRelevanceRankingWithAI(
   options?: {
     maxToSelect?: number;
     providerCall?: (prompt: string) => Promise<string>;
+    /** Authenticated workspace owner/actor for unified provider resolution. */
+    actorId?: string;
+    db?: unknown;
   },
 ): Promise<ScoredRecruiterCandidate[]> {
   if (candidates.length <= 1) return candidates;
@@ -333,16 +343,11 @@ export async function refineRelevanceRankingWithAI(
     if (options?.providerCall) {
       rawText = await options.providerCall(prompt);
     } else {
-      const { aiConfiguration } = await import('@/lib/ai/config');
-      if (!aiConfiguration().configured) return candidates;
-      const { resolveDefaultServerAiConfig } = await import('@/lib/ai/server-ai-config');
-      const { ProviderClient } = await import('@/lib/ai/provider-client');
-      const serverCfg = resolveDefaultServerAiConfig();
-      if (!serverCfg) return candidates;
-      const client = new ProviderClient({
-        apiKey: serverCfg.apiKey,
-        baseUrl: serverCfg.baseUrl,
-        model: serverCfg.model,
+      const { resolveProviderClient } = await import('@/lib/ai/autofill-orchestrator');
+      const actorId = options?.actorId?.trim() || SERVER_MANAGED_RELEVANCE_ACTOR_ID;
+      const client = await resolveProviderClient(actorId, {
+        ...(options?.db ? { db: options.db } : {}),
+        task: 'relevance_rank',
       });
       const res = await client.generateChatCompletion(
         [

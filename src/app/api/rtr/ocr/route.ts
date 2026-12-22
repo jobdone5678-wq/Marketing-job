@@ -1,10 +1,9 @@
 import { protectedRoute } from '@/lib/http/protected-route';
 import { CaptureError } from '@/lib/db/admin';
-import { getAIModel } from '@/lib/ai/config';
+import { resolveProviderClient } from '@/lib/ai/autofill-orchestrator';
 import { readResume } from '@/lib/resumes/validation';
 import { toIsoDate } from '@/lib/submissions/rtr-dates';
 import { readRtrImage } from '@/lib/submissions/rtr-image-ocr';
-import OpenAI from 'openai';
 import { z } from 'zod';
 
 export const runtime = 'nodejs';
@@ -13,6 +12,13 @@ export const maxDuration = 60;
 // Matches the upload limit of POST /api/rtr so a document never scans successfully and then
 // fails to save.
 const MAX_DOCUMENT_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Server-managed owner ID used only when the resolver is invoked without an
+ * authenticated profile. A UUID with no user rows resolves to the documented
+ * server default AI configuration without exposing per-user credentials.
+ */
+const SERVER_MANAGED_OCR_ACTOR_ID = '00000000-0000-4000-8000-000000000000';
 
 const optionalRate = z.preprocess((value) => {
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
@@ -369,7 +375,7 @@ function evaluateExtractionQuality(
 }
 
 export async function POST(request: Request) {
-  return protectedRoute(request, async () => {
+  return protectedRoute(request, async (profile) => {
     const formData = await request.formData();
     const file = formData.get('file');
 
@@ -414,26 +420,18 @@ export async function POST(request: Request) {
     }
     extracted = extractLabeledAgreement(rawText) ?? extractSubmissionEmail(rawText);
 
-    // Use the chat model to structure unfamiliar text after document recognition.
+    // Use the unified provider client to structure unfamiliar text after document recognition.
     try {
-      const apiKey = process.env.OPENAI_API_KEY?.trim() || '';
-      let baseURL = process.env.OPENAI_BASE_URL?.trim() || undefined;
-      if (apiKey.startsWith('AIzaSy')) {
-        baseURL = 'https://generativelanguage.googleapis.com/v1beta/openai/';
-      } else if (apiKey.startsWith('sk-or-')) {
-        baseURL = 'https://openrouter.ai/api/v1';
-      } else if (apiKey.startsWith('sk-xt-')) {
-        baseURL = 'https://api.xkiro.com/v1';
-      }
-      const model = getAIModel(baseURL, apiKey);
-
-      if (!extracted && apiKey) {
-        const client = new OpenAI({
-          apiKey,
-          baseURL,
-          maxRetries: 0,
-        });
+      if (!extracted) {
+        const actorId =
+          typeof profile?.id === 'string' && profile.id.trim()
+            ? profile.id.trim()
+            : SERVER_MANAGED_OCR_ACTOR_ID;
         const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]);
+        const client = await resolveProviderClient(actorId, {
+          task: 'ocr_extract',
+          signal,
+        });
 
         const systemPrompt = `You are an expert recruitment and staffing document parser specializing in extracting details from ANY Right to Represent (RTR) document, vendor email, submittal authorization, job application confirmation, consultant agreement, or staffing email screenshot.
 Your task is to perform high-precision OCR and extract all detectable terms into a structured JSON object matching this schema:
@@ -465,33 +463,36 @@ Guidelines:
 - If the document is a resume/CV or unrelated text rather than an RTR, submittal, or staffing authorization agreement, return all fields as null.
 Return ONLY valid JSON. No markdown backticks, no commentary.`;
 
-        const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: rawText.slice(0, 12_000) },
+        const messages = [
+          { role: 'system' as const, content: systemPrompt },
+          { role: 'user' as const, content: rawText.slice(0, 12_000) },
         ];
-
-        const selectedModel = model || 'gpt-4o';
-        let content: string | null | undefined = null;
+        const requestOptions = {
+          maxTokens: 700,
+          temperature: 0.1,
+          timeoutMs: 15_000,
+          maxRetries: 0,
+          signal,
+        };
+        let completion: { text: string };
         try {
-          const completion = await client.chat.completions.create({
-            model: selectedModel,
-            messages,
-            response_format: { type: 'json_object' },
-            max_tokens: 700,
-            temperature: 0.1,
-          }, { signal });
-          content = completion.choices[0]?.message?.content;
+          completion = await client.generateChatCompletion(messages, {
+            ...requestOptions,
+            responseFormat: 'json_object',
+          });
         } catch (error) {
-          if (!(error instanceof OpenAI.APIError) || error.status !== 400 ||
-            !/response_format|json_object/i.test(error.message)) throw error;
-          const completion = await client.chat.completions.create({
-            model: selectedModel,
-            messages,
-            max_tokens: 700,
-            temperature: 0.1,
-          }, { signal });
-          content = completion.choices[0]?.message?.content;
+          const status =
+            error && typeof error === 'object' && 'status' in error
+              ? (error as { status?: unknown }).status
+              : undefined;
+          const message = error instanceof Error ? error.message : String(error);
+          if (status !== 400 || !/response_format|json_object/i.test(message)) throw error;
+          completion = await client.generateChatCompletion(messages, {
+            ...requestOptions,
+            responseFormat: 'text',
+          });
         }
+        const content = completion.text;
 
         if (content) {
           const cleanJson = content
@@ -515,7 +516,11 @@ Return ONLY valid JSON. No markdown backticks, no commentary.`;
         }
       }
     } catch (aiError) {
-      console.warn('RTR text structuring failed.', aiError instanceof OpenAI.APIError ? aiError.status : undefined);
+      const status =
+        aiError && typeof aiError === 'object' && 'status' in aiError
+          ? (aiError as { status?: unknown }).status
+          : undefined;
+      console.warn('RTR text structuring failed.', status);
     }
 
     // 3. Fallback to regex analysis if AI was unavailable or did not complete

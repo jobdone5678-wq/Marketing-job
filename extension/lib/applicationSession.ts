@@ -43,7 +43,7 @@ export function computeStepId(
     .slice(0, 8)
     .map((f) => `${normalizeLabel(f.section ?? '')}:${f.sectionIndex ?? ''}:${normalizeLabel(f.label)}`)
     .join('|');
-  let path = '';
+  let path: string;
   try {
     path = new URL(url).pathname.toLowerCase();
   } catch {
