@@ -51,7 +51,7 @@ import {
   parseChoiceAssertion,
   workAuthorizationCountry,
 } from '../../../extension/lib/fieldKeys';
-import type { WidgetType } from '../../../extension/lib/protocol';
+import type { WidgetType } from './autofill-api-types';
 
 export type SemanticQuestionIntent =
   | 'full_name'

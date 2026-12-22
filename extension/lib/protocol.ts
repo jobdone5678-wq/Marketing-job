@@ -6,6 +6,9 @@
 import type { PageAction } from './pageAction';
 import type { ApplicationAnswer, ApplicationPage, CapturedPosting } from './applicationCapture';
 import type { DomScanStats } from './autofillDebug';
+import type { WidgetType } from '../../src/lib/ai/autofill-api-types';
+
+export type { WidgetType };
 
 export type CaptureLifecycleState =
   | 'DISCOVERED'
@@ -89,17 +92,6 @@ export interface AutofillTarget {
 }
 
 export type FieldTag = 'input' | 'select' | 'textarea';
-
-export type WidgetType =
-  | 'text'
-  | 'textarea'
-  | 'select'
-  | 'radio'
-  | 'checkbox_group'
-  | 'checkbox'
-  | 'boolean_buttons'
-  | 'combobox'
-  | 'date';
 
 export type OptionsState = 'loaded' | 'deferred' | 'empty' | 'unknown';
 

@@ -1,6 +1,17 @@
 import type { Field, Fill, FormContext, PlanResult, UnresolvedDiagnostic } from './planner';
 import type { TokenUsageTelemetry } from './provider-client';
 
+export type WidgetType =
+  | 'text'
+  | 'textarea'
+  | 'select'
+  | 'radio'
+  | 'checkbox_group'
+  | 'checkbox'
+  | 'boolean_buttons'
+  | 'combobox'
+  | 'date';
+
 export type AutofillDecisionStatus =
   | 'planned'
   | 'deferred'
