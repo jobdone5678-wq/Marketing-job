@@ -50,7 +50,7 @@ test('AI settings UI contract: model search, filters, accessibility, and manual 
   assert.ok(controls.includes('Verified'));
   assert.ok(controls.includes('Denied'));
   assert.ok(controls.includes('Not checked'));
-  assert.ok(component.includes('Refresh models'));
+  assert.ok(allSource.includes('Refresh models'));
   assert.ok(component.includes('Model ID'));
   assert.ok(component.includes("params.set('q'"));
   assert.ok(component.includes("params.set('free'"));

@@ -21,13 +21,13 @@ import {
   ArrowUp,
   ArrowDown,
   AlertTriangle,
+  ChevronDown,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   CapabilitySummary,
   ModelCombobox,
   ModelRefFields,
-  ProviderBadges,
   ProviderCombobox,
 } from '@/components/candidate/ai-settings/controls';
 import {
@@ -36,7 +36,6 @@ import {
   asStringArray,
   authTypeLabel,
   firstNonEmptyString,
-  formatContext,
   normalizeChain,
   normalizeMode,
   normalizeModelRef,
@@ -45,7 +44,6 @@ import {
   normalizeTaskOverrides,
   parseHeadersJson,
   providerMatches,
-  type CatalogMeta,
   type FallbackChainRow,
   type ModelInfo,
   type ModelRef,
@@ -152,29 +150,28 @@ const MODE_OPTIONS: Array<{
   {
     mode: 'server',
     title: 'Server Managed (Default)',
-    description:
-      'Uses the AI provider configured on the server. Select this mode to test your Vercel settings.',
+    description: 'Ready to use out of the box. No API key needed.',
     icon: Server,
     iconClass: 'text-primary',
   },
   {
     mode: 'portal_byok',
     title: 'Your key, saved here',
-    description: 'Your own API key, stored encrypted on the server.',
+    description: 'Use your own API key, stored encrypted on the server.',
     icon: ShieldCheck,
     iconClass: 'text-emerald-500',
   },
   {
     mode: 'extension_byok',
     title: 'Your key, in the extension',
-    description: 'Uses your own provider and key for extension autofill.',
+    description: 'Use your own provider and key for extension autofill.',
     icon: Key,
     iconClass: 'text-amber-500',
   },
   {
     mode: 'local',
     title: 'Local model',
-    description: 'Ollama or LM Studio on your computer.',
+    description: 'Run Ollama or LM Studio on your computer.',
     icon: Laptop,
     iconClass: 'text-blue-500',
   },
@@ -254,7 +251,6 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
 
   const [credentials, setCredentials] = React.useState<SavedCredential[]>([]);
   const [serverManaged, setServerManaged] = React.useState<ServerManagedInfo | null>(null);
-  const [catalogMeta, setCatalogMeta] = React.useState<CatalogMeta | null>(null);
 
   const [defaultLanguage, setDefaultLanguage] = React.useState<ModelRef | null>(null);
   const [defaultVision, setDefaultVision] = React.useState<ModelRef | null>(null);
@@ -288,6 +284,8 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
   const [showKey, setShowKey] = React.useState(false);
   const [testResult, setTestResult] = React.useState<TestResult | null>(null);
   const [deletingCredentialId, setDeletingCredentialId] = React.useState<string | null>(null);
+  const [showCustomBaseUrl, setShowCustomBaseUrl] = React.useState(false);
+  const [showManualModelId, setShowManualModelId] = React.useState(false);
 
   const oauthHandledRef = React.useRef(false);
 
@@ -362,16 +360,6 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
       });
     } else {
       setServerManaged(null);
-    }
-
-    const catalogRecord = asRecord(data.catalog);
-    if (Object.keys(catalogRecord).length > 0) {
-      setCatalogMeta({
-        source: firstNonEmptyString(catalogRecord.source) || null,
-        fetchedAt: firstNonEmptyString(catalogRecord.fetchedAt, catalogRecord.fetched_at) || null,
-      });
-    } else {
-      setCatalogMeta(null);
     }
 
     const languageRef =
@@ -1144,10 +1132,44 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
 
   const selectionDisabled = mode === 'server' || !providerId || providerId === 'server';
 
+  const hasCustomBaseUrl =
+    Boolean(baseUrl.trim()) &&
+    Boolean(selectedProvider?.defaultBaseUrl) &&
+    baseUrl.trim() !== selectedProvider?.defaultBaseUrl;
+  const shouldShowBaseUrl =
+    requiresBaseUrl || isLocalProvider || hasCustomBaseUrl || showCustomBaseUrl;
+  const shouldShowManualModelId =
+    providerId === 'custom' ||
+    isLocalProvider ||
+    showManualModelId ||
+    (!modelsLoading && models.length === 0) ||
+    Boolean(modelId && models.length > 0 && !selectedModel);
+
+  const overrideCount =
+    (defaultLanguage ? 1 : 0) + (defaultVision ? 1 : 0) + taskOverrides.length;
+  const advancedSummaryParts: string[] = [];
+  if (overrideCount > 0) {
+    advancedSummaryParts.push(
+      `${overrideCount} override${overrideCount === 1 ? '' : 's'}`
+    );
+  }
+  if (fallbackEnabled) {
+    advancedSummaryParts.push('Fallback on');
+  }
+  if (credentials.length > 0) {
+    advancedSummaryParts.push(
+      `${credentials.length} saved key${credentials.length === 1 ? '' : 's'}`
+    );
+  }
+  const hasAdvancedExtras =
+    providerId === 'openai' ||
+    providerId === 'custom' ||
+    !isLocalProvider;
+
   return (
-    <div className="panel space-y-4 p-4 sm:p-5" data-candidate-id={candidateId}>
+    <div className="panel space-y-5 p-4 sm:p-5" data-candidate-id={candidateId}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="space-y-1">
+        <div className="space-y-0.5">
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-primary" />
             <h2 className="text-[15px] font-semibold tracking-tight">AI settings</h2>
@@ -1162,10 +1184,9 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
         </div>
       </div>
 
-      {/* Mode Toggle */}
-      <div className="space-y-2">
-        <label className="text-sm font-medium">Mode</label>
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+      {/* Mode Selection */}
+      <div className="space-y-2.5">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           {MODE_OPTIONS.map((option) => {
             const Icon = option.icon;
             const active = mode === option.mode;
@@ -1181,8 +1202,8 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
                     : 'border-border/60 text-muted-foreground hover:bg-muted/50'
                 }`}
               >
-                <Icon className={`mt-0.5 h-5 w-5 shrink-0 ${option.iconClass}`} />
-                <div>
+                <Icon className={`mt-0.5 h-4.5 w-4.5 shrink-0 ${option.iconClass}`} />
+                <div className="min-w-0">
                   <div className="text-sm font-semibold text-foreground">{option.title}</div>
                   <div className="mt-0.5 text-xs text-muted-foreground">{option.description}</div>
                 </div>
@@ -1191,41 +1212,51 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
           })}
         </div>
         {mode === 'server' && (
-          <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+          <div className="flex items-center gap-2 rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+            <CheckCircle2
+              className={`h-3.5 w-3.5 shrink-0 ${
+                serverManaged?.configured === false ? 'text-amber-500' : 'text-emerald-500'
+              }`}
+            />
             {serverManaged ? (
               serverManaged.configured ? (
                 <span>
-                  Server managed AI is configured
+                  Default AI is ready
                   {serverManaged.providers.length > 0
                     ? ` (${serverManaged.providers.join(', ')})`
                     : ''}
-                  .
+                  . You don&apos;t need to configure anything else.
                 </span>
               ) : (
                 <span>Server managed AI is not configured on this deployment.</span>
               )
             ) : (
-              <span>Uses the AI provider configured on the server.</span>
+              <span>Uses the default AI configured on the server.</span>
             )}
           </div>
         )}
       </div>
 
-      {/* Provider, model, and credential settings */}
+      {/* Main setup: Provider -> Model -> Key */}
       {mode !== 'server' && (
-        <div className="space-y-4">
-          <div className="space-y-2 border-t border-border/40 pt-4">
+        <div className="space-y-4 rounded-lg border border-border/60 bg-muted/10 p-4">
+          {/* 1. Provider */}
+          <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <label className="text-sm font-medium">Provider</label>
-              {!providerLoadFailed && providersLoaded && providers.length > 0 && (
-                <span className="text-xs text-muted-foreground">
-                  {providers.length} provider{providers.length === 1 ? '' : 's'} available
-                </span>
+              <label className="text-sm font-medium">1. Provider</label>
+              {!requiresBaseUrl && !isLocalProvider && !shouldShowBaseUrl && (
+                <button
+                  type="button"
+                  onClick={() => setShowCustomBaseUrl(true)}
+                  className="text-[11px] text-muted-foreground hover:text-foreground hover:underline"
+                >
+                  Custom base URL
+                </button>
               )}
             </div>
 
             {!providersLoaded ? (
-              <div className="h-9 w-full animate-pulse rounded-md bg-muted" />
+              <div className="h-10 w-full animate-pulse rounded-lg bg-muted" />
             ) : providerLoadFailed || providers.length === 0 ? (
               <div className="space-y-2">
                 <p className="flex items-start gap-1.5 text-xs text-amber-600 dark:text-amber-400">
@@ -1273,106 +1304,67 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
               />
             )}
 
-            {selectedProvider && (
-              <div className="space-y-1.5 rounded-lg border border-border/60 bg-muted/20 p-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-semibold text-foreground">
-                    {selectedProvider.name}
-                  </span>
-                  <span className="font-mono text-[11px] text-muted-foreground">
-                    {selectedProvider.id}
-                  </span>
-                  <ProviderBadges provider={selectedProvider} />
-                </div>
-                {selectedProvider.description && (
-                  <p className="text-xs text-muted-foreground">{selectedProvider.description}</p>
-                )}
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-                  {selectedProvider.defaultBaseUrl && (
-                    <span>
-                      Default base URL:{' '}
-                      <span className="font-mono">{selectedProvider.defaultBaseUrl}</span>
-                    </span>
-                  )}
-                  {selectedProvider.configuredVia && (
-                    <span>Configured via {selectedProvider.configuredVia}</span>
-                  )}
-                  {selectedProvider.credentialCount > 0 && (
-                    <span>
-                      {selectedProvider.credentialCount} saved credential
-                      {selectedProvider.credentialCount === 1 ? '' : 's'}
-                    </span>
-                  )}
-                  {selectedProvider.authTypes.length > 0 && (
-                    <span>Auth: {selectedProvider.authTypes.join(', ')}</span>
-                  )}
-                </div>
-              </div>
+            {isLocalProvider && (
+              <p className="flex items-center gap-1.5 text-xs text-blue-700 dark:text-blue-300">
+                <Laptop className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Start {selectedProvider?.name || providerId} on your computer before testing or
+                  saving.
+                </span>
+              </p>
             )}
 
-            {isLocalProvider && (
-              <div className="flex items-start gap-2 rounded-lg border border-blue-500/20 bg-blue-500/5 p-3 text-xs text-blue-700 dark:text-blue-300">
-                <Laptop className="mt-0.5 h-4 w-4 shrink-0" />
-                <div>
-                  <div className="font-medium">Local model provider</div>
-                  <div className="mt-0.5">
-                    {selectedProvider?.name || providerId} runs on your computer. Default base URL:{' '}
-                    <span className="font-mono">
-                      {selectedProvider?.defaultBaseUrl || baseUrl || '—'}
-                    </span>
-                    . Start the local server before testing or saving.
+            {shouldShowBaseUrl && (
+              <div className="space-y-1 pt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="ai-base-url" className="text-xs font-medium text-muted-foreground">
+                    Base URL {requiresBaseUrl && <span className="text-destructive">*</span>}
+                  </label>
+                  <div className="flex items-center gap-2">
+                    {selectedProvider?.defaultBaseUrl &&
+                      baseUrl !== selectedProvider.defaultBaseUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setBaseUrl(selectedProvider.defaultBaseUrl)}
+                          className="text-[11px] text-primary hover:underline"
+                        >
+                          Use default
+                        </button>
+                      )}
+                    {!requiresBaseUrl && !isLocalProvider && !hasCustomBaseUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setShowCustomBaseUrl(false)}
+                        className="text-[11px] text-muted-foreground hover:text-foreground"
+                      >
+                        Hide
+                      </button>
+                    )}
                   </div>
                 </div>
+                <Input
+                  id="ai-base-url"
+                  type="url"
+                  placeholder={selectedProvider?.defaultBaseUrl || 'https://api.openai.com/v1'}
+                  value={baseUrl}
+                  onChange={(event) => setBaseUrl(event.target.value)}
+                />
               </div>
             )}
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="ai-base-url" className="text-sm font-medium">
-                  Base URL {requiresBaseUrl && <span className="text-destructive">*</span>}
-                </label>
-                {selectedProvider?.defaultBaseUrl && baseUrl !== selectedProvider.defaultBaseUrl && (
-                  <button
-                    type="button"
-                    onClick={() => setBaseUrl(selectedProvider.defaultBaseUrl)}
-                    className="text-[11px] text-primary hover:underline"
-                  >
-                    Use default
-                  </button>
-                )}
-              </div>
-              <Input
-                id="ai-base-url"
-                type="url"
-                placeholder={selectedProvider?.defaultBaseUrl || 'https://api.openai.com/v1'}
-                value={baseUrl}
-                onChange={(event) => setBaseUrl(event.target.value)}
-              />
-              {requiresBaseUrl && (
-                <p className="text-xs text-muted-foreground">
-                  Base URL is required for custom or self-hosted endpoints.
-                </p>
-              )}
-            </div>
           </div>
 
-          {/* Model selection */}
-          <div className="space-y-2 border-t border-border/40 pt-4">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-medium">Model</h3>
-                <p className="text-xs text-muted-foreground">
-                  Search the provider catalog or type a model ID manually. Use the Free only toggle,
-                  capability chips (vision, tools, reasoning, attachment), and Refresh models to
-                  find a model. Free, accessibility, context, and cost badges come from live
-                  provider metadata.
-                </p>
-              </div>
-              {catalogMeta && (
-                <span className="text-[11px] text-muted-foreground">
-                  Catalog: {catalogMeta.source || 'bundled'}
-                  {catalogMeta.fetchedAt ? ` (${catalogMeta.fetchedAt})` : ''}
-                </span>
+          {/* 2. Model */}
+          <div className="space-y-1.5 border-t border-border/40 pt-4">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-sm font-medium">2. Model</label>
+              {models.length > 0 && !shouldShowManualModelId && (
+                <button
+                  type="button"
+                  onClick={() => setShowManualModelId(true)}
+                  className="text-[11px] text-muted-foreground hover:text-foreground hover:underline"
+                >
+                  Enter model ID manually
+                </button>
               )}
             </div>
 
@@ -1400,89 +1392,78 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
               disabled={selectionDisabled}
             />
 
-            <div className="space-y-1">
-              <label htmlFor="ai-model-id" className="text-xs font-medium text-muted-foreground">
-                Model ID
-              </label>
-              <Input
-                id="ai-model-id"
-                type="text"
-                placeholder={
-                  models.length > 0
-                    ? 'Select a model above or type a model ID'
-                    : 'Enter a model ID manually'
-                }
-                value={modelId}
-                onChange={(event) => setModelId(event.target.value)}
-              />
-              {(providerId === 'custom' || isLocalProvider) && (
-                <p className="text-[11px] text-muted-foreground">
-                  Manual model IDs are supported for custom and local endpoints.
-                </p>
-              )}
-              {selectedModel && (
-                <p className="text-[11px] text-muted-foreground">
-                  Selected model: <span className="font-mono">{selectedModel.modelId}</span>
-                  {' · '}
-                  {selectedModel.accessibility === 'verified'
-                    ? 'Verified'
-                    : selectedModel.accessibility === 'verified_denied'
-                      ? 'Denied'
-                      : 'Not checked'}
-                  {(selectedModel.free || selectedModel.freeEligible) && ' · Free'}
-                  {selectedModel.contextLimit ? ` · ${formatContext(selectedModel.contextLimit)}` : ''}
-                </p>
-              )}
-              {!modelsLoading &&
-                !modelsError &&
-                models.length === 0 &&
-                providerId &&
-                providerId !== 'server' && (
-                  <p className="text-[11px] text-muted-foreground">
-                    No models found in the catalog for this provider. Enter a model ID manually or
-                    refresh models.
-                  </p>
-                )}
-            </div>
+            {shouldShowManualModelId && (
+              <div className="space-y-1 pt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="ai-model-id" className="text-xs font-medium text-muted-foreground">
+                    Model ID
+                  </label>
+                  {models.length > 0 &&
+                    providerId !== 'custom' &&
+                    !isLocalProvider &&
+                    (!modelId || selectedModel) && (
+                      <button
+                        type="button"
+                        onClick={() => setShowManualModelId(false)}
+                        className="text-[11px] text-muted-foreground hover:text-foreground"
+                      >
+                        Hide
+                      </button>
+                    )}
+                </div>
+                <Input
+                  id="ai-model-id"
+                  type="text"
+                  placeholder={
+                    models.length > 0
+                      ? 'Select a model above or type a model ID'
+                      : 'Enter a model ID manually'
+                  }
+                  value={modelId}
+                  onChange={(event) => setModelId(event.target.value)}
+                />
+              </div>
+            )}
           </div>
 
-          {/* Credentials and auth */}
-          <div className="space-y-3 border-t border-border/40 pt-4">
-            <div>
-              <h3 className="text-sm font-medium">Credentials</h3>
-              <p className="text-xs text-muted-foreground">
-                Credentials are encrypted on the server. Leave secret fields blank to keep the
-                currently saved value.
-              </p>
+          {/* 3. Credentials */}
+          <div className="space-y-2.5 border-t border-border/40 pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="ai-api-key" className="text-sm font-medium">
+                3. {selectedAuthTypes.every((type) => type === 'none') ? 'Authentication' : 'API Key'}
+                {showApiKeyField && hasExistingKeyForProvider && !apiKey && (
+                  <span className="ml-1.5 text-xs font-normal text-emerald-600 dark:text-emerald-400">
+                    (Configured)
+                  </span>
+                )}
+              </label>
+              {showApiKeyField && activeMaskedHint && (
+                <span className="font-mono text-xs text-muted-foreground">
+                  {activeMaskedHint}
+                </span>
+              )}
             </div>
 
             {selectedAuthTypes.length > 1 && (
-              <div className="space-y-1">
-                <label htmlFor="ai-auth-type" className="text-xs font-medium text-muted-foreground">
-                  Authentication type
-                </label>
-                <select
-                  id="ai-auth-type"
-                  value={authType}
-                  onChange={(event) => setAuthType(event.target.value)}
-                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:w-64"
-                >
-                  {selectedAuthTypes.map((type) => (
-                    <option key={type} value={type}>
-                      {authTypeLabel(type)}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <select
+                id="ai-auth-type"
+                aria-label="Authentication type"
+                value={authType}
+                onChange={(event) => setAuthType(event.target.value)}
+                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:w-56"
+              >
+                {selectedAuthTypes.map((type) => (
+                  <option key={type} value={type}>
+                    {authTypeLabel(type)}
+                  </option>
+                ))}
+              </select>
             )}
 
             {providerId === 'openrouter' && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 p-3">
-                <div>
-                  <div className="text-sm font-medium">Connect with OpenRouter</div>
-                  <div className="text-xs text-muted-foreground">
-                    Authorize in your browser and return here automatically.
-                  </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-background px-3 py-2.5">
+                <div className="text-xs text-muted-foreground">
+                  Sign in with OpenRouter to connect automatically.
                 </div>
                 <Button type="button" variant="outline" size="sm" onClick={handleOpenRouterOAuth}>
                   Connect with OpenRouter
@@ -1491,192 +1472,165 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
             )}
 
             {showApiKeyField ? (
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label htmlFor="ai-api-key" className="text-sm font-medium">
-                    API Key{' '}
-                    {hasExistingKeyForProvider && !apiKey && (
-                      <span className="font-normal text-emerald-500">(Configured)</span>
-                    )}
-                  </label>
-                  {activeMaskedHint && (
-                    <span className="font-mono text-xs text-muted-foreground">
-                      Active: {activeMaskedHint}
-                    </span>
-                  )}
-                </div>
-                <div className="relative">
-                  <Input
-                    id="ai-api-key"
-                    type={showKey ? 'text' : 'password'}
-                    autoComplete="off"
-                    placeholder={
-                      hasExistingKeyForProvider
-                        ? '•••••••••••••••• (Leave blank to keep current key)'
-                        : 'sk-...'
-                    }
-                    value={apiKey}
-                    onChange={(event) => setApiKey(event.target.value)}
-                    className="pr-10 font-mono text-sm"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowKey((prev) => !prev)}
-                    aria-label={showKey ? 'Hide API key' : 'Show API key'}
-                    aria-pressed={showKey}
-                    className="absolute right-3 top-2.5 text-muted-foreground hover:text-foreground"
-                  >
-                    {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  {mode === 'portal_byok'
-                    ? 'Your saved key is encrypted and tied to your account and the provider origin.'
-                    : 'This credential is used for extension autofill and connection tests.'}
-                </p>
+              <div className="relative">
+                <Input
+                  id="ai-api-key"
+                  type={showKey ? 'text' : 'password'}
+                  autoComplete="off"
+                  placeholder={
+                    hasExistingKeyForProvider
+                      ? '•••••••••••••••• (Leave blank to keep current key)'
+                      : 'sk-...'
+                  }
+                  value={apiKey}
+                  onChange={(event) => setApiKey(event.target.value)}
+                  className="pr-10 font-mono text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowKey((prev) => !prev)}
+                  aria-label={showKey ? 'Hide API key' : 'Show API key'}
+                  aria-pressed={showKey}
+                  className="absolute right-3 top-2.5 text-muted-foreground hover:text-foreground"
+                >
+                  {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
               </div>
             ) : (
               !(providerId === 'openrouter' && authType === 'oauth_pkce') && (
                 <p className="text-xs text-muted-foreground">
                   {selectedAuthTypes.every((type) => type === 'none')
-                    ? 'This provider does not require an API key.'
-                    : 'Select an API key authentication type to enter a key.'}
+                    ? 'No API key required for this local provider.'
+                    : 'Switch authentication type to API key to paste a key.'}
                 </p>
               )
             )}
 
-            {providerId === 'openrouter' && authType === 'oauth_pkce' && (
-              <p className="text-xs text-muted-foreground">
-                Using OpenRouter OAuth. Connect above, or switch authentication type to API key to
-                paste a key instead.
-              </p>
-            )}
-
-            {providerId === 'openai' && (
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                <div className="space-y-1">
-                  <label
-                    htmlFor="ai-openai-organization"
-                    className="text-xs font-medium text-muted-foreground"
-                  >
-                    Organization (optional)
-                  </label>
-                  <Input
-                    id="ai-openai-organization"
-                    type="text"
-                    placeholder="org-..."
-                    value={organization}
-                    onChange={(event) => setOrganization(event.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label
-                    htmlFor="ai-openai-project"
-                    className="text-xs font-medium text-muted-foreground"
-                  >
-                    Project (optional)
-                  </label>
-                  <Input
-                    id="ai-openai-project"
-                    type="text"
-                    placeholder="proj_..."
-                    value={project}
-                    onChange={(event) => setProject(event.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label
-                    htmlFor="ai-credential-label"
-                    className="text-xs font-medium text-muted-foreground"
-                  >
-                    Credential label (optional)
-                  </label>
-                  <Input
-                    id="ai-credential-label"
-                    type="text"
-                    placeholder="default"
-                    value={credentialLabel}
-                    onChange={(event) => setCredentialLabel(event.target.value)}
-                  />
-                </div>
-              </div>
-            )}
-
-            {providerId === 'custom' && (
-              <div className="space-y-1">
-                <label
-                  htmlFor="ai-custom-headers"
-                  className="text-xs font-medium text-muted-foreground"
-                >
-                  Custom headers JSON (optional)
-                </label>
-                <Textarea
-                  id="ai-custom-headers"
-                  rows={3}
-                  placeholder='{"X-Custom-Header": "value"}'
-                  value={headersJson}
-                  onChange={(event) => setHeadersJson(event.target.value)}
-                  className="font-mono text-xs"
-                />
-                <p className="text-[11px] text-muted-foreground">
-                  Must be a JSON object with string values. Sent to the custom endpoint.
-                </p>
-              </div>
-            )}
-
-            {providerId !== 'openai' && !isLocalProvider && (
-              <details className="rounded-lg border border-border/60 px-3 py-2">
-                <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground">
-                  Advanced credential options
+            {hasAdvancedExtras && (
+              <details className="group pt-1">
+                <summary className="inline-flex cursor-pointer list-none items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground">
+                  <ChevronDown className="h-3.5 w-3.5 transition-transform group-open:rotate-180" />
+                  More connection options
                 </summary>
-                <div className="mt-3 space-y-3">
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <div className="mt-2.5 space-y-3 rounded-lg border border-border/50 bg-background p-3">
+                  {providerId === 'openai' && (
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="ai-openai-organization"
+                          className="text-xs font-medium text-muted-foreground"
+                        >
+                          Organization (optional)
+                        </label>
+                        <Input
+                          id="ai-openai-organization"
+                          type="text"
+                          placeholder="org-..."
+                          value={organization}
+                          onChange={(event) => setOrganization(event.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="ai-openai-project"
+                          className="text-xs font-medium text-muted-foreground"
+                        >
+                          Project (optional)
+                        </label>
+                        <Input
+                          id="ai-openai-project"
+                          type="text"
+                          placeholder="proj_..."
+                          value={project}
+                          onChange={(event) => setProject(event.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="ai-credential-label"
+                          className="text-xs font-medium text-muted-foreground"
+                        >
+                          Credential label (optional)
+                        </label>
+                        <Input
+                          id="ai-credential-label"
+                          type="text"
+                          placeholder="default"
+                          value={credentialLabel}
+                          onChange={(event) => setCredentialLabel(event.target.value)}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {providerId === 'custom' && (
                     <div className="space-y-1">
                       <label
-                        htmlFor="ai-account-id"
+                        htmlFor="ai-custom-headers"
                         className="text-xs font-medium text-muted-foreground"
                       >
-                        Account ID (optional)
+                        Custom headers JSON (optional)
                       </label>
-                      <Input
-                        id="ai-account-id"
-                        type="text"
-                        placeholder="account-..."
-                        value={accountId}
-                        onChange={(event) => setAccountId(event.target.value)}
+                      <Textarea
+                        id="ai-custom-headers"
+                        rows={3}
+                        placeholder='{"X-Custom-Header": "value"}'
+                        value={headersJson}
+                        onChange={(event) => setHeadersJson(event.target.value)}
+                        className="font-mono text-xs"
                       />
                     </div>
-                    <div className="space-y-1">
-                      <label
-                        htmlFor="ai-region"
-                        className="text-xs font-medium text-muted-foreground"
-                      >
-                        Region (optional)
-                      </label>
-                      <Input
-                        id="ai-region"
-                        type="text"
-                        placeholder="us-east-1"
-                        value={region}
-                        onChange={(event) => setRegion(event.target.value)}
-                      />
+                  )}
+
+                  {providerId !== 'openai' && !isLocalProvider && (
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="ai-account-id"
+                          className="text-xs font-medium text-muted-foreground"
+                        >
+                          Account ID (optional)
+                        </label>
+                        <Input
+                          id="ai-account-id"
+                          type="text"
+                          placeholder="account-..."
+                          value={accountId}
+                          onChange={(event) => setAccountId(event.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="ai-region"
+                          className="text-xs font-medium text-muted-foreground"
+                        >
+                          Region (optional)
+                        </label>
+                        <Input
+                          id="ai-region"
+                          type="text"
+                          placeholder="us-east-1"
+                          value={region}
+                          onChange={(event) => setRegion(event.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="ai-credential-label-other"
+                          className="text-xs font-medium text-muted-foreground"
+                        >
+                          Credential label (optional)
+                        </label>
+                        <Input
+                          id="ai-credential-label-other"
+                          type="text"
+                          placeholder="default"
+                          value={credentialLabel}
+                          onChange={(event) => setCredentialLabel(event.target.value)}
+                        />
+                      </div>
                     </div>
-                    <div className="space-y-1">
-                      <label
-                        htmlFor="ai-credential-label-other"
-                        className="text-xs font-medium text-muted-foreground"
-                      >
-                        Credential label (optional)
-                      </label>
-                      <Input
-                        id="ai-credential-label-other"
-                        type="text"
-                        placeholder="default"
-                        value={credentialLabel}
-                        onChange={(event) => setCredentialLabel(event.target.value)}
-                      />
-                    </div>
-                  </div>
+                  )}
                 </div>
               </details>
             )}
@@ -1684,381 +1638,398 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
         </div>
       )}
 
-      {/* Defaults & task overrides */}
-      <div className="space-y-3 border-t border-border/40 pt-4">
-        <div>
-          <h3 className="text-sm font-medium">Defaults & task overrides</h3>
-          <p className="text-xs text-muted-foreground">
-            Set default language and vision models, or override specific tasks. Leave unset to use
-            the currently selected provider/model.
-          </p>
-        </div>
+      {/* Collapsed Advanced Settings: model overrides, backup fallback, saved keys */}
+      <details className="group rounded-lg border border-border/60">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3.5 py-2.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground">
+          <span className="flex flex-wrap items-center gap-2">
+            <span>Advanced settings</span>
+            {advancedSummaryParts.length > 0 && (
+              <span className="rounded-full border border-border/60 bg-muted/50 px-2 py-0.5 text-[11px] font-normal text-muted-foreground">
+                {advancedSummaryParts.join(' · ')}
+              </span>
+            )}
+          </span>
+          <ChevronDown className="h-4 w-4 shrink-0 transition-transform group-open:rotate-180" />
+        </summary>
 
-        <ModelRefFields
-          label="Default language model"
-          value={defaultLanguage}
-          onChange={setDefaultLanguage}
-          providerOptions={providerOptions}
-          idPrefix="ai-default-language"
-          action={
-            mode !== 'server' && providerId && modelId ? (
-              <button
-                type="button"
-                onClick={() => setDefaultLanguage({ providerId, modelId })}
-                className="text-[11px] text-primary hover:underline"
-              >
-                Use current provider/model
-              </button>
-            ) : null
-          }
-        />
+        <div className="space-y-5 border-t border-border/50 p-4">
+          {/* Model overrides */}
+          <div className="space-y-3">
+            <div>
+              <h3 className="text-sm font-medium">Model overrides</h3>
+              <p className="text-xs text-muted-foreground">
+                Optional. Use a different model for specific tasks.
+              </p>
+            </div>
 
-        <ModelRefFields
-          label="Default vision model"
-          value={defaultVision}
-          onChange={setDefaultVision}
-          providerOptions={providerOptions}
-          optional
-          idPrefix="ai-default-vision"
-        />
+            <ModelRefFields
+              label="Default language model"
+              value={defaultLanguage}
+              onChange={setDefaultLanguage}
+              providerOptions={providerOptions}
+              idPrefix="ai-default-language"
+              action={
+                mode !== 'server' && providerId && modelId ? (
+                  <button
+                    type="button"
+                    onClick={() => setDefaultLanguage({ providerId, modelId })}
+                    className="text-[11px] text-primary hover:underline"
+                  >
+                    Use current
+                  </button>
+                ) : null
+              }
+            />
 
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="text-xs font-medium">Task-specific overrides</label>
-            <div className="flex items-center gap-1.5">
-              <select
-                aria-label="Task to override"
-                value={pendingTask}
-                onChange={(event) => setPendingTask(event.target.value)}
-                className="h-8 rounded-md border border-input bg-background px-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <option value="">Add override...</option>
-                {availableTasks.map((option) => (
-                  <option key={option.task} value={option.task}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                onClick={handleAddTaskOverride}
-                disabled={!pendingTask}
-              >
-                <Plus className="h-3.5 w-3.5" /> Add
-              </Button>
+            <ModelRefFields
+              label="Default vision model"
+              value={defaultVision}
+              onChange={setDefaultVision}
+              providerOptions={providerOptions}
+              optional
+              idPrefix="ai-default-vision"
+            />
+
+            <div className="space-y-2 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-medium">Task-specific overrides</label>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    aria-label="Task to override"
+                    value={pendingTask}
+                    onChange={(event) => setPendingTask(event.target.value)}
+                    className="h-8 rounded-md border border-input bg-background px-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <option value="">Add override...</option>
+                    {availableTasks.map((option) => (
+                      <option key={option.task} value={option.task}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={handleAddTaskOverride}
+                    disabled={!pendingTask}
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add
+                  </Button>
+                </div>
+              </div>
+
+              {taskOverrides.length > 0 && (
+                <div className="space-y-2">
+                  {taskOverrides.map((row) => (
+                    <div
+                      key={row.task}
+                      className="space-y-2 rounded-lg border border-border/60 p-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold">
+                          {TASK_LABEL_MAP[row.task] || row.task}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            aria-label={`Capability for ${row.task}`}
+                            value={row.capability}
+                            onChange={(event) =>
+                              updateTaskOverride(row.task, { capability: event.target.value })
+                            }
+                            className="h-7 rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <option value="language">language</option>
+                            <option value="vision">vision</option>
+                            <option value="embedding">embedding</option>
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => removeTaskOverride(row.task)}
+                            aria-label={`Remove override for ${row.task}`}
+                            className="rounded p-1 text-muted-foreground hover:text-destructive"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                        <select
+                          aria-label={`Provider override for ${row.task}`}
+                          value={row.providerId}
+                          onChange={(event) =>
+                            updateTaskOverride(row.task, {
+                              providerId: event.target.value,
+                              modelId: '',
+                            })
+                          }
+                          className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <option value="">Select provider...</option>
+                          {providerOptions.map((option) => (
+                            <option key={option.id} value={option.id}>
+                              {option.name}
+                            </option>
+                          ))}
+                          {row.providerId &&
+                            !providerOptions.some((option) => option.id === row.providerId) && (
+                              <option value={row.providerId}>{row.providerId}</option>
+                            )}
+                        </select>
+                        <Input
+                          aria-label={`Model override for ${row.task}`}
+                          type="text"
+                          placeholder="Model ID"
+                          value={row.modelId}
+                          onChange={(event) =>
+                            updateTaskOverride(row.task, { modelId: event.target.value })
+                          }
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
-          {taskOverrides.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              No task overrides configured. Every task uses the default model.
-            </p>
-          ) : (
-            <div className="space-y-2">
-              {taskOverrides.map((row) => (
-                <div
-                  key={row.task}
-                  className="space-y-2 rounded-lg border border-border/60 p-2.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-semibold">
-                        {TASK_LABEL_MAP[row.task] || row.task}
-                      </span>
-                      <span className="font-mono text-[10px] text-muted-foreground">
-                        {row.task}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <select
-                        aria-label={`Capability for ${row.task}`}
-                        value={row.capability}
-                        onChange={(event) =>
-                          updateTaskOverride(row.task, { capability: event.target.value })
-                        }
-                        className="h-7 rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      >
-                        <option value="language">language</option>
-                        <option value="vision">vision</option>
-                        <option value="embedding">embedding</option>
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => removeTaskOverride(row.task)}
-                        aria-label={`Remove override for ${row.task}`}
-                        className="rounded p-1 text-muted-foreground hover:text-destructive"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
+          {/* Backup providers (fallback) */}
+          <div className="space-y-3 border-t border-border/40 pt-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-medium">Backup providers</h3>
+                <p className="text-xs text-muted-foreground">
+                  No silent provider switch happens. Only enabled when you add backups and consent.
+                </p>
+              </div>
+              <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium">
+                <input
+                  type="checkbox"
+                  checked={fallbackEnabled}
+                  onChange={(event) => setFallbackEnabled(event.target.checked)}
+                  className="h-4 w-4 accent-primary"
+                />
+                Enable fallback
+              </label>
+            </div>
+
+            {(fallbackEnabled || fallbackChain.length > 0) && (
+              <div className="space-y-3">
+                {fallbackEnabled && !fallbackConsent && (
+                  <p className="flex items-start gap-1.5 text-xs text-amber-600 dark:text-amber-400">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      Fallback stays disabled until you confirm the consent checkbox below.
+                    </span>
+                  </p>
+                )}
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-muted-foreground">
+                      Backup chain (in order)
+                    </span>
+                    <Button type="button" variant="outline" size="xs" onClick={handleAddFallbackRow}>
+                      <Plus className="h-3.5 w-3.5" /> Add provider
+                    </Button>
                   </div>
-                  <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                    <select
-                      aria-label={`Provider override for ${row.task}`}
-                      value={row.providerId}
-                      onChange={(event) =>
-                        updateTaskOverride(row.task, {
-                          providerId: event.target.value,
-                          modelId: '',
-                        })
-                      }
-                      className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      <option value="">Select provider...</option>
-                      {providerOptions.map((option) => (
-                        <option key={option.id} value={option.id}>
-                          {option.name}
-                        </option>
+                  {fallbackChain.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      Add providers in the order they should be tried.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {fallbackChain.map((row, index) => (
+                        <div
+                          key={`fallback-${index}`}
+                          className="flex flex-col gap-2 rounded-lg border border-border/60 p-2 sm:flex-row sm:items-center"
+                        >
+                          <span className="w-5 shrink-0 text-xs text-muted-foreground">
+                            {index + 1}.
+                          </span>
+                          <select
+                            aria-label={`Fallback provider ${index + 1}`}
+                            value={row.providerId}
+                            onChange={(event) =>
+                              updateFallbackRow(index, {
+                                providerId: event.target.value,
+                                modelId: '',
+                              })
+                            }
+                            className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:flex-1"
+                          >
+                            <option value="">Select provider...</option>
+                            {providerOptions.map((option) => (
+                              <option key={option.id} value={option.id}>
+                                {option.name}
+                              </option>
+                            ))}
+                            {row.providerId &&
+                              !providerOptions.some((option) => option.id === row.providerId) && (
+                                <option value={row.providerId}>{row.providerId}</option>
+                              )}
+                          </select>
+                          <Input
+                            aria-label={`Fallback model ${index + 1}`}
+                            type="text"
+                            placeholder="Model ID"
+                            value={row.modelId}
+                            onChange={(event) =>
+                              updateFallbackRow(index, { modelId: event.target.value })
+                            }
+                            className="sm:flex-1"
+                          />
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => moveFallbackRow(index, -1)}
+                              disabled={index === 0}
+                              aria-label={`Move fallback ${index + 1} up`}
+                              className="rounded p-1 text-muted-foreground hover:text-foreground disabled:opacity-40"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => moveFallbackRow(index, 1)}
+                              disabled={index === fallbackChain.length - 1}
+                              aria-label={`Move fallback ${index + 1} down`}
+                              className="rounded p-1 text-muted-foreground hover:text-foreground disabled:opacity-40"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => removeFallbackRow(index)}
+                              aria-label={`Remove fallback ${index + 1}`}
+                              className="rounded p-1 text-muted-foreground hover:text-destructive"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
                       ))}
-                      {row.providerId &&
-                        !providerOptions.some((option) => option.id === row.providerId) && (
-                          <option value={row.providerId}>{row.providerId}</option>
-                        )}
-                    </select>
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="ai-fallback-max-attempts"
+                      className="text-xs font-medium text-muted-foreground"
+                    >
+                      Max attempts (1–4)
+                    </label>
                     <Input
-                      aria-label={`Model override for ${row.task}`}
-                      type="text"
-                      placeholder="Model ID"
-                      value={row.modelId}
-                      onChange={(event) =>
-                        updateTaskOverride(row.task, { modelId: event.target.value })
-                      }
+                      id="ai-fallback-max-attempts"
+                      type="number"
+                      min={1}
+                      max={4}
+                      value={fallbackMaxAttempts}
+                      onChange={(event) => {
+                        const parsed = Number(event.target.value);
+                        setFallbackMaxAttempts(
+                          Number.isFinite(parsed)
+                            ? Math.min(4, Math.max(1, Math.round(parsed)))
+                            : 1
+                        );
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="ai-fallback-cooldown"
+                      className="text-xs font-medium text-muted-foreground"
+                    >
+                      Cooldown seconds
+                    </label>
+                    <Input
+                      id="ai-fallback-cooldown"
+                      type="number"
+                      min={0}
+                      value={fallbackCooldown}
+                      onChange={(event) => {
+                        const parsed = Number(event.target.value);
+                        setFallbackCooldown(
+                          Number.isFinite(parsed) ? Math.max(0, Math.round(parsed)) : 0
+                        );
+                      }}
                     />
                   </div>
                 </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
 
-      {/* Fallback consent */}
-      <div className="space-y-3 border-t border-border/40 pt-4">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-medium">Fallback consent</h3>
-            <p className="text-xs text-muted-foreground">
-              Fallback is only used when you explicitly consent. No silent provider switch happens;
-              if every listed provider fails, the request fails explicitly.
-            </p>
-          </div>
-          <label className="inline-flex items-center gap-2 text-sm font-medium">
-            <input
-              type="checkbox"
-              checked={fallbackEnabled}
-              onChange={(event) => setFallbackEnabled(event.target.checked)}
-              className="h-4 w-4 accent-primary"
-            />
-            Enable fallback
-          </label>
-        </div>
-
-        {fallbackEnabled && !fallbackConsent && (
-          <p className="flex items-start gap-1.5 text-xs text-amber-600 dark:text-amber-400">
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>
-              Fallback will be saved disabled until you confirm the consent checkbox below.
-            </span>
-          </p>
-        )}
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="space-y-1">
-            <label
-              htmlFor="ai-fallback-max-attempts"
-              className="text-xs font-medium text-muted-foreground"
-            >
-              Max attempts (1–4)
-            </label>
-            <Input
-              id="ai-fallback-max-attempts"
-              type="number"
-              min={1}
-              max={4}
-              value={fallbackMaxAttempts}
-              onChange={(event) => {
-                const parsed = Number(event.target.value);
-                setFallbackMaxAttempts(
-                  Number.isFinite(parsed) ? Math.min(4, Math.max(1, Math.round(parsed))) : 1
-                );
-              }}
-            />
-          </div>
-          <div className="space-y-1">
-            <label
-              htmlFor="ai-fallback-cooldown"
-              className="text-xs font-medium text-muted-foreground"
-            >
-              Cooldown seconds
-            </label>
-            <Input
-              id="ai-fallback-cooldown"
-              type="number"
-              min={0}
-              value={fallbackCooldown}
-              onChange={(event) => {
-                const parsed = Number(event.target.value);
-                setFallbackCooldown(
-                  Number.isFinite(parsed) ? Math.max(0, Math.round(parsed)) : 0
-                );
-              }}
-            />
-          </div>
-        </div>
-
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-muted-foreground">
-              Fallback chain (in order)
-            </span>
-            <Button type="button" variant="outline" size="xs" onClick={handleAddFallbackRow}>
-              <Plus className="h-3.5 w-3.5" /> Add provider
-            </Button>
-          </div>
-          {fallbackChain.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              Add providers in the order they should be tried as fallbacks.
-            </p>
-          ) : (
-            <div className="space-y-2">
-              {fallbackChain.map((row, index) => (
-                <div
-                  key={`fallback-${index}`}
-                  className="flex flex-col gap-2 rounded-lg border border-border/60 p-2 sm:flex-row sm:items-center"
-                >
-                  <span className="w-5 shrink-0 text-xs text-muted-foreground">{index + 1}.</span>
-                  <select
-                    aria-label={`Fallback provider ${index + 1}`}
-                    value={row.providerId}
-                    onChange={(event) =>
-                      updateFallbackRow(index, { providerId: event.target.value, modelId: '' })
-                    }
-                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:flex-1"
-                  >
-                    <option value="">Select provider...</option>
-                    {providerOptions.map((option) => (
-                      <option key={option.id} value={option.id}>
-                        {option.name}
-                      </option>
-                    ))}
-                    {row.providerId &&
-                      !providerOptions.some((option) => option.id === row.providerId) && (
-                        <option value={row.providerId}>{row.providerId}</option>
-                      )}
-                  </select>
-                  <Input
-                    aria-label={`Fallback model ${index + 1}`}
-                    type="text"
-                    placeholder="Model ID"
-                    value={row.modelId}
-                    onChange={(event) => updateFallbackRow(index, { modelId: event.target.value })}
-                    className="sm:flex-1"
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border/60 p-3 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={fallbackConsent}
+                    onChange={(event) => setFallbackConsent(event.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
                   />
-                  <div className="flex shrink-0 items-center gap-1">
-                    <button
+                  <span>
+                    <span className="font-medium text-foreground">
+                      Allow sending my application data to these fallback providers in the listed order
+                    </span>
+                    <span className="mt-0.5 block text-muted-foreground">
+                      Removing a provider revokes it from this list when you save.
+                    </span>
+                  </span>
+                </label>
+              </div>
+            )}
+          </div>
+
+          {/* Saved keys */}
+          {credentials.length > 0 && (
+            <div className="space-y-2 border-t border-border/40 pt-4">
+              <h3 className="text-sm font-medium">Saved keys</h3>
+              <div className="space-y-1.5">
+                {credentials.map((cred) => (
+                  <div
+                    key={cred.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[13px] font-medium text-foreground">
+                          {cred.label || providerName(cred.providerId)}
+                        </span>
+                        <span className="text-muted-foreground">
+                          {providerName(cred.providerId)}
+                        </span>
+                        {cred.authType && (
+                          <span className="rounded-full border border-border/60 px-1.5 py-0.5 text-[10px]">
+                            {authTypeLabel(cred.authType)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-mono text-muted-foreground">
+                        {cred.maskedHint || '••••••'}
+                      </div>
+                    </div>
+                    <Button
                       type="button"
-                      onClick={() => moveFallbackRow(index, -1)}
-                      disabled={index === 0}
-                      aria-label={`Move fallback ${index + 1} up`}
-                      className="rounded p-1 text-muted-foreground hover:text-foreground disabled:opacity-40"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => handleDeleteCredential(cred.id)}
+                      disabled={deletingCredentialId === cred.id}
+                      aria-label={`Delete credential ${cred.label || cred.maskedHint || cred.id}`}
                     >
-                      <ArrowUp className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => moveFallbackRow(index, 1)}
-                      disabled={index === fallbackChain.length - 1}
-                      aria-label={`Move fallback ${index + 1} down`}
-                      className="rounded p-1 text-muted-foreground hover:text-foreground disabled:opacity-40"
-                    >
-                      <ArrowDown className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => removeFallbackRow(index)}
-                      aria-label={`Remove fallback ${index + 1}`}
-                      className="rounded p-1 text-muted-foreground hover:text-destructive"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                      {deletingCredentialId === cred.id ? (
+                        'Deleting...'
+                      ) : (
+                        <>
+                          <Trash2 className="h-3.5 w-3.5" /> Delete
+                        </>
+                      )}
+                    </Button>
                   </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
           )}
         </div>
-
-        <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border/60 p-3 text-xs">
-          <input
-            type="checkbox"
-            checked={fallbackConsent}
-            onChange={(event) => setFallbackConsent(event.target.checked)}
-            className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
-          />
-          <span>
-            <span className="font-medium text-foreground">
-              Allow sending my application data to these fallback providers in the listed order
-            </span>
-            <span className="mt-0.5 block text-muted-foreground">
-              Consent applies only to the providers currently listed above. Removing a provider
-              revokes it from the consented list on save.
-            </span>
-          </span>
-        </label>
-      </div>
-
-      {/* Saved credentials */}
-      {credentials.length > 0 && (
-        <div className="space-y-2 border-t border-border/40 pt-4">
-          <h3 className="text-sm font-medium">Saved credentials</h3>
-          <div className="space-y-1.5">
-            {credentials.map((cred) => (
-              <div
-                key={cred.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 px-3 py-2 text-xs"
-              >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[13px] font-medium text-foreground">
-                      {cred.label || providerName(cred.providerId)}
-                    </span>
-                    <span className="text-muted-foreground">{providerName(cred.providerId)}</span>
-                    {cred.authType && (
-                      <span className="rounded-full border border-border/60 px-1.5 py-0.5 text-[10px]">
-                        {cred.authType}
-                      </span>
-                    )}
-                    <span className="rounded-full border border-border/60 px-1.5 py-0.5 text-[10px]">
-                      {cred.status}
-                    </span>
-                  </div>
-                  <div className="font-mono text-muted-foreground">
-                    {cred.maskedHint || '••••••'}
-                  </div>
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  onClick={() => handleDeleteCredential(cred.id)}
-                  disabled={deletingCredentialId === cred.id}
-                  aria-label={`Delete credential ${cred.label || cred.maskedHint || cred.id}`}
-                >
-                  {deletingCredentialId === cred.id ? (
-                    'Deleting...'
-                  ) : (
-                    <>
-                      <Trash2 className="h-3.5 w-3.5" /> Delete
-                    </>
-                  )}
-                </Button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      </details>
 
       {/* Test Result Display */}
       {testResult && (
@@ -2089,7 +2060,7 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
       )}
 
       {/* Actions */}
-      <div className="flex items-center justify-between border-t border-border/40 pt-2">
+      <div className="flex items-center justify-between border-t border-border/40 pt-3">
         <Button
           type="button"
           variant="outline"
