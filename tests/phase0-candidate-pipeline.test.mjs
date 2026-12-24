@@ -640,6 +640,7 @@ test('Phase 0.8: autofill-profile returns profileRevision + respects cleared fie
     '@/lib/candidate/resumeextract': await import('../src/lib/candidate/resumeextract.ts'),
     '@/lib/db/admin': { database: () => db, checkDb: assert.ifError },
     '@/lib/http/cors': { cors: (_req, res) => res },
+    '@/lib/http/etag': await import('../src/lib/http/etag.ts'),
     '@/lib/ingest/screeninganswers': {
       getScreeningAnswers: async () => ({ authorized_countries: [], updated_at: null }),
       resolveAutofillScreening: () => ({

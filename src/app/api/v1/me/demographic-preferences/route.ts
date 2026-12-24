@@ -7,12 +7,25 @@ import {
 
 export const runtime = 'nodejs';
 
+// Optional: VM-based unit tests load this module with a fixed dependency map.
+// When route timing is not provided, responses skip Server-Timing.
+function routeTimingModule(): typeof import('@/lib/http/route-timing') | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('@/lib/http/route-timing') as typeof import('@/lib/http/route-timing') | undefined;
+    return mod && mod.ROUTE_TIMING_READY === true && typeof mod.withRouteTiming === 'function' ? mod : null;
+  } catch {
+    return null;
+  }
+}
+
 export function OPTIONS(request: Request) {
   return handleOPTIONS(request);
 }
 
 export function GET(request: Request) {
-  return handleGET(request);
+  const timing = routeTimingModule();
+  return timing ? timing.withRouteTiming(() => handleGET(request)) : handleGET(request);
 }
 
 export function PUT(request: Request) {

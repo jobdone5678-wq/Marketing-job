@@ -11,6 +11,7 @@ import { EXTENSION_CONNECT_PATH, extensionConnectNext } from '../src/lib/auth/ex
 import { profileAccess } from '../src/lib/auth/profile-access.ts';
 import * as confirmedFacts from '../src/lib/candidate/confirmed-facts.ts';
 import { cors } from '../src/lib/http/cors.ts';
+import { etagMatches, profileRevisionEtag } from '../src/lib/http/etag.ts';
 
 const origin = 'http://localhost:3000';
 const chrome = 'https://ebhfafmnihndlaoibgjnfjhkjlnaencj.chromiumapp.org/';
@@ -92,6 +93,7 @@ function fixture({ candidates = [], screening = {}, account = profile } = {}) {
       },
     },
     '@/lib/http/cors': { cors },
+    '@/lib/http/etag': { etagMatches, profileRevisionEtag },
     '@/lib/profile/base-country': { baseCountry },
     '@/lib/ingest/screeninganswers': {
       getScreeningAnswers: async (id) => {
@@ -233,7 +235,8 @@ test('autofill profile reads only the bearer owner’s reviewed facts and typed 
   });
   const result = await app.autofill.GET(request);
   assert.equal(result.status, 200);
-  assert.equal(result.headers.get('cache-control'), 'no-store');
+  assert.equal(result.headers.get('cache-control'), 'private, max-age=0, must-revalidate');
+  assert.equal(result.headers.get('etag'), '"v0"');
   assert.equal(result.headers.get('access-control-allow-origin'), extensionOrigin);
   assert.equal(result.headers.get('access-control-allow-credentials'), null);
   assert.deepEqual(await result.json(), {

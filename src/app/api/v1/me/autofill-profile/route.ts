@@ -4,12 +4,37 @@ import { isUnreviewedResume } from '@/lib/candidate/confirmed-facts';
 import { splitFullName } from '@/lib/candidate/resumeextract';
 import { checkDb, database } from '@/lib/db/admin';
 import { cors } from '@/lib/http/cors';
+import { etagMatches, profileRevisionEtag } from '@/lib/http/etag';
 import { getScreeningAnswers, resolveAutofillScreening } from '@/lib/ingest/screeninganswers';
 import * as v1Auth from '@/lib/v1/auth';
 
 const corsOptions = { methods: 'GET, OPTIONS', credentials: false };
 const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
 const yesNo = (value: boolean | null) => (value === null ? '' : value ? 'Yes' : 'No');
+
+// Optional: VM-based unit tests load this module with a fixed dependency map.
+// When the cache module is not provided, the route falls back to direct assembly.
+function cacheModule(): typeof import('@/lib/db/cache') | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('@/lib/db/cache') as typeof import('@/lib/db/cache') | undefined;
+    return mod && typeof mod.cached === 'function' ? mod : null;
+  } catch {
+    return null;
+  }
+}
+
+// Optional: VM-based unit tests load this module with a fixed dependency map.
+// When route timing is not provided, responses skip Server-Timing.
+function routeTimingModule(): typeof import('@/lib/http/route-timing') | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('@/lib/http/route-timing') as typeof import('@/lib/http/route-timing') | undefined;
+    return mod && mod.ROUTE_TIMING_READY === true && typeof mod.withRouteTiming === 'function' ? mod : null;
+  } catch {
+    return null;
+  }
+}
 
 function structuredLocation(facts: Record<string, unknown>): Record<string, unknown> | null {
   return facts.location && typeof facts.location === 'object' ? (facts.location as Record<string, unknown>) : null;
@@ -19,18 +44,15 @@ export function OPTIONS(request: Request) {
   return cors(request, new Response(null, { status: 204 }), corsOptions);
 }
 
-async function readProfile(request: Request): Promise<Response> {
-  const resolved =
-    typeof v1Auth.resolveV1BearerCredential === 'function'
-      ? await v1Auth.resolveV1BearerCredential(
-          request,
-          'email,role,status,full_name,candidate_contacts'
-        )
-      : await v1Auth.resolveV1UserId(request, undefined, { bearerOnly: true }).then((userId) =>
-          userId ? { userId, profile: null } : null
-        );
-  if (!resolved) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+type ResolvedBearer = { userId: string; profile: Record<string, unknown> | null };
 
+class ProfileForbiddenError extends Error {
+  constructor() {
+    super('An active candidate account is required.');
+  }
+}
+
+async function assembleAutofillProfile(resolved: ResolvedBearer) {
   const userId = resolved.userId;
   const db = database();
   const [profileResult, candidates, typedScreening] = await Promise.all([
@@ -54,7 +76,7 @@ async function readProfile(request: Request): Promise<Response> {
   checkDb(profileResult.error);
   const profile = profileResult.data;
   if (!profile || !profileAccess(profile as { role: string; status: string })) {
-    return Response.json({ error: 'An active candidate account is required.' }, { status: 403 });
+    throw new ProfileForbiddenError();
   }
   checkDb(candidates.error);
   const candidate = candidates.data?.find((row) => !isUnreviewedResume(row.confirmed_facts ?? {}));
@@ -133,7 +155,7 @@ async function readProfile(request: Request): Promise<Response> {
   const country = baseCountry(text(facts.country) || text(facts.current_country), savedLocation, state) ?? '';
   const intendedWorkCountry = baseCountry(facts.intended_work_country, undefined) ?? country;
 
-  return Response.json({
+  return {
     meta: {
       candidateId: candidate?.id ?? null,
       profileRevision: typeof candidate?.version === 'number' ? candidate.version : null,
@@ -256,11 +278,80 @@ async function readProfile(request: Request): Promise<Response> {
         };
       })(),
     },
-  });
+  };
+}
+
+function appendVary(response: Response, value: string) {
+  const current = response.headers.get('vary');
+  if (!current) {
+    response.headers.set('Vary', value);
+    return;
+  }
+  const parts = current
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.some((part) => part.toLowerCase() === value.toLowerCase())) return;
+  response.headers.set('Vary', [...parts, value].join(', '));
+}
+
+async function readProfile(request: Request, markAuth: () => void): Promise<Response> {
+  const resolved =
+    typeof v1Auth.resolveV1BearerCredential === 'function'
+      ? await v1Auth.resolveV1BearerCredential(
+          request,
+          'email,role,status,full_name,candidate_contacts'
+        )
+      : await v1Auth.resolveV1UserId(request, undefined, { bearerOnly: true }).then((userId) =>
+          userId ? { userId, profile: null } : null
+        );
+  if (!resolved) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  markAuth();
+
+  const userId = resolved.userId;
+  const load = () => assembleAutofillProfile(resolved);
+  const cache = cacheModule();
+  let body: Awaited<ReturnType<typeof assembleAutofillProfile>>;
+  try {
+    body = cache
+      ? await cache.cached(cache.CACHE_KEYS.autofillProfile(userId), load, { ttlSeconds: 30 })
+      : await load();
+  } catch (error) {
+    if (error instanceof ProfileForbiddenError) {
+      return Response.json({ error: error.message }, { status: 403 });
+    }
+    throw error;
+  }
+
+  const etag = profileRevisionEtag(body.meta.profileRevision);
+  const headers = {
+    ETag: etag,
+    'Cache-Control': 'private, max-age=0, must-revalidate',
+    Vary: 'Authorization',
+  };
+  if (etagMatches(request.headers.get('if-none-match'), etag)) {
+    return new Response(null, { status: 304, headers });
+  }
+  return Response.json(body, { status: 200, headers });
 }
 
 export async function GET(request: Request) {
-  const response = await readProfile(request).catch(v1Auth.v1ErrorResponse);
-  response.headers.set('Cache-Control', 'no-store');
-  return cors(request, response, corsOptions);
+  const run = async (markAuth: () => void): Promise<Response> => {
+    let response: Response;
+    try {
+      response = await readProfile(request, markAuth);
+    } catch (error) {
+      response = v1Auth.v1ErrorResponse(error);
+    }
+    if (response.status >= 400) {
+      response.headers.set('Cache-Control', 'no-store');
+    }
+    const corsResponse = cors(request, response, corsOptions);
+    if (response.status === 200 || response.status === 304) {
+      appendVary(corsResponse, 'Authorization');
+    }
+    return corsResponse;
+  };
+  const timing = routeTimingModule();
+  return timing ? timing.withRouteTiming(run) : run(() => {});
 }

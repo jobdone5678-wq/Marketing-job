@@ -362,6 +362,16 @@ test('Application Lifecycle: Outside Jobs returns the current confirmation statu
       checkDb: assert.ifError,
     },
     '@/lib/jobs/application-state': { applicationUrlKey },
+    // The list RPC path needs a live Postgres function; this test doubles the
+    // feed with the fake query so the route's dedupe/status logic is exercised.
+    '@/lib/db/list-queries': {
+      parseOutsideJobsCursor: () => null,
+      encodeOutsideJobsCursor: () => null,
+      listOutsideJobsFeed: async () => {
+        const result = await query;
+        return { items: result.data ?? [], hasMore: false };
+      },
+    },
   };
   const { GET } = loadRoute('outside-jobs', dependencies);
   const request = new Request('https://www.nextkinhr.com/api/outside-jobs');

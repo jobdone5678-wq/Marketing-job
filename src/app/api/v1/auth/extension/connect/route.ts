@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { EXTENSION_CONNECT_PATH } from '@/lib/auth/extension-connect';
 import { requireProfile } from '@/lib/auth/require-profile';
 import { CaptureError, checkDb, database } from '@/lib/db/admin';
-import { checkRateLimit, getClientIp } from '@/lib/shared/rate-limit';
+import * as rateLimit from '@/lib/shared/rate-limit';
 
 const PINNED_REDIRECTS = [
   'https://ebhfafmnihndlaoibgjnfjhkjlnaencj.chromiumapp.org/',
@@ -46,10 +46,13 @@ export async function GET(request: Request) {
     return NextResponse.redirect(callback, { headers });
   };
 
-  const limit = checkRateLimit(`extension-connect:${getClientIp(request)}`, {
-    windowMs: 60000,
-    max: 20,
-  });
+  const limit = await (rateLimit.checkRateLimitDistributed ?? rateLimit.checkRateLimit)(
+    `extension-connect:${rateLimit.getClientIp(request)}`,
+    {
+      windowMs: 60000,
+      max: 20,
+    }
+  );
   if (!limit.allowed) return finish('error', 'Too many sign-in attempts. Try again in a minute.');
 
   try {

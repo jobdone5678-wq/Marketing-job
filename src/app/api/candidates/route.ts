@@ -1,14 +1,67 @@
 import { protectedRoute } from '@/lib/http/protected-route';
 import { database, checkDb, CaptureError } from '@/lib/db/admin';
 import { candidateInput, candidatePayload } from '@/lib/candidate/candidate-input';
-import { checkRateLimit } from '@/lib/shared/rate-limit';
+import * as rateLimit from '@/lib/shared/rate-limit';
+
+const candidateColumns = [
+  'id',
+  'user_id',
+  'full_name',
+  'phone',
+  'email',
+  'linkedin_url',
+  'current_city',
+  'current_state',
+  'full_address',
+  'visa_status',
+  'authorized_in_usa',
+  'need_sponsorship_now',
+  'need_sponsorship_future',
+  'current_employer',
+  'current_job_title',
+  'employment_status',
+  'total_experience_years',
+  'relevant_experience_years',
+  'notice_period',
+  'available_to_join',
+  'interview_availability',
+  'open_to_relocation',
+  'preferred_work_type',
+  'preferred_locations',
+  'current_salary',
+  'expected_salary',
+  'employment_types',
+  'highest_qualification',
+  'university_name',
+  'graduation_year',
+  'target_job_titles',
+  'primary_skills',
+  'secondary_skills',
+  'certifications',
+  'resume_url',
+  'is_active_bench',
+  'notes',
+  'created_at',
+  'updated_at',
+  'version',
+  'provenance_status',
+  'confirmed_facts',
+  'employment_history',
+  'education_history',
+  'evidence',
+  'created_by',
+  'work_authorization',
+].join(',');
 
 export async function GET(request: Request) {
   return protectedRoute(request, async (profile) => {
-    const limitCheck = checkRateLimit(`candidates-lookup:${profile.id}`, {
-      windowMs: 60000,
-      max: 120,
-    });
+    const limitCheck = await (rateLimit.checkRateLimitDistributed ?? rateLimit.checkRateLimit)(
+      `candidates-lookup:${profile.id}`,
+      {
+        windowMs: 60000,
+        max: 120,
+      }
+    );
     if (!limitCheck.allowed) {
       throw new CaptureError('Too many candidate requests. Please wait a moment.', 429);
     }
@@ -28,7 +81,7 @@ export async function GET(request: Request) {
     const countOption = countParam === 'none' ? {} : { count: 'exact' as const };
     let query = database()
       .from('candidates')
-      .select('*', countOption)
+      .select(candidateColumns, countOption)
       .order('created_at', { ascending: false })
       .order('id')
       .range(offset, offset + limit - 1);
@@ -62,7 +115,7 @@ export async function POST(request: Request) {
     checkDb(error);
     const { data, error: readError } = await database()
       .from('candidates')
-      .select('*')
+      .select(candidateColumns)
       .eq('id', id)
       .single();
     checkDb(readError);

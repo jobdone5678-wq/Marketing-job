@@ -67,3 +67,13 @@ Redeploy the production revision and run **AI Provider Settings → Server → T
 1. When the candidate submits an ATS application (or confirms the *"Did you submit?"* prompt), the extension posts the posting metadata, normalized company/URL key, evidence, applied resume version, and answer snapshot to `POST /api/extension/auto-submit` (or `/api/extension/events` / `/api/webhooks/application-submitted`).
 2. The server validates caller ownership, URL safety (`allowedCaptureUrl`), and idempotency (`computeIdempotencyKey` + `applicationUrlKey`), and persists the record to `job_submissions` and/or `outside_jobs`.
 3. **Supabase Realtime** broadcasts `postgres_changes` events on `job_submissions` and `outside_jobs` over WebSockets to `useApplicationRealtime` and `useOutsideJobsRealtime`, updating `/dashboard/submissions` and `/dashboard/outside-jobs` immediately without a custom WebSocket server.
+
+## Latency and caching
+
+Hot read paths use a two-tier cache in `src/lib/db/cache.ts`: an in-process L1 (true LRU, 5 s fresh, up to 30 s stale-while-revalidate with single-flight background refresh through `after()`, and probabilistic early refresh) in front of the shared `app_private.request_cache` UNLOGGED table (L2) exposed through service-role `public.cache_get` / `cache_set` / `cache_delete` / `cache_delete_many` / `cache_get_many` wrappers. Cache access is fail-open, never caches `null`, and is bypassed when a caller injects a test `db` client.
+
+`supabase/migrations/20261223090000_latency_cache_v2.sql` adds the prefix-scan index, single-statement `cache_get`, batched `cache_get_many` / `cache_delete_many`, a `profiles.cache_version` epoch with bump triggers and `cache_epoch_bump`, keyset-paginated list RPCs (`list_candidate_submissions`, `list_outside_jobs`), trigram search indexes, and wrapped `auth.uid()` RLS predicates. The migration is written and replayed locally on PGlite, but is not yet applied to any Supabase project.
+
+Cookie routes (`protectedRoute`), v1 routes, and `extensionRoute` emit the same `Server-Timing` fields (`auth`, `work`, `total`, `db`, `db_calls`, `cache`). Compute must stay in the same region as Supabase; `preferredRegion` is deprecated in Next 16, so the region is pinned at the deployment level.
+
+See `docs/agents/latency.md` for the cache model, key catalogue, invalidation flow, `Server-Timing` fields, benchmark usage, and deferred work. See `docs/plans/api-latency-plan.md` for the implementation status and `docs/plans/latency-baseline.md` for the measurement method.
