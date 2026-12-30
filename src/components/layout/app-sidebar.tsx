@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import type { User } from '@supabase/supabase-js';
 import Link from 'next/link';
 import { NavMain, type NavItem } from '@/components/layout/nav-main';
 import { NavUser } from '@/components/layout/nav-user';
@@ -19,6 +20,7 @@ import {
   InboxIcon,
   SendHorizontalIcon,
   CompassIcon,
+  DownloadIcon,
   FileSignatureIcon,
   UserSearchIcon,
 } from 'lucide-react';
@@ -75,15 +77,13 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
 
   React.useEffect(() => {
     const client = createClient();
-    let cancelled = false;
-    async function load() {
-      const {
-        data: { user },
-      } = await client.auth.getUser();
+    let revision = 0;
+    async function load(user: User | null, request: number) {
+      if (request !== revision) return;
       const { data: profile } = user
         ? await client.from('profiles').select('role,status,full_name').eq('id', user.id).single()
         : { data: null };
-      if (!cancelled)
+      if (request === revision)
         setCurrentUser({
           name: profile?.full_name || user?.user_metadata?.full_name || user?.email || 'Account',
           email: user?.email || '',
@@ -91,14 +91,15 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
           role: profile?.status === 'active' ? profile.role : '',
         });
     }
-    void load();
     const {
       data: { subscription },
-    } = client.auth.onAuthStateChange(() => {
-      setTimeout(() => void load(), 0);
+    } = client.auth.onAuthStateChange((_event, session) => {
+      // INITIAL_SESSION also supplies the first account. Authorization stays server-side.
+      const request = ++revision;
+      setTimeout(() => void load(session?.user ?? null, request), 0);
     });
     return () => {
-      cancelled = true;
+      revision++;
       subscription.unsubscribe();
     };
   }, []);

@@ -34,6 +34,36 @@ function loadTs(repoRelPath, dependencies = {}, globals = {}) {
   return exports;
 }
 
+test('dashboard resume reads use the active profile and query only its candidate', async () => {
+  const reads = [];
+  let active = true;
+  const { GET } = loadTs('app/api/jobseeker/resume/route', {
+    '@/lib/auth/require-profile': {
+      requireProfile: async () => {
+        if (!active) throw new CaptureError('Inactive', 403);
+        return { id: 'owner', role: 'candidate' };
+      },
+    },
+    '@/lib/capture/server': { cors: (_req, response) => response, extensionProfile: async () => null },
+    '@/lib/db/admin': {
+      CaptureError,
+      checkDb: assert.ifError,
+      database: () => ({
+        from: (table) => ({
+          select() { return this; },
+          eq(column, id) { reads.push([table, column, id]); return this; },
+          maybeSingle: async () => ({ data: null }),
+        }),
+      }),
+    },
+  });
+  const request = new Request('https://example.test/api/jobseeker/resume?user_id=other');
+  assert.equal((await GET(request)).status, 200);
+  active = false;
+  assert.equal((await GET(request)).status, 403);
+  assert.deepEqual(reads, [['candidates', 'user_id', 'owner']]);
+});
+
 test('POST/PUT/OPTIONS /api/v1/me/profile/save persists & syncs explicitly with auth, CSRF, and conflict guards', async () => {
   const origin = 'https://www.nextkinhr.com';
   let candidateRow = {

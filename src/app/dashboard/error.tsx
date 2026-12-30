@@ -47,7 +47,7 @@ export default function ErrorPage({
           <Button
             variant="outline"
             size="sm"
-            render={<Link href="/dashboard" />}
+            render={<Link href="/dashboard/candidates" />}
             className="cursor-pointer gap-2"
           >
             <Home className="size-3.5" />

@@ -86,7 +86,7 @@ export default function JobseekerConnectedPage() {
       setCountdown((prev) => {
         if (prev <= 1) {
           clearInterval(timer);
-          router.push('/dashboard');
+          router.push('/dashboard/candidates');
           return 0;
         }
         return prev - 1;
@@ -97,7 +97,7 @@ export default function JobseekerConnectedPage() {
   }, [paired, router]);
 
   const handleGoToDashboard = () => {
-    router.push('/dashboard');
+    router.push('/dashboard/candidates');
   };
 
   const handleCloseTab = () => {

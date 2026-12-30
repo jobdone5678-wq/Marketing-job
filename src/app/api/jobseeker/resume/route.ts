@@ -15,8 +15,7 @@ async function invalidateUserCacheSafe(userId: string) {
 }
 import { syncLegacyResumeSaveToV1Tables } from '@/lib/v1/legacy-sync';
 import { birthDateAge } from '@/lib/profile/birth-date';
-import { createServerClient } from '@supabase/ssr';
-import { cookies as getNextCookies } from 'next/headers';
+import { requireProfile } from '@/lib/auth/require-profile';
 
 export async function OPTIONS(request: Request) {
   return cors(request, new Response(null, { status: 204 }));
@@ -112,38 +111,7 @@ async function getAuthenticatedUserId(request: Request): Promise<{ id: string; r
     }
   }
 
-  // 2. Try Supabase Cookie Session
-  const nextCookieStore = await getNextCookies();
-  const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
-    {
-      cookies: {
-        getAll() {
-          return nextCookieStore.getAll();
-        },
-        setAll() {},
-      },
-    }
-  );
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (user) {
-    const { data: profile } = await database()
-      .from('profiles')
-      .select('id, role, status')
-      .eq('id', user.id)
-      .maybeSingle();
-
-    return {
-      id: user.id,
-      role: profile?.role || 'candidate',
-    };
-  }
-
-  throw new CaptureError('Unauthorized. Please sign in to save your resume.', 401);
+  return requireProfile();
 }
 
 export async function POST(request: Request) {

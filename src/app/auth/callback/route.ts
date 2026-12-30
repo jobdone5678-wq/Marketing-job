@@ -10,7 +10,7 @@ export async function GET(request: Request) {
   const code = searchParams.get('code');
   const token_hash = searchParams.get('token_hash');
   const type = searchParams.get('type') as EmailOtpType | null;
-  const next = searchParams.get('next') ?? '/dashboard';
+  const next = searchParams.get('next') ?? '/dashboard/candidates';
   const cookieStore = await cookies();
   const googleCallback = searchParams.get('oauth_registration') === '1';
   const registration = googleCallback
@@ -85,7 +85,7 @@ export async function GET(request: Request) {
       const profile = await ensureSessionProfile(supabase, user, { phone: phoneParam });
       const destination = new URL(authDestination(profile, next), origin);
       return NextResponse.redirect(
-        destination.origin === origin ? destination : `${origin}/dashboard`
+        destination.origin === origin ? destination : `${origin}/dashboard/candidates`
       );
     } catch (err) {
       const message =

@@ -1,8 +1,7 @@
 import { protectedRoute } from '@/lib/http/protected-route';
 import { database, CaptureError } from '@/lib/db/admin';
-import { candidateAccess } from '@/lib/resumes/repository';
 import { ownedCandidates, ensureOwnedCandidate } from '@/lib/auth/candidate-ownership';
-import { buildRtrMetadataTag, parseRtrMetadata, stripRtrMetadata } from '@/lib/submissions/rtr-metadata';
+import { filterAgreements, buildRtrMetadataTag, parseRtrMetadata, stripRtrMetadata } from '@/lib/submissions/rtr-metadata';
 import { toIsoDate, todayIsoDate } from '@/lib/submissions/rtr-dates';
 import { z } from 'zod';
 
@@ -24,19 +23,6 @@ const isoDate = z
   .transform((value) => toIsoDate(value));
 
 const createRtrSchema = z.object({
-  candidate_id: z
-    .string()
-    .nullable()
-    .optional()
-    .transform((val) => {
-      if (!val || val === 'none' || val === '__none__' || val === 'null' || val === 'undefined') {
-        return null;
-      }
-      const trimmed = val.trim();
-      return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed)
-        ? trimmed
-        : null;
-    }),
   candidate_name: z.string().nullable().optional(),
   submission_id: z.string().uuid().nullable().optional(),
   vendor_id: z.string().uuid().nullable().optional(),
@@ -131,58 +117,56 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const candidateId = url.searchParams.get('candidateId');
     const status = url.searchParams.get('status');
-    const search = (url.searchParams.get('search') || '')
-      .replace(/[%_,()'"\\:]/g, ' ')
-      .trim()
-      .toLowerCase();
+    const search = url.searchParams.get('search');
 
     const db = database();
 
     // A candidate only ever sees the agreements filed against their own record.
-    const candidateFilter = candidateId;
     const ownedIds = (await ownedCandidates(profile)).map((row) => row.id);
-    if (ownedIds.length === 0) return { documents: [], total: 0 };
+    if (!ownedIds.length || (candidateId && !ownedIds.includes(candidateId))) {
+      return { documents: [], total: 0 };
+    }
+    const candidateIds = candidateId ? [candidateId] : ownedIds;
 
     const items: Array<Record<string, unknown>> = [];
     const submissionsById = new Map<string, Record<string, unknown>>();
 
     // 1 & 2. Fetch applications and dedicated agreement rows in parallel.
-    const buildSubQuery = (includeRtrDocCol: boolean) => {
-      const cols = includeRtrDocCol
+    const buildSubQuery = (mode: 'linked' | 'json' | 'notes') => {
+      const cols = mode !== 'notes'
         ? 'id, candidate_id, company_name, job_title, vendor_company, vendor_contact_name, vendor_contact_email, vendor_contact_phone, submitted_rate, notes, submission_date, rtr_document, candidate:candidates(id, full_name, email, phone)'
         : 'id, candidate_id, company_name, job_title, vendor_company, vendor_contact_name, vendor_contact_email, vendor_contact_phone, submitted_rate, notes, submission_date, candidate:candidates(id, full_name, email, phone)';
-      let query = db.from('job_submissions').select(cols).order('submission_date', { ascending: false });
-      if (candidateFilter) query = query.eq('candidate_id', candidateFilter);
-      else query = query.in('candidate_id', ownedIds);
-      return query;
+      const query = db.from('job_submissions')
+        .select(mode === 'linked' ? cols + ',linked:rtr_documents()' : cols)
+        .in('candidate_id', candidateIds)
+        .order('submission_date', { ascending: false });
+      // Include dedicated agreements even when their application has no metadata.
+      return mode === 'linked'
+        ? query.or('rtr_document.not.is.null,notes.like.*RTR_METADATA*,linked.not.is.null')
+        : query;
     };
 
-    let rtrQuery = db
+    const rtrQuery = db
       .from('rtr_documents')
       .select(
         'id, submission_id, candidate_id, vendor_id, filename, mime_type, document_url, rtr_type, rtr_status, rtr_date, expiration_date, vendor_name, vendor_contact_name, vendor_contact_email, vendor_contact_phone, hourly_rate, daily_rate, monthly_rate, annual_rate, currency, notes, follow_up_days, created_at, candidate:candidates(id, full_name, email, phone)'
       )
+      .in('candidate_id', candidateIds)
       .order('rtr_date', { ascending: false });
 
-    if (candidateFilter) rtrQuery = rtrQuery.eq('candidate_id', candidateFilter);
-    else rtrQuery = rtrQuery.in('candidate_id', ownedIds);
-    if (status && status !== 'all') {
-      rtrQuery = rtrQuery.eq('rtr_status', status);
-    }
-
-    const [subOutcome, rtrOutcome] = await Promise.allSettled([buildSubQuery(true), rtrQuery]);
+    const [subOutcome, rtrOutcome] = await Promise.allSettled([buildSubQuery('linked'), rtrQuery]);
 
     let submissions: Array<Record<string, unknown>> = [];
     if (subOutcome.status === 'fulfilled') {
-      const subErr = subOutcome.value.error as { code?: string } | null;
-      if (subErr && (subErr.code === '42703' || subErr.code === 'PGRST204')) {
-        const legacySub = await buildSubQuery(false);
-        if (Array.isArray(legacySub.data)) {
-          submissions = legacySub.data as unknown as Array<Record<string, unknown>>;
-        }
-      } else if (Array.isArray(subOutcome.value.data)) {
-        submissions = subOutcome.value.data as unknown as Array<Record<string, unknown>>;
+      let result = subOutcome.value;
+      if (result.error && ['PGRST200', 'PGRST100', 'PGRST108', 'PGRST205', '42P01'].includes(result.error.code)) {
+        result = await buildSubQuery('json');
       }
+      if (result.error && ['42703', 'PGRST204'].includes(result.error.code)) {
+        result = await buildSubQuery('notes');
+      }
+      if (result.error) throw new CaptureError('Could not load applications.', 500);
+      submissions = (result.data ?? []) as unknown as Array<Record<string, unknown>>;
       for (const sub of submissions) submissionsById.set(sub.id as string, sub);
     } else if (subOutcome.status === 'rejected') {
       console.warn('Submissions read fallback warning:', subOutcome.reason);
@@ -218,13 +202,16 @@ export async function GET(request: Request) {
       }
     }
 
+    const submissionIds = new Set(items.map((item) => item.submission_id));
+    const agreementIds = new Set(items.map((item) => item.id));
+
     // 3. Agreements that only exist as metadata (JSONB rtr_document and/or notes tag) on the application.
     for (const sub of submissions) {
       const rtrRef = mergeSubmissionRtrRef(sub);
       if (!rtrRef) continue;
 
-      const existing = items.find((it) => it.submission_id === sub.id || it.id === rtrRef.id);
-      if (existing) continue;
+      if (submissionIds.has(sub.id) || agreementIds.has(rtrRef.id)) continue;
+      agreementIds.add(rtrRef.id || `sub-${sub.id}`);
 
       const subCand = sub.candidate as { full_name?: string | null } | null;
       items.push({
@@ -257,33 +244,7 @@ export async function GET(request: Request) {
       });
     }
 
-    // Filter by status if requested
-    let filtered = items;
-    if (status && status !== 'all') {
-      filtered = filtered.filter((it) => it.rtr_status === status);
-    }
-
-    // Filter by search keyword
-    if (search) {
-      filtered = filtered.filter((it) => {
-        const cand = it.candidate as { full_name?: string; email?: string } | null;
-        const candName = (cand?.full_name || (it.candidate_name as string) || '').toLowerCase();
-        const candEmail = (cand?.email || '').toLowerCase();
-        const company = String(it.company_name || '').toLowerCase();
-        const role = String(it.job_title || '').toLowerCase();
-        const vendor = String(it.vendor_name || '').toLowerCase();
-        const file = String(it.filename || '').toLowerCase();
-        return (
-          candName.includes(search) ||
-          candEmail.includes(search) ||
-          company.includes(search) ||
-          role.includes(search) ||
-          vendor.includes(search) ||
-          file.includes(search)
-        );
-      });
-    }
-
+    const filtered = filterAgreements(items, status, search);
     return {
       documents: filtered,
       total: filtered.length,
@@ -300,7 +261,6 @@ export async function POST(request: Request) {
     }
     const body: RtrPayload = parsed.data;
     const db = database();
-    const isCandidateUploader = true;
 
     // The uploaded file always wins over the form fields for the document identity.
     // The document is always attached to the request, so the agreement file is stored even when
@@ -322,82 +282,10 @@ export async function POST(request: Request) {
       );
     }
 
-    // Resolve the candidate the agreement belongs to.
-    let targetCandidateId: string | null = body.candidate_id;
-    let resolvedCandidateName: string | null = body.candidate_name?.trim() || null;
-
-    if (isCandidateUploader) {
-      // A candidate always files the agreement against their own record, and that record stays
-      // linked to the account so the agreement shows up in their own applications and RTR list.
-      const owned = await ensureOwnedCandidate(profile, resolvedCandidateName);
-      if (owned) {
-        targetCandidateId = owned.id;
-        resolvedCandidateName = owned.full_name || resolvedCandidateName;
-      }
-    } else if (targetCandidateId) {
-      await candidateAccess(profile, targetCandidateId);
-      const { data: candidate } = await db
-        .from('candidates')
-        .select('id, full_name')
-        .eq('id', targetCandidateId)
-        .maybeSingle();
-      if (candidate) resolvedCandidateName = candidate.full_name;
-    }
-
-    // Staff may file against a candidate that is not linked to an account yet.
-    if (!targetCandidateId && resolvedCandidateName?.trim()) {
-      const trimmedName = resolvedCandidateName.trim();
-      const { data: matchCand } = await db
-        .from('candidates')
-        .select('id, full_name')
-        .ilike('full_name', trimmedName)
-        .limit(1)
-        .maybeSingle();
-
-      if (matchCand) {
-        targetCandidateId = matchCand.id;
-        resolvedCandidateName = matchCand.full_name;
-      } else {
-        // Auto-create candidate record so RTR can be saved without failure
-        const { data: newCand } = await db
-          .from('candidates')
-          .insert({
-            full_name: trimmedName,
-            is_active_bench: true,
-            notes: `Created via RTR Ingestion (${filename})`,
-          })
-          .select('id, full_name')
-          .maybeSingle();
-
-        if (newCand) {
-          targetCandidateId = newCand.id;
-          resolvedCandidateName = newCand.full_name;
-        }
-      }
-    }
-
-    // If still no candidate_id, create dedicated candidate record to avoid mismatching with another candidate
-    if (!targetCandidateId) {
-      const defaultName = resolvedCandidateName?.trim() || 'Independent Consultant';
-      const { data: createdCand } = await db
-        .from('candidates')
-        .insert({
-          full_name: defaultName,
-          is_active_bench: true,
-          notes: `Created via RTR Ingestion (${filename})`,
-        })
-        .select('id, full_name')
-        .maybeSingle();
-
-      if (createdCand) {
-        targetCandidateId = createdCand.id;
-        resolvedCandidateName = createdCand.full_name;
-      }
-    }
-
-    if (!targetCandidateId) {
-      throw new CaptureError('The agreement could not be linked to a candidate record.', 500);
-    }
+    const owned = await ensureOwnedCandidate(profile, body.candidate_name);
+    if (!owned) throw new CaptureError('The agreement could not be linked to a candidate record.', 500);
+    const targetCandidateId = owned.id;
+    const resolvedCandidateName = owned.full_name || body.candidate_name?.trim() || null;
 
     const companyName = body.company_name?.trim() || 'Client';
     const jobTitle = body.job_title?.trim() || 'Consultant';
@@ -434,6 +322,7 @@ export async function POST(request: Request) {
         .from('rtr_documents')
         .select('id')
         .eq('submission_id', targetSubmissionId)
+        .eq('candidate_id', targetCandidateId)
         .limit(1)
         .maybeSingle();
       if (existingDoc?.id) savedId = existingDoc.id as string;
@@ -490,6 +379,7 @@ export async function POST(request: Request) {
         .from('job_submissions')
         .select('id, notes')
         .eq('id', submissionId)
+        .eq('candidate_id', targetCandidateId)
         .maybeSingle();
 
       if (!existingSub) {
@@ -502,13 +392,15 @@ export async function POST(request: Request) {
       let update = await db
         .from('job_submissions')
         .update({ notes: updatedNotes, rtr_document: rtrRef, ...vendorPatch })
-        .eq('id', submissionId);
+        .eq('id', submissionId)
+        .eq('candidate_id', targetCandidateId);
 
       if (update.error && isMissingSchemaError(update.error)) {
         update = await db
           .from('job_submissions')
           .update({ notes: updatedNotes, ...vendorPatch })
-          .eq('id', submissionId);
+          .eq('id', submissionId)
+          .eq('candidate_id', targetCandidateId);
       }
       if (update.error) {
         throw new CaptureError(

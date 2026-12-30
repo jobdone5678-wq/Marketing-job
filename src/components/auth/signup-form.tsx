@@ -23,7 +23,7 @@ import {
 
 function signInDestination() {
   const next = new URLSearchParams(window.location.search).get('next');
-  return extensionConnectNext(next) ?? '/dashboard';
+  return extensionConnectNext(next) ?? '/dashboard/candidates';
 }
 
 function authCallbackUrl() {
@@ -259,7 +259,7 @@ export function SignupForm() {
 
         if (prof.status === 'active') {
           const destination = signInDestination();
-          if (destination === '/dashboard') {
+          if (destination === '/dashboard/candidates') {
             setSuccessMsg('Verification successful! Opening dashboard...');
             router.push(destination);
           } else {
@@ -383,7 +383,7 @@ export function SignupForm() {
         <div className="flex flex-col gap-2 pt-2">
           <Button
             disabled={profileLoading || currentProfile?.status !== 'active'}
-            onClick={() => router.push('/dashboard')}
+            onClick={() => router.push('/dashboard/candidates')}
             className="bg-primary text-primary-foreground flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 text-[13px] font-medium disabled:opacity-50"
           >
             Enter Portal Dashboard
