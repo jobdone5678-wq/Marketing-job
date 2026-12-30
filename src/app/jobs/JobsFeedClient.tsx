@@ -87,7 +87,15 @@ export function JobsFeedClient({
   // Read active filter params from URL
   const activeCategory = searchParams.get('category') || '';
   const activeWorkMode = searchParams.get('work_mode') || '';
-  const activeCountry = searchParams.get('countries') || '';
+  const activeCountriesKey = searchParams.get('countries') || '';
+  const activeCountries = useMemo(
+    () =>
+      activeCountriesKey
+        .split(',')
+        .map((c) => c.trim())
+        .filter(Boolean),
+    [activeCountriesKey]
+  );
   const activeSkill = searchParams.get('skills') || '';
   const activeSeniority = searchParams.get('seniority') || '';
   const activeReality = searchParams.get('reality') || '';
@@ -99,7 +107,21 @@ export function JobsFeedClient({
   const totalPages =
     totalJobsCount === undefined ? null : Math.max(1, Math.ceil(totalJobsCount / pageSize));
 
-  // URL synchronization using transition for zero client jank
+  // URL synchronization using transition for zero client jank.
+  // When no filters remain, push an explicit reset marker (`?all=1`) instead of a
+  // bare path, so the server does not re-apply profile-based defaults and bounce
+  // the user back to the countries they just cleared.
+  const pushParams = useCallback(
+    (next: URLSearchParams) => {
+      next.delete('all');
+      startTransition(() => {
+        const qs = next.toString();
+        router.push(qs ? `${pathname}?${qs}` : `${pathname}?all=1`);
+      });
+    },
+    [pathname, router]
+  );
+
   const updateFilter = useCallback(
     (key: string, value: string) => {
       const next = new URLSearchParams(searchParams.toString());
@@ -109,25 +131,50 @@ export function JobsFeedClient({
         next.delete(key);
       }
       next.delete('page');
-      startTransition(() => {
-        const qs = next.toString();
-        router.push(qs ? `${pathname}?${qs}` : pathname);
-      });
+      pushParams(next);
     },
-    [searchParams, pathname, router]
+    [searchParams, pushParams]
+  );
+
+  // Add or remove a single country from the comma-separated `countries` union.
+  const toggleCountry = useCallback(
+    (code: string) => {
+      const lc = code.toLowerCase();
+      const current = activeCountries.map((c) => c.toLowerCase());
+      const nextList = current.includes(lc)
+        ? current.filter((c) => c !== lc)
+        : [...current, lc];
+      const next = new URLSearchParams(searchParams.toString());
+      if (nextList.length) {
+        next.set('countries', nextList.join(','));
+      } else {
+        next.delete('countries');
+      }
+      next.delete('page');
+      pushParams(next);
+    },
+    [activeCountries, searchParams, pushParams]
   );
 
   const removeFilter = useCallback(
     (key: string) => {
       const next = new URLSearchParams(searchParams.toString());
-      next.delete(key);
+      if (key.startsWith('countries:')) {
+        // Per-country chip removal: drop just that one code from the union.
+        const code = key.slice('countries:'.length).toLowerCase();
+        const nextList = activeCountries.filter((c) => c.toLowerCase() !== code);
+        if (nextList.length) {
+          next.set('countries', nextList.join(','));
+        } else {
+          next.delete('countries');
+        }
+      } else {
+        next.delete(key);
+      }
       next.delete('page');
-      startTransition(() => {
-        const qs = next.toString();
-        router.push(qs ? `${pathname}?${qs}` : pathname);
-      });
+      pushParams(next);
     },
-    [searchParams, pathname, router]
+    [searchParams, activeCountries, pushParams]
   );
 
   const clearAllFilters = useCallback(() => {
@@ -146,12 +193,9 @@ export function JobsFeedClient({
       } else {
         next.delete('page');
       }
-      startTransition(() => {
-        const qs = next.toString();
-        router.push(qs ? `${pathname}?${qs}` : pathname);
-      });
+      pushParams(next);
     },
-    [searchParams, pathname, router]
+    [searchParams, pushParams]
   );
 
   // Client-side filtering for Posted date window if applied
@@ -186,10 +230,10 @@ export function JobsFeedClient({
           label:
             activeWorkMode === 'remote' ? 'Remote' : activeWorkMode === 'hybrid' ? 'Hybrid' : 'Onsite',
         },
-        activeCountry && {
-          key: 'countries',
-          label: `${getCountryFlag(activeCountry)} ${getCountryName(activeCountry)}`,
-        },
+        ...activeCountries.map((code) => ({
+          key: `countries:${code}`,
+          label: `${getCountryFlag(code)} ${getCountryName(code)}`,
+        })),
         activeSkill && { key: 'skills', label: `Skill: ${activeSkill}` },
         activeSeniority && { key: 'seniority', label: `Seniority: ${activeSeniority}` },
         activeReality && { key: 'reality', label: 'Fresh only' },
@@ -211,7 +255,7 @@ export function JobsFeedClient({
       activeQuery,
       activeCategory,
       activeWorkMode,
-      activeCountry,
+      activeCountries,
       activeSkill,
       activeSeniority,
       activeReality,
@@ -239,10 +283,11 @@ export function JobsFeedClient({
           activeQuery={activeQuery}
           activeCategory={activeCategory}
           activeWorkMode={activeWorkMode}
-          activeCountry={activeCountry}
+          activeCountries={activeCountries}
           activeReality={activeReality}
           activeSkill={activeSkill}
           onUpdateFilter={updateFilter}
+          onToggleCountry={toggleCountry}
           onRemoveFilter={removeFilter}
         />
 
@@ -280,9 +325,9 @@ export function JobsFeedClient({
         {viewMode === 'map' && (
           <JobsMapGrid
             countryCounts={facets?.facets?.countries || {}}
-            activeCountry={activeCountry}
+            activeCountries={activeCountries}
             onSelectCountry={(code) => {
-              updateFilter('countries', activeCountry.toLowerCase() === code.toLowerCase() ? '' : code);
+              toggleCountry(code);
               setViewMode('list');
             }}
             onExitMap={() => setViewMode('list')}

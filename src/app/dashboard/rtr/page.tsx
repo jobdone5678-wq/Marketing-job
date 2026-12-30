@@ -31,6 +31,7 @@ import {
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
 import { filterAgreements } from '@/lib/submissions/rtr-metadata';
+import { PushNotificationToggle } from '@/components/rtr/PushNotificationToggle';
 import { toIsoDate } from '@/lib/submissions/rtr-dates';
 
 const MAX_DOCUMENT_BYTES = 4 * 1024 * 1024;
@@ -368,6 +369,8 @@ export default function RTRManagementPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <PushNotificationToggle />
+
           <Button
             variant="outline"
             size="sm"
@@ -918,7 +921,8 @@ export default function RTRManagementPage() {
                   <option value="7">Every 7 days</option>
                 </select>
                 <p className="text-muted-foreground text-[11px]">
-                  Get notified to follow up on this RTR at the chosen interval.
+                  Get reminded to follow up on this RTR at the chosen interval — by email and
+                  browser notification. Use “Enable reminders” above to turn on browser push.
                 </p>
               </div>
 

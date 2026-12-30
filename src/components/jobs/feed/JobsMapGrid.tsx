@@ -4,17 +4,18 @@ import { getCountryFlag, getCountryName, formatCount } from '@/lib/jobs/nextkinh
 
 interface JobsMapGridProps {
   countryCounts: Record<string, number>;
-  activeCountry: string;
+  activeCountries: string[];
   onSelectCountry: (code: string) => void;
   onExitMap: () => void;
 }
 
 export function JobsMapGrid({
   countryCounts,
-  activeCountry,
+  activeCountries,
   onSelectCountry,
   onExitMap,
 }: JobsMapGridProps) {
+  const activeSet = new Set(activeCountries.map((c) => c.toLowerCase()));
   return (
     <div className="flex flex-col gap-4 rounded-2xl border border-neutral-200 bg-white p-6 shadow-xs dark:border-neutral-800 dark:bg-neutral-900">
       <div className="flex items-center justify-between">
@@ -39,7 +40,7 @@ export function JobsMapGrid({
         {Object.entries(countryCounts)
           .slice(0, 16)
           .map(([code, count]) => {
-            const isSelected = activeCountry.toLowerCase() === code.toLowerCase();
+            const isSelected = activeSet.has(code.toLowerCase());
             return (
               <button
                 key={code}
