@@ -1,4 +1,4 @@
-import type { Candidate } from '@/types/database';
+import type { CandidateOption } from '@/lib/candidate/candidates';
 
 function cleanCandidateQuery(value: string): string {
   return value
@@ -9,8 +9,8 @@ function cleanCandidateQuery(value: string): string {
 
 export function findCandidateMatch(
   extractedName: string | null | undefined,
-  list: Candidate[]
-): Candidate | null {
+  list: CandidateOption[]
+): CandidateOption | null {
   if (!extractedName?.trim() || !list.length) return null;
   const query = cleanCandidateQuery(extractedName);
   if (!query) return null;
@@ -28,7 +28,7 @@ export function findCandidateMatch(
   const qWords = query.split(/\s+/).filter((w) => w.length > 1);
   if (qWords.length === 0) return null;
 
-  let bestCand: Candidate | null = null;
+  let bestCand: CandidateOption | null = null;
   let maxMatchedWords = 0;
 
   for (const candidate of list) {

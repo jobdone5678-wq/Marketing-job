@@ -29,9 +29,8 @@ import {
   DialogDescription,
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
-import { getCandidates } from '@/lib/candidate/candidates';
+import { filterAgreements } from '@/lib/submissions/rtr-metadata';
 import { toIsoDate } from '@/lib/submissions/rtr-dates';
-import type { Candidate } from '@/types/database';
 
 const MAX_DOCUMENT_BYTES = 4 * 1024 * 1024;
 
@@ -87,8 +86,7 @@ interface RTRItem {
 }
 
 export default function RTRManagementPage() {
-  const [documents, setDocuments] = React.useState<RTRItem[]>([]);
-  const [candidates, setCandidates] = React.useState<Candidate[]>([]);
+  const [agreements, setAgreements] = React.useState<RTRItem[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [search, setSearch] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState<string>('all');
@@ -103,34 +101,38 @@ export default function RTRManagementPage() {
   const [saving, setSaving] = React.useState(false);
   const [ocrFile, setOcrFile] = React.useState<File | null>(null);
   const [extractedData, setExtractedData] = React.useState<Partial<RTRItem>>({});
-  const [selectedCandidateId, setSelectedCandidateId] = React.useState<string>('');
   const [ocrReviewNotice, setOcrReviewNotice] = React.useState<OcrReviewNotice | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
+  const documents = React.useMemo(
+    () => filterAgreements(agreements, statusFilter, search),
+    [agreements, statusFilter, search]
+  );
+  const pending = React.useRef<AbortController | null>(null);
   const fetchRtrDocuments = React.useCallback(async () => {
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    const { signal } = controller;
     setLoading(true);
     try {
-      const res = await fetch(
-        `/api/rtr?status=${statusFilter}&search=${encodeURIComponent(search)}`,
-        {
-          cache: 'no-store',
-        }
-      );
+      const res = await fetch('/api/rtr', { cache: 'no-store', signal });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to load RTR documents.');
-      setDocuments(data.documents || []);
+      if (!signal.aborted) setAgreements(data.documents || []);
     } catch {
-      // Keep the current records if the refresh fails.
+      if (!signal.aborted) toast.error('Failed to load RTR documents.');
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, [statusFilter, search]);
+  }, []);
 
   React.useEffect(() => {
-    void Promise.resolve().then(() => fetchRtrDocuments());
-    void getCandidates()
-      .then(setCandidates)
-      .catch((e) => console.warn('Candidates load error:', e));
+    const timer = setTimeout(fetchRtrDocuments, 0);
+    return () => {
+      clearTimeout(timer);
+      pending.current?.abort();
+    };
   }, [fetchRtrDocuments]);
 
   // Handle OCR File Upload & Extraction
@@ -149,7 +151,6 @@ export default function RTRManagementPage() {
     try {
       const formData = new FormData();
       formData.set('file', file);
-      if (selectedCandidateId) formData.set('candidateId', selectedCandidateId);
 
       const res = await fetch('/api/rtr/ocr', {
         method: 'POST',
@@ -198,14 +199,6 @@ export default function RTRManagementPage() {
         notes: ext.notes || '',
       });
 
-      // Try matching candidate by extracted name
-      if (ext.candidate_name) {
-        const found = candidates.find((c) =>
-          c.full_name.toLowerCase().includes(ext.candidate_name.toLowerCase())
-        );
-        if (found) setSelectedCandidateId(found.id);
-      }
-
       if (json.manual_review || json.extraction_status === 'partial') {
         const readableMissing = missingFields
           .map((field: string) => OCR_REVIEW_FIELD_LABELS[field] || field)
@@ -248,7 +241,6 @@ export default function RTRManagementPage() {
       const payload = {
         ...extractedData,
         filename: extractedData.filename || (ocrFile ? ocrFile.name : undefined),
-        candidate_id: selectedCandidateId || null,
         candidate_name: extractedData.candidate_name || undefined,
         rtr_date: toIsoDate(extractedData.rtr_date) || new Date().toISOString().slice(0, 10),
         expiration_date: toIsoDate(extractedData.expiration_date) || null,
@@ -848,6 +840,9 @@ export default function RTRManagementPage() {
                   }
                   className="border-border bg-background h-9 w-full rounded-[10px] border px-3 text-[13px]"
                 >
+                  <option value="vendor_rtr">Vendor RTR</option>
+                  <option value="client_rtr">Client RTR</option>
+                  <option value="direct_rtr">Direct RTR</option>
                   <option value="w2">W2</option>
                   <option value="c2c">C2C</option>
                   <option value="full_time">Full Time</option>

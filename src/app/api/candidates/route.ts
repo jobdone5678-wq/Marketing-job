@@ -79,19 +79,20 @@ export async function GET(request: Request) {
     const offset = page * limit;
     const countParam = url.searchParams.get('count');
     const countOption = countParam === 'none' ? {} : { count: 'exact' as const };
+    const optionsOnly = url.searchParams.get('view') === 'options';
     let query = database()
       .from('candidates')
-      .select(candidateColumns, countOption)
+      .select(optionsOnly ? 'id,full_name,visa_status' : candidateColumns, countOption)
       .order('created_at', { ascending: false })
       .order('id')
-      .range(offset, offset + limit - 1);
-    query = query.or(`user_id.eq.${profile.id},email.eq.${profile.email}`);
+      .range(offset, offset + limit - (countParam === 'none' ? 0 : 1));
+    query = optionsOnly ? query.eq('user_id', profile.id) : query.or(`user_id.eq.${profile.id},email.eq.${profile.email}`);
     const { data, error, count } = await query;
     checkDb(error);
     return {
-      candidates: data,
+      candidates: data?.slice(0, limit),
       total: count || 0,
-      hasMore: (page + 1) * limit < (count || 0),
+      hasMore: countParam === 'none' ? (data?.length ?? 0) > limit : offset + limit < (count || 0),
       role: profile.role,
     };
   });

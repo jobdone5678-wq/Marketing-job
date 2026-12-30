@@ -13,6 +13,32 @@ const RTR_METADATA_TAG = /<!--\s*RTR_METADATA:\s*([\s\S]*?)\s*-->/;
 
 export type RtrMetadata = Record<string, unknown>;
 
+export function filterAgreements<T extends {
+  rtr_status?: unknown;
+  candidate?: unknown;
+  candidate_name?: unknown;
+  company_name?: unknown;
+  job_title?: unknown;
+  vendor_name?: unknown;
+  filename?: unknown;
+}>(items: T[], status: string | null, term: string | null): T[] {
+  const search = (term || '').replace(/[%_,()'"\\:]/g, ' ').trim().toLowerCase();
+  if (!search && (!status || status === 'all')) return items;
+  return items.filter((item) => {
+    if (status && status !== 'all' && item.rtr_status !== status) return false;
+    if (!search) return true;
+    const candidate = item.candidate as { full_name?: string; email?: string } | null;
+    return [
+      candidate?.full_name || item.candidate_name,
+      candidate?.email,
+      item.company_name,
+      item.job_title,
+      item.vendor_name,
+      item.filename,
+    ].some((value) => String(value ?? '').toLowerCase().includes(search));
+  });
+}
+
 export function buildRtrMetadataTag(metadata: RtrMetadata): string {
   return `<!-- RTR_METADATA: ${JSON.stringify(metadata)} -->`;
 }

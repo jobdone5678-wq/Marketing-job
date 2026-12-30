@@ -3,10 +3,9 @@
 import { useEffect, useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { getCandidates } from '@/lib/candidate/candidates';
+import { getCandidateOptions, type CandidateOption } from '@/lib/candidate/candidates';
 import { createSubmission, updateSubmission, checkDuplicate } from '@/lib/submissions/submissions';
 import type {
-  Candidate,
   JobSubmission,
   JobSubmissionFormData,
   SubmissionStatus,
@@ -64,7 +63,7 @@ export function SubmissionForm({
   onSuccess?: (s: JobSubmission) => void;
 }) {
   const router = useRouter();
-  const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [candidates, setCandidates] = useState<CandidateOption[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [duplicate, setDuplicate] = useState(false);
@@ -93,7 +92,7 @@ export function SubmissionForm({
   }));
 
   useEffect(() => {
-    void getCandidates()
+    void getCandidateOptions()
       .then(setCandidates)
       .catch((e) => setError(e.message));
   }, []);

@@ -1,6 +1,8 @@
 import type { Metadata } from 'next';
 import { Suspense } from 'react';
 import { after } from 'next/server';
+import { redirect } from 'next/navigation';
+import { ALL_ROLES } from '@/lib/profile/roles-data';
 import { searchNextkinhrJobs, getNextkinhrFacets } from '@/lib/jobs/nextkinhr-api';
 import { JobsFeedClient } from '@/app/jobs/JobsFeedClient';
 import { JobsFeedSkeleton } from '@/components/jobs/feed/JobsFeedSkeleton';
@@ -8,6 +10,9 @@ import { requireProfile } from '@/lib/auth/require-profile';
 import { database } from '@/lib/db/admin';
 import { candidateJobApplications } from '@/lib/jobs/applications';
 import { getJobDiscoveryStatusMap } from '@/lib/recruiter-outreach/contact-repository';
+import {
+  drainPendingDiscoveryForWorkspace,
+  registerJobsForDiscovery,
 } from '@/lib/recruiter-outreach/queue-service';
 import type { JobDiscoveryStatus } from '@/lib/recruiter-outreach/types';
 
@@ -42,7 +47,7 @@ export default async function DashboardJobsPage({ searchParams }: PageProps) {
   if (typeof params.sort === 'string' && params.sort) urlParams.set('sort', params.sort);
 
   let candidateResume: { text: string; skills: string[] } | null = null;
-  let appliedKeys: string[] = [];
+  let candidateId: string | null = null;
   let activeProfileId: string | null = null;
 
   try {
@@ -57,8 +62,7 @@ export default async function DashboardJobsPage({ searchParams }: PageProps) {
         .maybeSingle();
 
       if (candidate) {
-        const { appliedKeys: keys } = await candidateJobApplications(candidate.id);
-        appliedKeys = Array.from(keys.urls);
+        candidateId = candidate.id;
         const facts = (candidate.confirmed_facts || {}) as Record<string, any>;
         const text = String(facts.raw_text || facts.resume_text || '');
         const skillsList: string[] = Array.isArray(facts.skills)
@@ -138,10 +142,12 @@ export default async function DashboardJobsPage({ searchParams }: PageProps) {
     // Unauthenticated or guest view fallback
   }
 
-  const [initial, facets] = await Promise.all([
+  const [initial, facets, applications] = await Promise.all([
     searchNextkinhrJobs(urlParams, pageSize, offset),
     getNextkinhrFacets(),
+    candidateId ? candidateJobApplications(candidateId).catch(() => null) : null,
   ]);
+  const appliedKeys = applications ? Array.from(applications.appliedKeys.urls) : [];
 
   let discoveryStatuses: Record<string, { status: JobDiscoveryStatus; contactCount: number }> = {};
   if (activeProfileId && initial?.items?.length) {

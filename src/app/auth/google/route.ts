@@ -10,7 +10,7 @@ import {
 
 export async function GET(request: Request) {
   const { searchParams, origin, protocol } = new URL(request.url);
-  const next = searchParams.get('next') ?? '/dashboard';
+  const next = searchParams.get('next') ?? '/dashboard/candidates';
   try {
     const cookieStore = await cookies();
     // The signed intent proves this callback belongs to a registration this server started.

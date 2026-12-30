@@ -1,42 +1,17 @@
 import { api } from '@/lib/shared/api-client';
 import type { Candidate } from '@/types/database';
 
-let candidatesCache: { data: Candidate[]; timestamp: number } | null = null;
-let inFlightRequest: Promise<Candidate[]> | null = null;
-const CACHE_TTL_MS = 15000; // 15 seconds cache
+export type CandidateOption = Pick<Candidate, 'id' | 'full_name' | 'visa_status'>;
 
-export function invalidateCandidatesCache() {
-  candidatesCache = null;
-  inFlightRequest = null;
-}
-
-export async function getCandidates(forceRefresh = false): Promise<Candidate[]> {
-  const now = Date.now();
-  if (!forceRefresh && candidatesCache && now - candidatesCache.timestamp < CACHE_TTL_MS) {
-    return candidatesCache.data;
+export async function getCandidateOptions(): Promise<CandidateOption[]> {
+  const options: CandidateOption[] = [];
+  for (let page = 0; ; page++) {
+    const data = await api<{ candidates: CandidateOption[]; hasMore: boolean }>(
+      `/api/candidates?view=options&page=${page}&limit=500&count=none`
+    );
+    options.push(...data.candidates);
+    if (!data.hasMore) return options;
   }
-  if (!forceRefresh && inFlightRequest) {
-    return inFlightRequest;
-  }
-
-  inFlightRequest = (async () => {
-    let page = 0;
-    const result: Candidate[] = [];
-    for (;;) {
-      const data = await api<{ candidates: Candidate[]; hasMore: boolean }>(
-        `/api/candidates?page=${page}&limit=500&count=none`
-      );
-      result.push(...data.candidates);
-      if (!data.hasMore) break;
-      page++;
-    }
-    candidatesCache = { data: result, timestamp: Date.now() };
-    return result;
-  })().finally(() => {
-    inFlightRequest = null;
-  });
-
-  return inFlightRequest;
 }
 
 export async function getCandidateById(id: string) {

@@ -51,9 +51,9 @@ export async function ensureSessionProfile(
   return data as UserProfile;
 }
 
-export function authDestination(profile: UserProfile, next = '/dashboard'): string {
+export function authDestination(profile: UserProfile, next = '/dashboard/candidates'): string {
   if (profile.status !== 'active') return '/';
   return next.startsWith('/') && !next.startsWith('//') && !next.includes('\\')
     ? next
-    : '/dashboard';
+    : '/dashboard/candidates';
 }

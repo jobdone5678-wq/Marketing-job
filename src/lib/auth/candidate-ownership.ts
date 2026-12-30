@@ -15,7 +15,7 @@ export async function ownedCandidates(profile: UserProfile): Promise<OwnedCandid
   const [userResult, emailResult] = await Promise.all([
     db.from('candidates').select('id, full_name, user_id, email').eq('user_id', profile.id),
     profile.email
-      ? db.from('candidates').select('id, full_name, user_id, email').eq('email', profile.email)
+      ? db.from('candidates').select('id, full_name, user_id, email').eq('email', profile.email).is('user_id', null)
       : Promise.resolve({ data: null, error: null }),
   ]);
   checkDb(userResult.error);

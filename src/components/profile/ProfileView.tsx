@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import dynamic from 'next/dynamic';
 import { toast } from 'sonner';
 import {
   User,
@@ -67,8 +68,6 @@ import type {
 } from '@/lib/profile/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { AiProviderSettings } from '@/components/candidate/ai-provider-settings';
-import { DemographicPreferencesSection } from '@/components/profile/DemographicPreferencesSection';
 import type { DemographicPreferences } from '@/lib/profile/demographic-preferences';
 import {
   Chip,
@@ -81,6 +80,15 @@ import {
   selectClass,
   textareaClass,
 } from '@/components/profile/profile-ui';
+
+const AiProviderSettings = dynamic(
+  () => import('@/components/candidate/ai-provider-settings').then((m) => m.AiProviderSettings),
+  { loading: () => <p role="status">Loading AI settings…</p> }
+);
+const DemographicPreferencesSection = dynamic(
+  () => import('@/components/profile/DemographicPreferencesSection').then((m) => m.DemographicPreferencesSection),
+  { loading: () => <p role="status">Loading preferences…</p> }
+);
 
 const LANGUAGE_FLAG_MAP: Record<string, string> = {
   English: 'gb',

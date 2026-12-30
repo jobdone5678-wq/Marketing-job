@@ -82,6 +82,34 @@ test('only an owned mailbox reaches the sync claim, and an unavailable owned mai
   assert.deepEqual(claimed, [mailbox.id]);
 });
 
+test('candidate options only read owned dropdown fields and detect another page without a count', async () => {
+  const rows = [{ id: 'a' }, { id: 'b' }];
+  const db = {
+    from(table) { assert.equal(table, 'candidates'); return this; },
+    select(columns, options) {
+      assert.equal(columns, 'id,full_name,visa_status');
+      assert.equal(options.count, undefined);
+      return this;
+    },
+    order() { return this; },
+    range(start, end) { assert.equal(start, 0); assert.equal(end, 1); return this; },
+    eq(column, value) {
+      assert.equal(column, 'user_id');
+      assert.equal(value, 'owner');
+      return { data: rows, error: null };
+    },
+  };
+  const { GET } = loadRouteModule('src/app/api/candidates/route', {
+    '@/lib/http/protected-route': { protectedRoute: (_, handler) => handler({ id: 'owner' }) },
+    '@/lib/db/admin': { database: () => db, checkDb, CaptureError },
+    '@/lib/candidate/candidate-input': {},
+    '@/lib/shared/rate-limit': { checkRateLimit: () => ({ allowed: true }) },
+  });
+  const page = await GET(new Request('https://example.test/api/candidates?view=options&count=none&limit=1'));
+  assert.equal(page.hasMore, true);
+  assert.deepEqual(page.candidates, [rows[0]]);
+});
+
 test('GET /api/candidates rejects non-integer or non-positive limit with 400', async () => {
   const { GET } = loadRouteModule('src/app/api/candidates/route', {
     '@/lib/http/protected-route': {

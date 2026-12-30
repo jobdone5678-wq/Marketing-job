@@ -31,12 +31,9 @@ const optionalRate = z.preprocess((value) => {
   return value;
 }, z.string().nullable().optional());
 
-const VALID_RTR_TYPES = new Set(['vendor_rtr', 'client_rtr', 'direct_rtr', 'w2', 'c2c', 'full_time']);
-const rtrTypeSchema = z.preprocess((value) => {
-  if (typeof value !== 'string') return 'w2';
-  const normalized = value.trim().toLowerCase();
-  return VALID_RTR_TYPES.has(normalized) ? normalized : 'w2';
-}, z.enum(['vendor_rtr', 'client_rtr', 'direct_rtr', 'w2', 'c2c', 'full_time']));
+const rtrTypeSchema = z.string().trim().toLowerCase()
+  .pipe(z.enum(['vendor_rtr', 'client_rtr', 'direct_rtr', 'w2', 'c2c', 'full_time']))
+  .catch('vendor_rtr');
 
 const rtrStatusSchema = z.preprocess((value) => {
   if (typeof value !== 'string') return 'received';

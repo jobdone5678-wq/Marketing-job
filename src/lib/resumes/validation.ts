@@ -1,5 +1,4 @@
 import { strFromU8, unzipSync, zipSync } from 'fflate';
-import mammoth from 'mammoth';
 
 // Only these controlled validation messages may be shown to an uploader.
 export class ResumeReadError extends Error {}
@@ -296,6 +295,7 @@ export async function readResume(raw: Buffer, filename: string): Promise<ReadRes
         '[Content_Types].xml': entries['[Content_Types].xml'],
         'word/document.xml': entries['word/document.xml'],
       };
+      const { default: mammoth } = await import('mammoth');
       const { value: bodyText } = await mammoth.extractRawText({
         buffer: Buffer.from(zipSync(coreDocEntries)),
       });

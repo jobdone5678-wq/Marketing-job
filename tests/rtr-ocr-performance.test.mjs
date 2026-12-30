@@ -3,7 +3,17 @@ import test from 'node:test';
 import { z } from 'zod';
 import { loadRouteModule } from './helpers/module-loader.mjs';
 import { toIsoDate, todayIsoDate } from '../src/lib/submissions/rtr-dates.ts';
-import { buildRtrMetadataTag, parseRtrMetadata, stripRtrMetadata } from '../src/lib/submissions/rtr-metadata.ts';
+import { filterAgreements, buildRtrMetadataTag, parseRtrMetadata, stripRtrMetadata } from '../src/lib/submissions/rtr-metadata.ts';
+
+test('agreement filtering combines status, candidate and legacy metadata without mutating the list', () => {
+  const rows = [
+    { rtr_status: 'signed', candidate: { email: 'A@example.test' } },
+    { rtr_status: 'received', candidate_name: 'Jane', vendor_name: 'Example' },
+  ];
+  assert.deepEqual(filterAgreements(rows, 'signed', ' EXAMPLE '), [rows[0]]);
+  assert.deepEqual(filterAgreements(rows, 'all', 'jane'), [rows[1]]);
+  assert.equal(filterAgreements(rows, null, null), rows);
+});
 
 const sample = [
   'RIGHT TO REPRESENT (RTR) AGREEMENT',
@@ -375,7 +385,7 @@ test('DELETE /api/rtr/[id] delegates to atomic delete_rtr_agreement RPC across P
         },
       },
       '@/lib/resumes/repository': { candidateAccess: async () => {} },
-      '@/lib/submissions/rtr-metadata': { buildRtrMetadataTag, parseRtrMetadata, stripRtrMetadata },
+      '@/lib/submissions/rtr-metadata': { filterAgreements, buildRtrMetadataTag, parseRtrMetadata, stripRtrMetadata },
       '@/lib/submissions/rtr-id': { sanitizeRtrId: (id) => id },
       zod: { z },
     });
@@ -567,6 +577,7 @@ test('JSONB-only RTR agreement: PATCH preserves agreement UUID and untouched fie
         delete() { mode = 'delete'; return this; },
         update(patch) { mode = 'update'; updatePatch = patch; return this; },
         eq(col, val) { filters[col] = val; return this; },
+        or() { return this; },
         in(col, vals) { filters[`${col}_in`] = vals; return this; },
         ilike(_col, pat) { ilikeVal = pat.replace(/%/g, ''); return this; },
         contains(col, val) { containsFilter = { col, val }; return this; },
@@ -637,7 +648,7 @@ test('JSONB-only RTR agreement: PATCH preserves agreement UUID and untouched fie
     '@/lib/resumes/repository': { candidateAccess: async () => {} },
     '@/lib/auth/candidate-ownership': { ownedCandidates: async () => [{ id: candId }] },
     '@/lib/submissions/rtr-dates': { toIsoDate, todayIsoDate },
-    '@/lib/submissions/rtr-metadata': { buildRtrMetadataTag, parseRtrMetadata, stripRtrMetadata },
+    '@/lib/submissions/rtr-metadata': { filterAgreements, buildRtrMetadataTag, parseRtrMetadata, stripRtrMetadata },
     '@/lib/submissions/rtr-id': { sanitizeRtrId: (id) => id },
     zod: { z },
   };
@@ -679,6 +690,8 @@ test('JSONB-only RTR agreement: PATCH preserves agreement UUID and untouched fie
   assert.equal(document.hourly_rate, '95');
   assert.equal(document.representation_clause, '30 days exclusive representation.');
 
+  const foreign = await LIST(new Request('https://example.test/api/rtr?candidateId=other'));
+  assert.deepEqual(await foreign.json(), { documents: [], total: 0 });
   const listJson = await (await LIST(new Request('https://example.test/api/rtr'))).json();
   assert.equal(listJson.documents.length, 1);
   assert.equal(listJson.documents[0].id, rtrMetaId);
