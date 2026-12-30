@@ -5,6 +5,7 @@ import {
   FileSignature,
   Upload,
   RefreshCw,
+  Loader2,
   Search,
   CheckCircle2,
   Clock,
@@ -103,6 +104,16 @@ export default function RTRManagementPage() {
   const [extractedData, setExtractedData] = React.useState<Partial<RTRItem>>({});
   const [ocrReviewNotice, setOcrReviewNotice] = React.useState<OcrReviewNotice | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
+  const scan = React.useRef<AbortController | null>(null);
+
+  function closeUpload() {
+    scan.current?.abort();
+    setUploadingOcr(false);
+    setOcrModalOpen(false);
+    setOcrReviewNotice(null);
+    setOcrFile(null);
+    setExtractedData({});
+  }
 
   const documents = React.useMemo(
     () => filterAgreements(agreements, statusFilter, search),
@@ -132,18 +143,21 @@ export default function RTRManagementPage() {
     return () => {
       clearTimeout(timer);
       pending.current?.abort();
+      scan.current?.abort();
     };
   }, [fetchRtrDocuments]);
 
   // Handle OCR File Upload & Extraction
   async function handleOcrUpload(file: File) {
-    if (uploadingOcr) return;
+    if (uploadingOcr || saving) return;
     if (file.size > MAX_DOCUMENT_BYTES) {
       toast.error('That document is larger than 4 MB.', {
         description: 'Upload a compressed PDF or a lower resolution scan and try again.',
       });
       return;
     }
+    const controller = new AbortController();
+    scan.current = controller;
     setOcrFile(file);
     setExtractedData({ filename: file.name, mime_type: file.type });
     setOcrReviewNotice(null);
@@ -155,9 +169,11 @@ export default function RTRManagementPage() {
       const res = await fetch('/api/rtr/ocr', {
         method: 'POST',
         body: formData,
+        signal: controller.signal,
       });
 
       const json = await res.json();
+      if (controller.signal.aborted) return;
       const missingFields = Array.isArray(json.missing_fields)
         ? json.missing_fields.filter((item: unknown): item is string => typeof item === 'string')
         : [];
@@ -219,16 +235,24 @@ export default function RTRManagementPage() {
         toast.success('Document scanned! Review the extracted fields below.');
       }
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : 'OCR processing failed.');
+      if (controller.signal.aborted) return;
+      setOcrReviewNotice({
+        mode: 'unmatched',
+        message: err instanceof Error ? err.message : 'OCR processing failed.',
+        missingFields: [],
+      });
     } finally {
-      setUploadingOcr(false);
+      if (scan.current === controller) {
+        scan.current = null;
+        setUploadingOcr(false);
+      }
     }
   }
 
   // Save Extracted / Form Data
   async function handleSaveRtr(e: React.FormEvent) {
     e.preventDefault();
-    if (saving) return;
+    if (saving || uploadingOcr) return;
     // Recruiter email is validated only when provided
     const recruiterEmail = (extractedData.vendor_contact_email || '').trim();
     if (recruiterEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(recruiterEmail)) {
@@ -262,10 +286,7 @@ export default function RTRManagementPage() {
       if (!res.ok) throw new Error(json.error || 'Failed to save RTR document.');
 
       toast.success('RTR record saved successfully!');
-      setOcrModalOpen(false);
-      setExtractedData({});
-      setOcrFile(null);
-      setOcrReviewNotice(null);
+      closeUpload();
       void fetchRtrDocuments();
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : 'Save error');
@@ -655,7 +676,7 @@ export default function RTRManagementPage() {
       </div>
 
       {/* OCR Extraction / Upload Modal */}
-      <Dialog open={ocrModalOpen} onOpenChange={setOcrModalOpen}>
+      <Dialog open={ocrModalOpen} onOpenChange={(open) => { if (!open && !saving) closeUpload(); }}>
         <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
           <DialogHeader>
             <div className="text-primary flex items-center gap-2 text-[13px] font-medium">
@@ -669,55 +690,54 @@ export default function RTRManagementPage() {
             </DialogDescription>
           </DialogHeader>
 
-          {/* Upload Dropzone */}
-          <div
-            onClick={() => {
-              if (fileInputRef.current) {
-                fileInputRef.current.value = '';
-                fileInputRef.current.click();
-              }
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".png,.jpg,.jpeg,.webp,.pdf"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) void handleOcrUpload(file);
             }}
-            className="border-border/80 hover:border-primary/60 bg-muted/20 hover:bg-muted/30 cursor-pointer space-y-2 rounded-[12px] border-2 border-dashed p-6 text-center transition-colors"
+          />
+          <div
+            className="border-border/80 bg-muted/20 rounded-xl border-2 border-dashed text-center"
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={(event) => {
+              event.preventDefault();
+              const file = event.dataTransfer.files[0];
+              if (file) void handleOcrUpload(file);
+            }}
           >
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".png,.jpg,.jpeg,.webp,.pdf"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void handleOcrUpload(file);
-              }}
-            />
             {uploadingOcr ? (
-              <div className="space-y-2 py-4">
-                <RefreshCw className="text-primary mx-auto size-6 animate-spin" />
-                <p className="text-foreground text-[13px] font-medium">
-                  Scanning image & running OCR field extraction...
-                </p>
-                <p className="text-muted-foreground text-[11px]">
-                  Analyzing candidate name, client, rates, and exclusivity terms
-                </p>
-              </div>
-            ) : ocrFile ? (
-              <div className="space-y-1 py-2">
-                <FileCheckIcon className="mx-auto size-6 text-primary" />
-                <p className="text-foreground text-[13px] font-medium">{ocrFile.name}</p>
-                <p className="text-muted-foreground text-[11px]">
-                  Click to upload a different file
-                </p>
+              <div role="status" className="text-primary space-y-2 px-6 py-7">
+                <Loader2 aria-hidden="true" className="mx-auto size-8 animate-spin" />
+                <p className="text-sm font-medium">Reading your agreement…</p>
+                <progress aria-label="Scanning agreement" className="h-2 w-56 max-w-full accent-current" />
+                <p className="text-muted-foreground truncate text-xs">{ocrFile?.name}</p>
               </div>
             ) : (
-              <div className="space-y-1.5 py-4">
-                <Upload className="text-muted-foreground mx-auto size-6" />
-                <p className="text-foreground text-[13px] font-medium">
-                  Click or drag RTR image or PDF here
-                </p>
-                <p className="text-muted-foreground text-[11px]">
-                  Supports screenshots, scanned agreements, and digital letters (PNG, JPG, PDF up to
-                  4MB)
-                </p>
-              </div>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => fileInputRef.current?.click()}
+                className="hover:bg-muted/50 block w-full cursor-pointer space-y-1 rounded-xl px-6 py-7"
+              >
+                {ocrReviewNotice?.mode === 'unmatched' ? (
+                  <AlertCircle className="mx-auto size-6 text-amber-600" />
+                ) : ocrFile ? (
+                  <FileCheckIcon className="text-primary mx-auto size-6" />
+                ) : (
+                  <Upload className="text-muted-foreground mx-auto size-6" />
+                )}
+                <span className="block truncate text-[13px] font-medium">
+                  {ocrFile?.name || 'Choose or drop an agreement here'}
+                </span>
+                <span className="text-muted-foreground block text-xs">
+                  {ocrFile ? 'Choose another file' : 'PNG, JPEG, WebP or PDF up to 4 MB'}
+                </span>
+              </button>
             )}
           </div>
 
@@ -732,14 +752,20 @@ export default function RTRManagementPage() {
                 <div className="space-y-1">
                   <div className="font-medium">
                     {ocrReviewNotice.mode === 'unmatched'
-                      ? 'Manual Entry Required — No Agreement Terms Verified'
-                      : 'Partial Extraction — Manual Review Required'}
+                      ? 'Could not fill the form'
+                      : 'Review the remaining fields'}
                   </div>
                   <p className="opacity-90">{ocrReviewNotice.message}</p>
+                  {ocrReviewNotice.mode === 'unmatched' && ocrFile && (
+                    <button type="button" disabled={saving} className="font-medium underline"
+                      onClick={() => void handleOcrUpload(ocrFile)}>
+                      Retry scan
+                    </button>
+                  )}
                 </div>
               </div>
             )}
-            <div className="grid grid-cols-1 gap-3 text-[13px] sm:grid-cols-2">
+            <fieldset disabled={uploadingOcr || saving} className="grid grid-cols-1 gap-3 text-[13px] sm:grid-cols-2 disabled:opacity-60">
               {/* Company / Client */}
               <div className="space-y-1">
                 <Label className="text-[13px] font-medium">End Client / Company Name</Label>
@@ -914,14 +940,14 @@ export default function RTRManagementPage() {
                   className="border-border bg-background w-full rounded-[10px] border p-2 text-[13px]"
                 />
               </div>
-            </div>
+            </fieldset>
 
             <div className="border-border/60 flex justify-end gap-2 border-t pt-2">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => setOcrModalOpen(false)}
+                onClick={closeUpload}
                 disabled={saving}
                 className="text-[13px]"
               >

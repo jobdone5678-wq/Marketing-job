@@ -115,7 +115,7 @@ function extractLabeledAgreement(text: string): ExtractedRtrData | null {
     vendor_contact_email: contact?.[2] ?? null,
     vendor_contact_phone: contact?.[3] ?? null,
     detected_companies: [...new Set([company, vendor])],
-    rtr_type: 'vendor_rtr',
+    rtr_type: rateBasisType(rate[3]),
     rtr_status: signed ? 'signed' : 'received',
     rtr_date: date,
     expiration_date: expiration,
@@ -127,6 +127,11 @@ function extractLabeledAgreement(text: string): ExtractedRtrData | null {
     representation_clause: clause,
     notes: rate[3] ? 'Rate basis: ' + rate[3].toUpperCase() : null,
   };
+}
+
+function rateBasisType(basis?: string) {
+  const type = basis?.toLowerCase();
+  return type === 'c2c' || type === 'w2' ? type : 'vendor_rtr';
 }
 
 function extractSubmissionEmail(text: string): ExtractedRtrData | null {
@@ -155,7 +160,7 @@ function extractSubmissionEmail(text: string): ExtractedRtrData | null {
     vendor_contact_phone:
       phone?.replace(/^(\+1)\(/, '$1 (').replace(/\s+\*(\d+)$/, ' ext. $1') ?? null,
     detected_companies: vendor ? [company.trim(), vendor] : [company.trim()],
-    rtr_type: 'vendor_rtr',
+    rtr_type: rateBasisType(rate?.[2]),
     rtr_status: 'received',
     rtr_date: null,
     expiration_date: null,
@@ -409,6 +414,9 @@ export async function POST(request: Request) {
         'RTR document read failed:',
         readError instanceof Error ? readError.message : readError
       );
+      if (readError instanceof Error && readError.name === 'TimeoutError') {
+        throw new CaptureError('Scanning timed out. Retry with a cropped screenshot or enter the details below.', 504);
+      }
       throw new CaptureError('Could not read the document. Try a clearer image or a text-based PDF.', 422);
     }
     if (!rawText) {

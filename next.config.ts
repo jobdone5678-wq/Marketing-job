@@ -15,7 +15,8 @@ const nextConfig: NextConfig = {
     '/api/rtr/ocr': [
       './node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz',
       './node_modules/tesseract.js/src/**/*',
-      './node_modules/tesseract.js-core/tesseract-core*-lstm.wasm.js',
+      // The Node worker selects a native WASM binary at runtime based on CPU features.
+      './node_modules/tesseract.js-core/tesseract-core*.wasm',
     ],
   },
   turbopack: {
