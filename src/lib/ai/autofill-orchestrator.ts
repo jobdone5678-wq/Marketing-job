@@ -73,6 +73,16 @@ export type {
   ChooseApiResponse,
 };
 
+export type OrchestratorTask =
+  | 'autofill_plan'
+  | 'autofill_choose'
+  | 'generate_answer'
+  | 'cover_letter'
+  | 'resume_extract'
+  | 'ocr_extract'
+  | 'relevance_rank'
+  | 'embeddings';
+
 export interface OrchestratorOptions {
   db?: any;
   fetchFn?: typeof fetch;
@@ -80,6 +90,7 @@ export interface OrchestratorOptions {
   rateLimitRetryDelaysMs?: number[];
   signal?: AbortSignal;
   globalDeadlineMs?: number;
+  task?: OrchestratorTask;
 }
 
 const DEFAULT_RATE_LIMIT_RETRY_DELAYS_MS = [1500, 2500];
@@ -493,7 +504,238 @@ function isPortalMode(config: Awaited<ReturnType<typeof loadProviderConfig>>): b
   ));
 }
 
+async function loadProviderResolverModule(): Promise<any | null> {
+  try {
+    const mod: any = await import('./providers/resolver');
+    return mod && typeof mod.resolveProviderSelection === 'function' ? mod : null;
+  } catch {
+    return null;
+  }
+}
+
+async function loadFallbackClientModule(): Promise<any | null> {
+  try {
+    const mod: any = await import('./providers/fallback-client');
+    return mod && typeof mod.FallbackProviderClient === 'function' ? mod : null;
+  } catch {
+    return null;
+  }
+}
+
+function mapProviderResolutionError(err: any): OrchestratorError {
+  if (err instanceof OrchestratorError) return err;
+  const code = typeof err?.code === 'string' ? err.code : '';
+  const message = String(err?.message || 'AI provider resolution failed');
+  const status = typeof err?.status === 'number' ? err.status : undefined;
+  if (code === 'AUTH_FAILED') {
+    return new OrchestratorError('Custom provider authentication failed', 401, 'AUTH_FAILED');
+  }
+  if (code === 'SSRF_BLOCKED') {
+    return new OrchestratorError(message, status ?? 400, 'SSRF_BLOCKED');
+  }
+  if (code === 'LOCAL_ENDPOINT_BLOCKED') {
+    return new OrchestratorError(message, status ?? 400, 'LOCAL_ENDPOINT_BLOCKED');
+  }
+  if (code === 'EMBEDDING_SEPARATE_PROFILE') {
+    return new OrchestratorError(message, 400, code);
+  }
+  if (code === 'AI_CONFIG_MISMATCH') {
+    return new OrchestratorError(message, 503, 'AI_CONFIG_MISMATCH');
+  }
+  if (code === 'AI_NOT_CONFIGURED') {
+    return new OrchestratorError(message, 503, 'AI_NOT_CONFIGURED');
+  }
+  if (code === 'CONFIG_UNAVAILABLE') {
+    return new OrchestratorError(message, 503, 'CONFIG_UNAVAILABLE');
+  }
+  if (
+    code === 'UNKNOWN_PROVIDER' ||
+    code === 'MODEL_REQUIRED' ||
+    code === 'CAPABILITY_UNSUPPORTED' ||
+    code === 'BASE_URL_REQUIRED' ||
+    code === 'INVALID_CONFIG' ||
+    code === 'FALLBACK_CONSENT_REQUIRED'
+  ) {
+    return new OrchestratorError(message, status ?? 400, code);
+  }
+  return new OrchestratorError(message, status ?? 500, code || 'PROVIDER_RESOLUTION_ERROR');
+}
+
+function adapterProviderIdForSelection(selection: any): string | undefined {
+  const providerId = typeof selection?.providerId === 'string' ? selection.providerId : undefined;
+  if (!providerId) return undefined;
+  if (providerId === 'google' && /\/openai\/?$/i.test(String(selection?.baseUrl ?? ''))) {
+    return 'custom';
+  }
+  return providerId;
+}
+
+async function buildClientFromSelection(
+  actorId: string,
+  db: any,
+  selection: any,
+  options: OrchestratorOptions | undefined,
+  task: OrchestratorTask,
+): Promise<ProviderClient> {
+  const useSdk = isVercelAiSdkEnabled();
+  const ClientClass = useSdk ? ServerVercelProviderClient : ProviderClient;
+  const fallbackEntries: any[] = Array.isArray(selection?.fallbackChain)
+    ? selection.fallbackChain
+    : [];
+  const fallbackModule = fallbackEntries.length > 0 ? await loadFallbackClientModule() : null;
+  const wrapFallback = Boolean(fallbackModule?.FallbackProviderClient && fallbackEntries.length > 0);
+
+  const buildEndpointClient = (
+    endpoint: any,
+    attemptIndex: number,
+    fallbackUsed: boolean,
+  ): ProviderClient => {
+    const safeAgent = endpoint?.safeAgent;
+    const baseUrl = endpoint?.validatedUrl || endpoint?.baseUrl;
+    const fetchFn = useSdk
+      ? options?.fetchFn
+      : safeAgent
+        ? createSsrfSafeFetch(safeAgent, options?.fetchFn)
+        : options?.fetchFn;
+    return new ClientClass({
+      baseUrl,
+      model: endpoint?.modelId,
+      apiKey: endpoint?.apiKey,
+      agent: endpoint?.agent,
+      timeoutMs: 45_000,
+      fetchFn,
+      headers: endpoint?.headers,
+      organization: endpoint?.organization,
+      project: endpoint?.project,
+      providerId: adapterProviderIdForSelection(endpoint),
+      apiStyle: endpoint?.apiStyle,
+      authType: endpoint?.authType,
+      db,
+      credentialId: endpoint?.credentialId ?? null,
+      telemetry: {
+        userId: actorId,
+        task,
+        providerId: endpoint?.providerId,
+        modelId: endpoint?.modelId,
+        attemptIndex,
+        selectedProviderId: selection?.providerId,
+        selectedModelId: selection?.modelId,
+        capability: selection?.capability ?? 'language',
+        consentVersion: selection?.fallbackPolicy?.consent_version ?? null,
+        fallbackUsed,
+        db,
+        credentialId: endpoint?.credentialId ?? null,
+        cooldownSeconds: selection?.fallbackPolicy?.cooldown_seconds ?? null,
+        recordUsageAndHealth: !wrapFallback,
+      },
+    } as any);
+  };
+
+  if (selection?.source === 'server_default') {
+    const baseUrl = selection?.validatedUrl || selection?.baseUrl || '';
+    if (
+      !selection?.apiKey &&
+      !options?.fetchFn &&
+      !/^https?:\/\/(localhost|127\.0\.0\.1)\b/i.test(baseUrl)
+    ) {
+      throw new OrchestratorError(
+        'Server AI is not configured. Add OPENAI_API_KEY, AI_PROVIDER_DEFAULT_API_KEY, or AI_GATEWAY_API_KEY (or use Portal API key mode).',
+        503,
+        'AI_NOT_CONFIGURED',
+      );
+    }
+  }
+
+  const primaryClient = buildEndpointClient(selection, 0, false);
+  if (!wrapFallback) return primaryClient;
+
+  try {
+    const chain = [
+      {
+        providerId: selection.providerId,
+        modelId: selection.modelId,
+        client: primaryClient,
+      },
+      ...fallbackEntries.map((entry, index) => ({ 
+        providerId: entry.providerId,
+        modelId: entry.modelId,
+        client: buildEndpointClient(entry, index + 1, true),
+      })),
+    ];
+    return new fallbackModule.FallbackProviderClient({
+      chain,
+      policy: selection.fallbackPolicy,
+      consentVersion: selection.fallbackPolicy?.consent_version ?? null,
+      userId: actorId,
+      task,
+      db,
+      capability: selection.capability ?? 'language',
+      selectedProviderId: selection.providerId,
+      selectedModelId: selection.modelId,
+      cooldownSeconds: selection.fallbackPolicy?.cooldown_seconds ?? null,
+    });
+  } catch {
+    return primaryClient;
+  }
+}
+
 async function buildProviderClient(
+  actorId: string,
+  db: any,
+  config: Awaited<ReturnType<typeof loadProviderConfig>>,
+  options?: OrchestratorOptions,
+): Promise<ProviderClient> {
+  if (config?.mode === 'extension_byok') {
+    throw new OrchestratorError(
+      'Select Server or Portal API key to use NextKinHR AI autofill.',
+      422,
+      'DIRECT_PROVIDER_MODE',
+    );
+  }
+
+  const task: OrchestratorTask = options?.task ?? 'autofill_plan';
+  const resolverModule = await loadProviderResolverModule();
+  if (resolverModule) {
+    let selection: any;
+    try {
+      selection = await resolverModule.resolveProviderSelection({
+        userId: actorId,
+        task,
+        capability: 'language',
+        db,
+        fetchFn: options?.fetchFn,
+        dnsLookup: options?.dnsLookup,
+        signal: options?.signal,
+        legacyConfig: config ?? null,
+      });
+    } catch (err: any) {
+      if (config?.mode === 'local') {
+        throw new OrchestratorError(
+          err?.code === 'LOCAL_ENDPOINT_BLOCKED'
+            ? 'Local AI provider is not enabled. Set AI_ALLOW_LOCAL_ENDPOINTS=1 and configure a loopback Ollama or LM Studio endpoint.'
+            : 'Select Server or Portal API key to use NextKinHR AI autofill.',
+          422,
+          'DIRECT_PROVIDER_MODE',
+        );
+      }
+      throw mapProviderResolutionError(err);
+    }
+    if (config?.mode === 'local') {
+      if (!selection?.isLocal || !selection?.localEndpointAllowed) {
+        throw new OrchestratorError(
+          'Local AI provider is not enabled. Set AI_ALLOW_LOCAL_ENDPOINTS=1 and configure a loopback Ollama or LM Studio endpoint.',
+          422,
+          'DIRECT_PROVIDER_MODE',
+        );
+      }
+    }
+    return buildClientFromSelection(actorId, db, selection, options, task);
+  }
+
+  return buildProviderClientLegacy(actorId, db, config, options);
+}
+
+async function buildProviderClientLegacy(
   actorId: string,
   db: any,
   config: Awaited<ReturnType<typeof loadProviderConfig>>,
@@ -673,7 +915,7 @@ export async function executePlan(
     const planResult = await planFormBatch(
       fields,
       facts,
-      () => resolveProviderClient(actorId, options),
+      () => resolveProviderClient(actorId, { ...options, task: 'autofill_plan' }),
       {
         ...req.context,
         ...(req.context?.batchSize === undefined ? { wholeForm: true } : {}),
@@ -847,7 +1089,8 @@ export async function executeChoose(
           req.question,
           req.options,
           facts,
-          async () => buildProviderClient(actorId, db, await getConfig(), options),
+          async () =>
+            buildProviderClient(actorId, db, await getConfig(), { ...options, task: 'autofill_choose' }),
           jevKey ? async (label, offered, profile) => {
             const settings = await getConfig();
             if (isPortalMode(settings) || (settings?.mode && settings.mode !== 'server')) return undefined;

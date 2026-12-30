@@ -48,21 +48,34 @@ export function useUserProfile() {
   );
 
   useEffect(() => {
-    supabase.auth.getUser().then(({ data }) => {
-      const authUser = data?.user ?? null;
-      setUser(authUser);
-      fetchProfile(authUser);
-    });
+    // Read the local session (no network round-trip) for the first hydration;
+    // onAuthStateChange stays the source of truth afterwards.
+    const mountRequest = profileRequest.current;
+    void supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (mountRequest !== profileRequest.current) return;
+        const authUser = data?.session?.user ?? null;
+        setUser(authUser);
+        void fetchProfile(authUser);
+      })
+      .catch(() => {
+        // A failed local session read leaves the profile empty; onAuthStateChange
+        // still reports the authoritative session.
+        if (mountRequest === profileRequest.current) setLoading(false);
+      });
 
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
       const authUser = session?.user ?? null;
       setUser(authUser);
-      fetchProfile(authUser);
+      void fetchProfile(authUser);
     });
 
     return () => {
+      // Invalidate any pending profile/session request so unmounted state is never set.
+      profileRequest.current += 1;
       subscription.unsubscribe();
     };
   }, [supabase, fetchProfile]);

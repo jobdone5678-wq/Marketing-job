@@ -3,6 +3,7 @@ import 'server-only';
 import { timedDatabaseFetch } from '@/lib/db/timing';
 import { createClient as createSupabaseClient, type SupabaseClient } from '@supabase/supabase-js';
 import { createClient } from '@/lib/supabase/server';
+import { cached, CACHE_KEYS } from '@/lib/db/cache';
 import type { UserProfile } from '@/types/database';
 
 export class CaptureError extends Error {
@@ -33,39 +34,40 @@ export function adminClient(): SupabaseClient<any> {
   return _adminClient;
 }
 
-const captureStaffCache = new Map<string, { profile: UserProfile; expires: number }>();
+const CAPTURE_PROFILE_TTL_SECONDS = 15;
+
+type CookieClient = Awaited<ReturnType<typeof createClient>>;
+
+async function loadCaptureProfile(client: CookieClient, userId: string): Promise<UserProfile> {
+  const { data: profile, error } = await client
+    .from('profiles')
+    .select('*')
+    .eq('id', userId)
+    .single();
+  if (error || !profile || profile.status !== 'active' || profile.role !== 'candidate') {
+    throw new CaptureError('An active candidate account is required.', 403);
+  }
+  return profile as UserProfile;
+}
 
 export async function requireCaptureStaff() {
   const client = await createClient();
-  const {
-    data: { user },
-    error,
-  } = await client.auth.getUser();
-  if (error || !user) throw new CaptureError('Sign in to manage email confirmations.', 401);
-
-  const isLive = process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'production';
-  const now = Date.now();
-  if (isLive) {
-    const cached = captureStaffCache.get(user.id);
-    if (cached && cached.expires > now) {
-      return { client, profile: cached.profile };
-    }
+  const { data, error } = await client.auth.getClaims();
+  const userId = data?.claims?.sub;
+  if (error || typeof userId !== 'string' || !userId) {
+    throw new CaptureError('Sign in to manage email confirmations.', 401);
   }
 
-  const { data: profile, error: profileError } = await client
-    .from('profiles')
-    .select('*')
-    .eq('id', user.id)
-    .single();
-  if (profileError || !profile || profile.status !== 'active' || profile.role !== 'candidate') {
+  const profile = await cached(
+    CACHE_KEYS.profile(userId),
+    () => loadCaptureProfile(client, userId),
+    { ttlSeconds: CAPTURE_PROFILE_TTL_SECONDS }
+  );
+  if (profile.status !== 'active' || profile.role !== 'candidate') {
     throw new CaptureError('An active candidate account is required.', 403);
   }
 
-  if (isLive) {
-    captureStaffCache.set(user.id, { profile: profile as UserProfile, expires: now + 2500 });
-  }
-
-  return { client, profile: profile as UserProfile };
+  return { client, profile };
 }
 
 export function requireSameOrigin(request: Request) {

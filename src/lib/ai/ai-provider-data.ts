@@ -262,10 +262,15 @@ export async function deleteUserAiProviderSecret(
         [userId],
       );
     } catch {}
-    await client.query(
-      `DELETE FROM public.user_ai_provider_secrets WHERE user_id = $1`,
-      [userId],
-    );
+    try {
+      await client.query(
+        `DELETE FROM public.user_ai_provider_secrets WHERE user_id = $1`,
+        [userId],
+      );
+    } catch (err: any) {
+      // Older deployments only have private.user_ai_provider_secrets.
+      if (err?.code !== '42P01') throw err;
+    }
     return;
   }
   if (typeof client.schema === 'function' && !isPrivateSchemaUnsupported(client)) {

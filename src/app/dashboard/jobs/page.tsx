@@ -1,17 +1,18 @@
 import type { Metadata } from 'next';
 import { Suspense } from 'react';
-import { redirect } from 'next/navigation';
+import { after } from 'next/server';
 import { searchNextkinhrJobs, getNextkinhrFacets } from '@/lib/jobs/nextkinhr-api';
 import { JobsFeedClient } from '@/app/jobs/JobsFeedClient';
 import { JobsFeedSkeleton } from '@/components/jobs/feed/JobsFeedSkeleton';
 import { requireProfile } from '@/lib/auth/require-profile';
 import { database } from '@/lib/db/admin';
 import { candidateJobApplications } from '@/lib/jobs/applications';
-import { ALL_ROLES } from '@/lib/profile/roles-data';
+import { getJobDiscoveryStatusMap } from '@/lib/recruiter-outreach/contact-repository';
+} from '@/lib/recruiter-outreach/queue-service';
+import type { JobDiscoveryStatus } from '@/lib/recruiter-outreach/types';
 
 export const metadata: Metadata = {
   title: 'Jobs · Dashboard',
-  description: 'Search live job openings on NextKinHR.',
 };
 
 interface PageProps {
@@ -42,10 +43,12 @@ export default async function DashboardJobsPage({ searchParams }: PageProps) {
 
   let candidateResume: { text: string; skills: string[] } | null = null;
   let appliedKeys: string[] = [];
+  let activeProfileId: string | null = null;
 
   try {
     const profile = await requireProfile();
     if (profile) {
+      activeProfileId = profile.id;
       const db = database();
       const { data: candidate } = await db
         .from('candidates')
@@ -140,6 +143,44 @@ export default async function DashboardJobsPage({ searchParams }: PageProps) {
     getNextkinhrFacets(),
   ]);
 
+  let discoveryStatuses: Record<string, { status: JobDiscoveryStatus; contactCount: number }> = {};
+  if (activeProfileId && initial?.items?.length) {
+    try {
+      discoveryStatuses = await getJobDiscoveryStatusMap(
+        activeProfileId,
+        initial.items.map((item) => item.public_slug),
+      );
+    } catch {
+      // Non-blocking when outreach tables are not yet migrated
+    }
+
+    const ownerId = activeProfileId;
+    const jobsBatch = initial.items.map((item) => ({
+      public_slug: item.public_slug,
+      external_id: item.external_id ?? null,
+      title: item.title,
+      company: item.company ?? null,
+      company_slug: item.company_slug ?? null,
+      location: item.location ?? null,
+      url: item.url ?? null,
+      apply_url: item.apply_url ?? null,
+      source_url: item.source_url ?? null,
+      description: item.description ?? null,
+      category: item.enrichment?.category ?? null,
+    }));
+
+    after(async () => {
+      try {
+        const res = await registerJobsForDiscovery(ownerId, jobsBatch, { maxJobsPerBatch: 5 });
+        if (res.enqueued > 0) {
+          await drainPendingDiscoveryForWorkspace(ownerId, 2);
+        }
+      } catch {
+        // Never break jobs feed on background discovery failure
+      }
+    });
+  }
+
   return (
     <Suspense fallback={<JobsFeedSkeleton />}>
       <JobsFeedClient
@@ -149,6 +190,7 @@ export default async function DashboardJobsPage({ searchParams }: PageProps) {
         facets={facets}
         appliedKeys={appliedKeys}
         candidateResume={candidateResume}
+        discoveryStatuses={discoveryStatuses}
         error={initial?.error || null}
       />
     </Suspense>

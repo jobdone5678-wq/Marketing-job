@@ -1,54 +1,52 @@
 import { protectedRoute } from '@/lib/http/protected-route';
-import { database, checkDb } from '@/lib/db/admin';
+import {
+  encodeOutsideJobsCursor,
+  listOutsideJobsFeed,
+  parseOutsideJobsCursor,
+} from '@/lib/db/list-queries';
 import { applicationUrlKey } from '@/lib/jobs/application-state';
+import { CaptureError } from '@/lib/db/admin';
 
 export async function GET(request: Request) {
   return protectedRoute(request, async (profile) => {
     const { searchParams } = new URL(request.url);
     const rawSearch = searchParams.get('q')?.trim() || '';
     const safeSearch = rawSearch.replace(/[%_,()'"\\:]/g, ' ').trim();
-
-    // Resolve current ownership before including legacy captures without an owner.
-    const db = database();
-    const { data: candidate, error: candidateError } = await db
-      .from('candidates')
-      .select('id')
-      .eq('user_id', profile.id)
-      .maybeSingle();
-    checkDb(candidateError);
-    const candidateId = candidate?.id;
-
-    let query = db
-      .from('outside_jobs')
-      .select('*,candidate:candidates(id, full_name, email, current_city)')
-      .order('created_at', { ascending: false });
-
-    query = candidateId
-      ? query.or(
-          `capture_owner_id.eq.${profile.id},and(capture_owner_id.is.null,candidate_id.eq.${candidateId})`
-        )
-      : query.eq('capture_owner_id', profile.id);
-
-    if (safeSearch) {
-      const term = `%${safeSearch}%`;
-      query = query.or(
-        `company.ilike.${term},title.ilike.${term},portal_source.ilike.${term},location.ilike.${term}`
-      );
+    const cursor = parseOutsideJobsCursor(searchParams.get('cursor'));
+    const rawLimit = searchParams.get('limit');
+    let limit: number | undefined;
+    if (rawLimit !== null) {
+      const parsedLimit = Number(rawLimit);
+      if (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1) {
+        throw new CaptureError('Invalid limit.');
+      }
+      limit = parsedLimit;
     }
 
-    if (typeof query.limit === 'function') {
-      query = query.limit(500);
-    }
-    const { data, error } = await query;
-    checkDb(error);
-    const postings = new Map<string, NonNullable<typeof data>[number]>();
-    for (const job of data || []) {
+    const { items, hasMore } = await listOutsideJobsFeed(profile, {
+      search: safeSearch,
+      cursor,
+      limit,
+    });
+    const postings = new Map<string, any>();
+    for (const job of items) {
       const key = applicationUrlKey(job.job_url) || job.id;
       const previous = postings.get(key);
       if (!previous || (job.status === 'Applied' && previous.status !== 'Applied')) {
         postings.set(key, job);
       }
     }
-    return { success: true, outsideJobs: [...postings.values()] };
+    const last = items[items.length - 1];
+    return {
+      success: true,
+      outsideJobs: [...postings.values()],
+      nextCursor:
+        hasMore && last
+          ? encodeOutsideJobsCursor({
+              createdAt: String(last.created_at),
+              id: String(last.id),
+            })
+          : null,
+    };
   });
 }

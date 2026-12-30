@@ -24,6 +24,18 @@ function cacheModule(): typeof import('@/lib/db/cache') | null {
 function credentialCacheKey(hash: string): string {
   return `extcred:${hash}`;
 }
+
+// Optional: VM-based unit tests load this module with a fixed dependency map.
+// When route timing is not provided, responses skip Server-Timing.
+function routeTimingModule(): typeof import('@/lib/http/route-timing') | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('@/lib/http/route-timing') as typeof import('@/lib/http/route-timing') | undefined;
+    return mod && mod.ROUTE_TIMING_READY === true && typeof mod.withRouteTiming === 'function' ? mod : null;
+  } catch {
+    return null;
+  }
+}
 export const tokenHash = (value: string) => createHash('sha256').update(value).digest('hex');
 export type ExtensionProfile = { id: string; status: string; role: 'candidate' };
 
@@ -101,6 +113,7 @@ export async function extensionProfile(request: Request): Promise<ExtensionProfi
   if (profile.role !== 'candidate') {
     throw new CaptureError('Unauthorized role for extension access.', 403);
   }
+  routeTimingModule()?.markRouteAuth?.();
   return profile;
 }
 export async function extensionActor(request: Request) {
@@ -215,11 +228,15 @@ export async function extensionRoute(
   work: () => Promise<unknown>,
   corsOptions?: { methods?: string; credentials?: boolean }
 ) {
-  try {
-    return cors(request, Response.json(await work()), corsOptions);
-  } catch (e) {
-    if (e instanceof z.ZodError || e instanceof SyntaxError)
-      return cors(request, Response.json({ error: 'Invalid capture request.' }, { status: 400 }), corsOptions);
-    return cors(request, errorResponse(e), corsOptions);
-  }
+  const run = async (): Promise<Response> => {
+    try {
+      return cors(request, Response.json(await work()), corsOptions);
+    } catch (e) {
+      if (e instanceof z.ZodError || e instanceof SyntaxError)
+        return cors(request, Response.json({ error: 'Invalid capture request.' }, { status: 400 }), corsOptions);
+      return cors(request, errorResponse(e), corsOptions);
+    }
+  };
+  const timing = routeTimingModule();
+  return timing ? timing.withRouteTiming(() => run()) : run();
 }

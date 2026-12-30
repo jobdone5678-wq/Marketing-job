@@ -4,6 +4,12 @@ import type { ApplicationReceipt, CapturedPosting } from './applicationCapture';
 import type { PlanApiRequest, PlanApiResponse, ChooseApiRequest, ChooseApiResponse } from '../../src/lib/ai/autofill-api-types';
 export type { PlanApiRequest, PlanApiResponse, ChooseApiRequest, ChooseApiResponse };
 import { parseDemographicPreferences, type DemographicPreferences } from '../../src/lib/profile/demographic-preferences';
+import {
+  autofillTokenKey,
+  readAutofillCache,
+  writeAutofillCache,
+  type AutofillSessionProfileResponse,
+} from './autofillProfileCache';
 
 /** Hosts whose /jobs/<slug> pages we recognise as NextKinHR job postings.
  *
@@ -320,8 +326,52 @@ export interface AutofillProfile {
   }>;
 }
 
+const AUTOFILL_PROFILE_PATH = '/api/v1/me/autofill-profile';
+const AUTOFILL_FRESH_MS = 120_000;
+
+function requestAutofillProfile(token: string, etag: string | null, signal?: AbortSignal): Promise<Response> {
+  return authedFetch(AUTOFILL_PROFILE_PATH, token, {
+    method: 'GET',
+    signal,
+    ...(etag ? { headers: { 'If-None-Match': etag } } : {}),
+  });
+}
+
+async function fetchAutofillProfile(token: string, signal?: AbortSignal): Promise<AutofillSessionProfileResponse> {
+  const cached = await readAutofillCache(token);
+  const now = Date.now();
+  if (cached && now - cached.savedAt < AUTOFILL_FRESH_MS) return cached.body;
+
+  let res = await requestAutofillProfile(token, cached?.etag ?? null, signal);
+  if (res.status === 304) {
+    if (cached) {
+      await writeAutofillCache(token, { ...cached, savedAt: now });
+      return cached.body;
+    }
+    // A 304 without a cached body is unusable; retry once unconditionally.
+    res = await requestAutofillProfile(token, null, signal);
+    if (res.status === 304) throw new ExtensionApiError(AUTOFILL_PROFILE_PATH, 304, '');
+  }
+
+  const raw = await res.text();
+  if (res.status === 402) throw planRefusedFrom(parseOrNull(raw), "Your plan doesn't include this.");
+  if (!res.ok) throw new ExtensionApiError(AUTOFILL_PROFILE_PATH, res.status, raw);
+
+  const body = JSON.parse(raw) as AutofillSessionProfileResponse;
+  const etag = typeof res.headers?.get === 'function' ? res.headers.get('ETag') : null;
+  const revision = typeof body.meta?.profileRevision === 'number' ? body.meta.profileRevision : null;
+  await writeAutofillCache(token, {
+    tokenKey: autofillTokenKey(token),
+    etag,
+    body,
+    savedAt: Date.now(),
+    revision,
+  });
+  return body;
+}
+
 export function getAutofillProfile(token: string): Promise<AutofillProfile> {
-  return getData<AutofillProfile>('/api/v1/me/autofill-profile', token);
+  return fetchAutofillProfile(token).then((body) => body.data);
 }
 
 export class ExtensionApiError extends Error {
@@ -357,18 +407,8 @@ export async function saveCapturedPosting(posting: CapturedPosting, token: strin
   if (!result.success) throw new Error('Could not save the job posting.');
 }
 
-export function getAutofillSessionProfile(token: string, signal?: AbortSignal) {
-  return extensionApi<{
-    data: AutofillProfile;
-    meta?: {
-      candidateId: string | null;
-      profileRevision?: number | null;
-      updatedAt?: string | null;
-      screening?: Parameters<typeof import('../../src/lib/ai/verified-facts').buildVerifiedFacts>[2];
-    };
-  }>(
-    '/api/v1/me/autofill-profile', token, 'GET', undefined, signal,
-  );
+export function getAutofillSessionProfile(token: string, signal?: AbortSignal): Promise<AutofillSessionProfileResponse> {
+  return fetchAutofillProfile(token, signal);
 }
 
 export async function getSavedResumeFile(candidateId: string, token: string, signal: AbortSignal) {

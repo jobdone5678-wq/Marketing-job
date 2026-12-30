@@ -1456,11 +1456,20 @@ function parseDateParts(raw: string): ParsedDateParts | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   const isoFull = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})(?:T.*)?$/);
-  if (isoFull) return { year: isoFull[1]!, month: isoFull[2]!, day: isoFull[3]! };
+  if (isoFull) {
+    const [, year = '', month = '', day = ''] = isoFull;
+    return { year, month, day };
+  }
   const isoMonth = trimmed.match(/^(\d{4})-(\d{2})$/);
-  if (isoMonth) return { year: isoMonth[1]!, month: isoMonth[2]! };
+  if (isoMonth) {
+    const [, year = '', month = ''] = isoMonth;
+    return { year, month };
+  }
   const yearOnly = trimmed.match(/^(\d{4})$/);
-  if (yearOnly) return { year: yearOnly[1]! };
+  if (yearOnly) {
+    const [, year = ''] = yearOnly;
+    return { year };
+  }
   const slashFull = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
   if (slashFull) {
     const [, first = '', second = '', yyyy = ''] = slashFull;

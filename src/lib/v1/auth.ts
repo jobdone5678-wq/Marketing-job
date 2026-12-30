@@ -7,6 +7,18 @@ export interface RouteDbOptions {
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+// Optional: VM-based unit tests load this module with a fixed dependency map.
+// When the cache module is not provided, the lookup falls back to a direct read.
+function cacheModule(): typeof import('@/lib/db/cache') | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('@/lib/db/cache') as typeof import('@/lib/db/cache') | undefined;
+    return mod && typeof mod.cached === 'function' ? mod : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function getDbClient(db?: any): Promise<any> {
   if (db) return db;
   const { database } = await import('../db/admin');
@@ -27,50 +39,66 @@ export async function resolveV1BearerCredential(
     return { userId: token, profile: null };
   }
 
-  const client = await getDbClient(db);
   const tokenHash = createHash('sha256').update(token).digest('hex');
 
-  try {
-    if (typeof client.query === 'function') {
-      const res = await client.query(
-        `SELECT owner_id, expires_at, revoked_at FROM public.extension_credentials WHERE token_hash = $1 LIMIT 1`,
-        [tokenHash]
-      );
-      if (res.rows.length > 0) {
-        const cred = res.rows[0];
-        if (!cred.revoked_at && Date.parse(cred.expires_at) > Date.now()) {
-          return { userId: cred.owner_id, profile: null };
+  const lookup = async (): Promise<{
+    userId: string;
+    profile: Record<string, unknown> | null;
+  } | null> => {
+    const client = await getDbClient(db);
+
+    try {
+      if (typeof client.query === 'function') {
+        const res = await client.query(
+          `SELECT owner_id, expires_at, revoked_at FROM public.extension_credentials WHERE token_hash = $1 LIMIT 1`,
+          [tokenHash]
+        );
+        if (res.rows.length > 0) {
+          const cred = res.rows[0];
+          if (!cred.revoked_at && Date.parse(cred.expires_at) > Date.now()) {
+            return { userId: cred.owner_id, profile: null };
+          }
+        }
+      } else if (typeof client.from === 'function') {
+        const { data } = await client
+          .from('extension_credentials')
+          .select(`owner_id, expires_at, revoked_at, profile:profiles(${selectProfileColumns})`)
+          .eq('token_hash', tokenHash)
+          .maybeSingle();
+        if (data && !data.revoked_at && Date.parse(data.expires_at) > Date.now()) {
+          const embedded = Array.isArray(data.profile)
+            ? (data.profile[0] ?? null)
+            : (data.profile ?? null);
+          return { userId: data.owner_id, profile: embedded };
         }
       }
-    } else if (typeof client.from === 'function') {
-      const { data } = await client
-        .from('extension_credentials')
-        .select(`owner_id, expires_at, revoked_at, profile:profiles(${selectProfileColumns})`)
-        .eq('token_hash', tokenHash)
-        .maybeSingle();
-      if (data && !data.revoked_at && Date.parse(data.expires_at) > Date.now()) {
-        const embedded = Array.isArray(data.profile) ? (data.profile[0] ?? null) : (data.profile ?? null);
-        return { userId: data.owner_id, profile: embedded };
-      }
-    }
-  } catch {
-    // Ignore if extension_credentials is absent in isolated unit DB
-  }
-
-  if (client.auth && typeof client.auth.getUser === 'function') {
-    try {
-      const {
-        data: { user },
-        error,
-      } = await client.auth.getUser(token);
-      if (!error && user?.id) {
-        return { userId: user.id, profile: null };
-      }
     } catch {
-      // Fall through
+      // Ignore if extension_credentials is absent in isolated unit DB
     }
-  }
-  return null;
+
+    if (client.auth && typeof client.auth.getUser === 'function') {
+      try {
+        const {
+          data: { user },
+          error,
+        } = await client.auth.getUser(token);
+        if (!error && user?.id) {
+          return { userId: user.id, profile: null };
+        }
+      } catch {
+        // Fall through
+      }
+    }
+    return null;
+  };
+
+  if (db) return lookup();
+
+  const cache = cacheModule();
+  if (!cache) return lookup();
+  return cache.cached(cache.CACHE_KEYS.extensionCredential(tokenHash), lookup, {
+    ttlSeconds: 30,
+  });
 }
 
 export async function resolveV1UserId(
@@ -89,12 +117,10 @@ export async function resolveV1UserId(
   try {
     const { createClient } = await import('../supabase/server');
     const supabase = await createClient();
-    const {
-      data: { user },
-      error,
-    } = await supabase.auth.getUser();
-    if (!error && user?.id) {
-      return user.id;
+    const { data, error } = await supabase.auth.getClaims();
+    const sub = data?.claims?.sub;
+    if (!error && typeof sub === 'string' && sub) {
+      return sub;
     }
   } catch {
     // Outside Next.js request context

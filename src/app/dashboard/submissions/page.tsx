@@ -4,6 +4,7 @@ import * as React from 'react';
 import Link from 'next/link';
 import { useApplicationRealtime } from '@/hooks/use-application-realtime';
 import { getSubmissions, deleteSubmission } from '@/lib/submissions/submissions';
+import { invalidateClientCache } from '@/lib/shared/client-cache';
 import type { JobSubmission, SubmissionStatus } from '@/types/database';
 
 import { SubmissionStatusDialog } from '@/components/submissions/submission-status-dialog';
@@ -36,7 +37,6 @@ import {
 } from 'lucide-react';
 
 function CompanyLogo({ companyName, jobUrl }: { companyName: string; jobUrl?: string | null }) {
-  const [failed, setFailed] = React.useState(false);
   const domain = React.useMemo(() => {
     if (!jobUrl) return null;
     try {
@@ -45,21 +45,36 @@ function CompanyLogo({ companyName, jobUrl }: { companyName: string; jobUrl?: st
       return null;
     }
   }, [jobUrl]);
+  // Track which domain the load/failure belongs to so a row whose jobUrl changes
+  // resets without a setState-in-effect round trip.
+  const [loadedDomain, setLoadedDomain] = React.useState<string | null>(null);
+  const [failedDomain, setFailedDomain] = React.useState<string | null>(null);
+  const loaded = domain !== null && loadedDomain === domain;
+  const failed = domain !== null && failedDomain === domain;
 
-  if (domain && !failed) {
-    return (
-      <img
-        src={`https://logo.clearbit.com/${domain}`}
-        alt={companyName}
-        className="size-10 rounded-lg object-contain"
-        onError={() => setFailed(true)}
-      />
-    );
-  }
+  const showImage = Boolean(domain) && !failed;
 
   return (
-    <div className="bg-muted border-border/70 text-muted-foreground flex size-10 items-center justify-center rounded-lg border text-[15px] font-semibold">
-      {companyName.charAt(0).toUpperCase()}
+    <div className="bg-muted border-border/70 text-muted-foreground relative flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border text-[15px] font-semibold">
+      {(!showImage || !loaded) && (
+        <span aria-hidden={showImage}>{companyName.charAt(0).toUpperCase()}</span>
+      )}
+      {showImage && domain && (
+        <img
+          src={`https://logo.clearbit.com/${domain}`}
+          alt={companyName}
+          width={40}
+          height={40}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onLoad={() => setLoadedDomain(domain)}
+          onError={() => setFailedDomain(domain)}
+          className={`absolute inset-0 size-10 rounded-lg object-contain transition-opacity ${
+            loaded ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+      )}
     </div>
   );
 }
@@ -107,6 +122,8 @@ export default function SubmissionsPage() {
 
   const refreshSubmissions = React.useCallback(async () => {
     const request = ++submissionRequest.current;
+    // Realtime/out-of-band saves must bypass the client cache fresh window.
+    invalidateClientCache('submissions:');
     try {
       const latest = await getSubmissions();
       if (request === submissionRequest.current) setSubmissions(latest);
@@ -119,18 +136,12 @@ export default function SubmissionsPage() {
     void refreshSubmissions();
   }, true);
 
+  // focus/visibilitychange refreshes are owned by useApplicationRealtime.
   React.useEffect(() => {
-    const refreshOnReturn = () => {
-      if (document.visibilityState === 'visible') void refreshSubmissions();
-    };
-    window.addEventListener('focus', refreshOnReturn);
-    document.addEventListener('visibilitychange', refreshOnReturn);
     return () => {
       submissionRequest.current++;
-      window.removeEventListener('focus', refreshOnReturn);
-      document.removeEventListener('visibilitychange', refreshOnReturn);
     };
-  }, [refreshSubmissions]);
+  }, []);
 
   // Status Badge Helper
   const getStatusBadge = (status: SubmissionStatus) => {

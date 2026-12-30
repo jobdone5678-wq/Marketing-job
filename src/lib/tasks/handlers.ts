@@ -7,6 +7,7 @@ import type { BackgroundTask } from './types';
 import { generateScreening } from '@/lib/extension-answers/service';
 import { withAIExecutionWindow } from '@/lib/ai/execution-window';
 import { embedAnswerBank, embedExperienceAtom } from '@/lib/ai/embedding-tasks';
+import { processContactDiscoveryTask } from '@/lib/recruiter-outreach/queue-service';
 
 export const handlers: Record<string, (task: BackgroundTask) => Promise<unknown>> = {
   resume_extract: extractResume,
@@ -19,6 +20,7 @@ export const handlers: Record<string, (task: BackgroundTask) => Promise<unknown>
     withAIExecutionWindow(45000, () => embedAnswerBank(task)),
   embed_experience_atom: (task: BackgroundTask) =>
     withAIExecutionWindow(45000, () => embedExperienceAtom(task)),
+  contact_discovery: (task: BackgroundTask) => processContactDiscoveryTask(task),
 };
 
 export async function handleTask(task: BackgroundTask) {

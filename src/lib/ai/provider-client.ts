@@ -12,6 +12,14 @@ export interface ProviderClientConfig {
   headers?: Record<string, string>;
   supportsStructuredOutputs?: boolean;
   supportsJsonMode?: boolean;
+  /** Optional registry provider ID for adapter-aware clients (backward-compatible). */
+  providerId?: string;
+  apiStyle?: string;
+  authType?: string;
+  organization?: string;
+  project?: string;
+  db?: unknown;
+  credentialId?: string | null;
 }
 
 export interface ChatMessage {

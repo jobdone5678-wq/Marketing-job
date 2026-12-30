@@ -1,5 +1,7 @@
 import 'server-only';
-import OpenAI from 'openai';
+import { generateText } from 'ai';
+import { createLanguageModel } from './providers/adapters';
+import { detectProviderFromLegacy } from './providers/registry';
 
 type Configuration = { apiKey: string; baseURL?: string; model: string };
 const networkCodes = new Set([
@@ -36,19 +38,34 @@ export async function checkAITransport(config: Configuration, local: Record<stri
     })
     .map(([name]) => name);
   const endpoint = new URL(effective.OPENAI_BASE_URL).origin;
-  const client = new OpenAI({ ...config, maxRetries: 0, timeout: 20000 });
+  const detectedProvider = detectProviderFromLegacy({
+    baseUrl: effective.OPENAI_BASE_URL,
+    apiKey: effective.OPENAI_API_KEY,
+  });
+  const providerId =
+    detectedProvider === 'google' && /\/openai\/?$/i.test(effective.OPENAI_BASE_URL)
+      ? 'custom'
+      : detectedProvider ?? 'custom';
+
   try {
-    const response = await client.chat.completions.create({
-      model: config.model,
+    const model = await createLanguageModel({
+      providerId,
+      modelId: config.model,
+      baseUrl: config.baseURL,
+      apiKey: effective.OPENAI_API_KEY,
+    });
+    const result = await generateText({
+      model,
       messages: [
         {
           role: 'user',
           content: 'Invented connection test only. Return JSON with test equal to true.',
         },
       ],
-      response_format: { type: 'json_object' },
+      abortSignal: AbortSignal.timeout(20000),
+      maxRetries: 0,
     });
-    return { ok: !!response.choices[0]?.message.content, endpoint, localDifferences };
+    return { ok: !!result.text, endpoint, localDifferences };
   } catch (error: unknown) {
     let code: string | null = null;
     let cause: unknown = error;
@@ -57,25 +74,50 @@ export async function checkAITransport(config: Configuration, local: Record<stri
       if (typeof entry.code === 'string' && networkCodes.has(entry.code)) code = entry.code;
       cause = entry.cause;
     }
-    const status = error instanceof OpenAI.APIError ? (error.status ?? null) : null;
-    const failure =
-      error instanceof OpenAI.APIConnectionTimeoutError
-        ? 'timeout'
-        : error instanceof OpenAI.APIConnectionError
-          ? 'connection'
-          : status === 401
-            ? 'authentication'
-            : status === 402
-              ? 'payment_required'
-              : status === 403
-                ? 'access_denied'
-                : status === 400 || status === 404 || status === 422
-                  ? 'request_rejected'
-                  : status === 429
-                    ? 'rate_limited'
-                    : status !== null && status >= 500
-                      ? 'provider_unavailable'
-                      : 'provider';
+    const errorRecord =
+      error && typeof error === 'object'
+        ? (error as { statusCode?: unknown; status?: unknown; name?: unknown; message?: unknown; cause?: unknown })
+        : {};
+    const causeRecord =
+      errorRecord.cause && typeof errorRecord.cause === 'object'
+        ? (errorRecord.cause as { statusCode?: unknown; status?: unknown; name?: unknown; message?: unknown })
+        : {};
+    const rawStatus =
+      errorRecord.statusCode ??
+      errorRecord.status ??
+      causeRecord.statusCode ??
+      causeRecord.status ??
+      null;
+    const status = typeof rawStatus === 'number' ? rawStatus : null;
+    const errorText = [
+      String(errorRecord.name ?? ''),
+      String(errorRecord.message ?? ''),
+      String(causeRecord.name ?? ''),
+      String(causeRecord.message ?? ''),
+    ]
+      .join(' ')
+      .toLowerCase();
+    const isTimeout = /timeout|timed out/.test(errorText);
+    const isConnection =
+      code !== null ||
+      /apiconnectionerror|connection error|fetch failed|socket|enotfound|econnrefused/.test(errorText);
+    const failure = isTimeout
+      ? 'timeout'
+      : isConnection
+        ? 'connection'
+        : status === 401
+          ? 'authentication'
+          : status === 402
+            ? 'payment_required'
+            : status === 403
+              ? 'access_denied'
+              : status === 400 || status === 404 || status === 422
+                ? 'request_rejected'
+                : status === 429
+                  ? 'rate_limited'
+                  : status !== null && status >= 500
+                    ? 'provider_unavailable'
+                    : 'provider';
     return { ok: false, endpoint, localDifferences, failure, status, code };
   }
 }

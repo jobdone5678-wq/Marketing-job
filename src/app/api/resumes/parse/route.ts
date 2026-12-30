@@ -2,7 +2,7 @@ import { parseResumeFile } from '@/lib/profile/resume-parser';
 import { storeCandidateResumeBytes } from '@/lib/resumes/upload';
 import { MAX_RESUME_BYTES, ResumeReadError } from '@/lib/resumes/validation';
 import { protectedRoute } from '@/lib/http/protected-route';
-import { checkRateLimit } from '@/lib/shared/rate-limit';
+import * as rateLimit from '@/lib/shared/rate-limit';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -19,7 +19,10 @@ export async function POST(request: Request) {
     }
     const length = request.headers.get('content-length');
     if (length && /^\d+$/.test(length) && Number(length) > maxRequestBytes) return oversized();
-    const rate = checkRateLimit(`resume-parse:${profile.id}`, { windowMs: 60_000, max: 10 });
+    const rate = await (rateLimit.checkRateLimitDistributed ?? rateLimit.checkRateLimit)(
+      `resume-parse:${profile.id}`,
+      { windowMs: 60_000, max: 10 }
+    );
     if (!rate.allowed) {
       return Response.json(
         { success: false, error: 'Too many resume uploads. Please try again shortly.' },

@@ -22,22 +22,25 @@ const sample = [
 test('readable labeled RTR uses local extraction, with AI reserved for ambiguous text', async () => {
   let providerCalls = 0;
   let text = sample;
-  class Provider {
-    constructor() {
-      providerCalls++;
-      this.chat = { completions: { create: async () => ({ choices: [{ message: { content: '{"candidate_name":"AI fallback"}' } }] }) } };
-    }
-  }
+  const fakeClient = {
+    generateChatCompletion: async () => ({
+      text: JSON.stringify({ candidate_name: 'AI fallback' }),
+    }),
+  };
   const originalKey = process.env.OPENAI_API_KEY;
   process.env.OPENAI_API_KEY = 'fixture';
   try {
     const { POST } = loadRouteModule('src/app/api/rtr/ocr/route', {
       '@/lib/http/protected-route': { protectedRoute: async (_request, handler) => Response.json(await handler()) },
       '@/lib/db/admin': {},
-      '@/lib/ai/config': { getAIModel: () => 'fixture-model' },
+      '@/lib/ai/autofill-orchestrator': {
+        resolveProviderClient: async () => {
+          providerCalls++;
+          return fakeClient;
+        },
+      },
       '@/lib/resumes/validation': { readResume: async () => ({ text }) },
       '@/lib/submissions/rtr-dates': { toIsoDate, todayIsoDate },
-      openai: { default: Provider },
       zod: { z },
     });
     const invoke = async () => {
@@ -166,47 +169,34 @@ test('AI OCR tolerates numeric rates and null enum/array fields', async () => {
   const originalKey = process.env.OPENAI_API_KEY;
   process.env.OPENAI_API_KEY = 'fixture';
   try {
-    class Provider {
-      constructor() {
-        this.chat = {
-          completions: {
-            create: async () => ({
-              choices: [
-                {
-                  message: {
-                    content: JSON.stringify({
-                      candidate_name: 'Rahul Sharma',
-                      company_name: 'JPMorgan Chase',
-                      job_title: 'Senior Java Developer',
-                      vendor_name: 'Apex Systems',
-                      vendor_contact_email: 'sarah@apex.test',
-                      detected_companies: null,
-                      rtr_type: null,
-                      rtr_status: 'Signed',
-                      hourly_rate: 85,
-                      daily_rate: '$680/day',
-                      currency: null,
-                    }),
-                  },
-                },
-              ],
-            }),
-          },
-        };
-      }
-    }
+    const fakeClient = {
+      generateChatCompletion: async () => ({
+        text: JSON.stringify({
+          candidate_name: 'Rahul Sharma',
+          company_name: 'JPMorgan Chase',
+          job_title: 'Senior Java Developer',
+          vendor_name: 'Apex Systems',
+          vendor_contact_email: 'sarah@apex.test',
+          detected_companies: null,
+          rtr_type: null,
+          rtr_status: 'Signed',
+          hourly_rate: 85,
+          daily_rate: '$680/day',
+          currency: null,
+        }),
+      }),
+    };
     const { POST } = loadRouteModule('src/app/api/rtr/ocr/route', {
       '@/lib/http/protected-route': {
         protectedRoute: async (_request, handler) => Response.json(await handler()),
       },
       '@/lib/db/admin': {},
-      '@/lib/ai/config': { getAIModel: () => 'fixture-model' },
+      '@/lib/ai/autofill-orchestrator': { resolveProviderClient: async () => fakeClient },
       '@/lib/resumes/validation': {},
       '@/lib/submissions/rtr-dates': { toIsoDate },
       '@/lib/submissions/rtr-image-ocr': {
         readRtrImage: async () => 'Right to Represent authorization for Rahul Sharma at JPMorgan Chase.',
       },
-      openai: { default: Provider },
       zod: { z },
     });
     const form = new FormData();

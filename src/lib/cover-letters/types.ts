@@ -259,6 +259,7 @@ export interface CoverLetterDbClient {
 }
 
 export type DiscoveredContactSource =
+  | 'prospeo'
   | 'freehire'
   | 'job_record'
   | 'job_description'

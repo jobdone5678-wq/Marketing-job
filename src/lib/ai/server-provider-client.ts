@@ -1,6 +1,8 @@
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import { generateText, NoObjectGeneratedError, Output } from 'ai';
+import { generateText, NoObjectGeneratedError, Output, type LanguageModel } from 'ai';
 import { z } from 'zod';
+import { createLanguageModel } from './providers/adapters';
+import { normalizeUsageTokens, recordAttemptTelemetry } from './providers/usage';
 import {
   ProviderClient,
   ProviderError,
@@ -31,9 +33,33 @@ export interface CapabilityRecord {
   expiresAt: number;
 }
 
+export interface ServerProviderTelemetryContext {
+  userId?: string | null;
+  task?: string | null;
+  providerId?: string | null;
+  modelId?: string | null;
+  attemptIndex?: number;
+  consentVersion?: number | null;
+  fallbackUsed?: boolean;
+  selectedProviderId?: string | null;
+  selectedModelId?: string | null;
+  capability?: string | null;
+  credentialId?: string | null;
+  cooldownSeconds?: number | null;
+  db?: unknown;
+  recordUsageAndHealth?: boolean;
+}
+
 export interface ServerVercelProviderClientConfig extends ProviderClientConfig {
   supportsStructuredOutputs?: boolean;
   supportsJsonMode?: boolean;
+  providerId?: string;
+  apiStyle?: string;
+  authType?: string;
+  organization?: string;
+  project?: string;
+  adapterModel?: LanguageModel;
+  telemetry?: ServerProviderTelemetryContext;
 }
 
 export interface ServerChatCompletionResult extends ChatCompletionResult {
@@ -270,6 +296,16 @@ export class ServerVercelProviderClient extends ProviderClient {
   public static readonly MAX_CACHE_ENTRIES = 100;
   public static readonly DEFAULT_TTL_MS = 60 * 60 * 1000; // 1 hour
 
+  private readonly providerId?: string;
+  private readonly apiStyle?: string;
+  private readonly authType?: string;
+  private readonly organization?: string;
+  private readonly project?: string;
+  private readonly adapterModel?: LanguageModel;
+  private readonly telemetry?: ServerProviderTelemetryContext;
+  private readonly db?: unknown;
+  private readonly credentialId?: string | null;
+
   constructor(
     configOrBaseUrl: ServerVercelProviderClientConfig | string,
     apiKey?: string,
@@ -293,6 +329,21 @@ export class ServerVercelProviderClient extends ProviderClient {
         this.supportsJsonMode = configOrBaseUrl.supportsJsonMode;
       }
     }
+
+    const extendedConfig: Partial<ServerVercelProviderClientConfig> =
+      typeof configOrBaseUrl === 'string' ? options ?? {} : configOrBaseUrl;
+    const configuredProviderId =
+      typeof extendedConfig.providerId === 'string' ? extendedConfig.providerId.trim() : '';
+    this.providerId = configuredProviderId || undefined;
+    this.apiStyle = extendedConfig.apiStyle;
+    this.authType = extendedConfig.authType;
+    this.organization = extendedConfig.organization;
+    this.project = extendedConfig.project;
+    this.adapterModel = extendedConfig.adapterModel;
+    this.telemetry = extendedConfig.telemetry;
+    this.db = extendedConfig.db ?? extendedConfig.telemetry?.db;
+    this.credentialId =
+      extendedConfig.credentialId ?? extendedConfig.telemetry?.credentialId ?? null;
   }
 
   static getCacheKey(baseUrl: string, model: string): string {
@@ -511,7 +562,24 @@ export class ServerVercelProviderClient extends ProviderClient {
     });
   }
 
-  private getModel(supportsStructuredOutputs: boolean = false) {
+  private async getModel(supportsStructuredOutputs: boolean = false): Promise<LanguageModel> {
+    if (this.adapterModel) return this.adapterModel;
+    if (this.providerId) {
+      const trimmedBaseUrl = normalizeUrl(this.baseUrl);
+      const adapterBaseUrl = trimmedBaseUrl.endsWith('/chat/completions')
+        ? trimmedBaseUrl.slice(0, -'/chat/completions'.length)
+        : trimmedBaseUrl;
+      return createLanguageModel({
+        providerId: this.providerId,
+        modelId: this.model,
+        baseUrl: adapterBaseUrl,
+        apiKey: this.apiKey?.trim() || undefined,
+        headers: this.customHeaders,
+        organization: this.organization,
+        project: this.project,
+        fetchFn: this.getEffectiveFetch(),
+      });
+    }
     const trimmedKey = this.apiKey?.trim();
     const provider = createOpenAICompatible({
       name: 'customProvider',
@@ -530,21 +598,68 @@ export class ServerVercelProviderClient extends ProviderClient {
    * For `plan`/`choose` callers passing `responseFormat: 'json_prompt'`, executes a single direct
    * prompt-constrained attempt with Zod schema validation within the single deadline.
    */
+  private async recordAttemptOutcome(input: {
+    success: boolean;
+    result?: ServerChatCompletionResult;
+    error?: unknown;
+    startTime: number;
+  }): Promise<void> {
+    const telemetry = this.telemetry;
+    if (telemetry?.recordUsageAndHealth === false) return;
+    const providerId = telemetry?.providerId ?? this.providerId ?? null;
+    const userId = telemetry?.userId ?? null;
+    const db = telemetry?.db ?? this.db;
+    if (!providerId && !userId) return;
+    try {
+      const usage = input.success
+        ? normalizeUsageTokens(input.result?.usage)
+        : normalizeUsageTokens((input.error as any)?.usage);
+      await recordAttemptTelemetry({
+        db,
+        userId,
+        task: telemetry?.task ?? null,
+        capability: telemetry?.capability ?? 'language',
+        selectedProviderId: telemetry?.selectedProviderId ?? telemetry?.providerId ?? providerId,
+        selectedModelId: telemetry?.selectedModelId ?? telemetry?.modelId ?? this.model,
+        attemptIndex: telemetry?.attemptIndex ?? 0,
+        providerId,
+        modelId: telemetry?.modelId ?? this.model,
+        credentialId: telemetry?.credentialId ?? this.credentialId ?? null,
+        success: input.success,
+        usage,
+        error: input.error,
+        latencyMs: Date.now() - input.startTime,
+        fallbackUsed: telemetry?.fallbackUsed ?? false,
+        consentVersion: telemetry?.consentVersion ?? null,
+        cooldownSeconds: telemetry?.cooldownSeconds ?? null,
+      });
+    } catch {
+      // Telemetry must never break generation.
+    }
+  }
+
   async generateChatCompletion(
     messages: ChatMessage[],
     options?: GenerateCompletionOptions & { schema?: z.ZodType<any> },
   ): Promise<ServerChatCompletionResult> {
     const startTime = Date.now();
     const timeoutMs = options?.timeoutMs ?? this.defaultTimeoutMs;
-    return withBoundedRetries(
-      () => this._generateSingleWithFallback(messages, options, startTime, timeoutMs),
-      {
-        timeoutMs,
-        maxRetries: options?.maxRetries,
-        baseDelayMs: options?.retryBaseDelayMs,
-        signal: options?.signal,
-      },
-    );
+    try {
+      const result = await withBoundedRetries(
+        () => this._generateSingleWithFallback(messages, options, startTime, timeoutMs),
+        {
+          timeoutMs,
+          maxRetries: options?.maxRetries,
+          baseDelayMs: options?.retryBaseDelayMs,
+          signal: options?.signal,
+        },
+      );
+      await this.recordAttemptOutcome({ success: true, result, startTime });
+      return result;
+    } catch (error) {
+      await this.recordAttemptOutcome({ success: false, error, startTime });
+      throw error;
+    }
   }
 
   private validateSdkFinishReason(finishReason?: string, rawText?: string): void {
@@ -648,7 +763,7 @@ export class ServerVercelProviderClient extends ProviderClient {
         : timeoutSignal;
 
       try {
-        const model = this.getModel(false);
+        const model = await this.getModel(false);
         const result = await generateText({
           model,
           system,
@@ -702,7 +817,7 @@ export class ServerVercelProviderClient extends ProviderClient {
         : timeoutSignal;
 
       try {
-        const model = this.getModel(true);
+        const model = await this.getModel(true);
         const result = await generateText({
           model,
           system,
@@ -756,7 +871,7 @@ export class ServerVercelProviderClient extends ProviderClient {
         : timeoutSignal;
 
       try {
-        const model = this.getModel(false);
+        const model = await this.getModel(false);
         const result = await generateText({
           model,
           system,
@@ -821,7 +936,7 @@ export class ServerVercelProviderClient extends ProviderClient {
     });
 
     try {
-      const model = this.getModel(false);
+      const model = await this.getModel(false);
       const result = await generateText({
         model,
         system,

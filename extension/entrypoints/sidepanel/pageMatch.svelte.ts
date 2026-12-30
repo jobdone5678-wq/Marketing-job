@@ -71,7 +71,10 @@ export class PageMatch {
     const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
     if (requestId !== this.#requestId) return;
     const url = tab?.url ?? '';
+    // Plain local parsing, not reactive state; SvelteURL is unnecessary here.
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity
     const pageUrl = URL.canParse(url) ? new URL(url) : undefined;
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity
     const internalPosting = pageUrl?.origin === new URL(HIRE_ORIGIN).origin &&
       /^\/(?:dashboard\/jobs|jobs\/info)\/[\da-f-]{36}\/?$/i.test(pageUrl.pathname);
     if (!isApplicationPageUrl(url) && !internalPosting) {

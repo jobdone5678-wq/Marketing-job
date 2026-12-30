@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import {
   nextkinhrSlugFromUrl,
   isNextkinhrOrigin,
@@ -10,11 +10,15 @@ import {
   getDemographicPreferences,
   getJob,
   saveBankAnswer,
+  getAutofillProfile,
+  getAutofillSessionProfile,
+  ExtensionApiError,
   allowanceRefuses,
   allowanceRemaining,
   type Blocker,
   type TailoredCV,
 } from './nextkinhr';
+import { clearAutofillCache, readAutofillCache, writeAutofillCache } from './autofillProfileCache';
 import { PlanRefused } from './planRefused';
 import { HIRE_ORIGIN } from './auth';
 
@@ -270,6 +274,123 @@ describe('match analysis allowance', () => {
     expect(allowanceRemaining(a({ used: 7 }))).toBe(0);
     expect(allowanceRemaining(a({ used: 2 }))).toBe(3);
     expect(allowanceRemaining(a({ unlimited: true }))).toBeNull();
+  });
+});
+
+describe('autofill profile cache', () => {
+  const profile = {
+    full_name: 'Ada Lovelace',
+    first_name: 'Ada',
+    last_name: 'Lovelace',
+    email: 'ada@example.com',
+    phone: '',
+    location: '',
+    linkedin: '',
+    github: '',
+    portfolio: '',
+    authorized_countries: '',
+    visa_sponsorship_needed: '',
+    desired_salary: '',
+    notice_period: '',
+    willing_to_relocate: '',
+    age_18_or_older: '',
+  };
+  const body = { data: profile, meta: { candidateId: 'candidate-1', profileRevision: 3 } };
+  const stored = (savedAt: number) => ({
+    tokenKey: '',
+    etag: '"v3"',
+    body,
+    savedAt,
+    revision: 3,
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+  beforeEach(async () => {
+    await clearAutofillCache();
+  });
+
+  it('returns a fresh cached body without calling fetch', async () => {
+    await writeAutofillCache('tok', stored(Date.now()));
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await getAutofillSessionProfile('tok');
+    expect(result).toEqual(body);
+    expect(fetchMock).not.toHaveBeenCalled();
+    await expect(getAutofillProfile('tok')).resolves.toEqual(profile);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sends If-None-Match for an expired entry and reuses the body on 304', async () => {
+    await writeAutofillCache('tok', stored(Date.now() - 130_000));
+    const fetchMock = vi.fn(async () => new Response(null, { status: 304, headers: { ETag: '"v3"' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(getAutofillSessionProfile('tok')).resolves.toEqual(body);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toMatch(/\/api\/v1\/me\/autofill-profile$/);
+    expect(init.credentials).toBe('omit');
+    expect(init.headers).toEqual({ Authorization: 'Bearer tok', 'If-None-Match': '"v3"' });
+
+    // The 304 refreshed savedAt, so the next read is a fresh cache hit.
+    await expect(getAutofillSessionProfile('tok')).resolves.toEqual(body);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('stores the ETag, body and profile revision on 200', async () => {
+    const fetchMock = vi.fn(async () =>
+      Response.json(body, { headers: { ETag: '"v3"' } }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(getAutofillSessionProfile('tok')).resolves.toEqual(body);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const cached = await readAutofillCache('tok');
+    expect(cached?.etag).toBe('"v3"');
+    expect(cached?.body).toEqual(body);
+    expect(cached?.revision).toBe(3);
+
+    await expect(getAutofillSessionProfile('tok')).resolves.toEqual(body);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('throws ExtensionApiError for non-200 responses', async () => {
+    const fetchMock = vi.fn(async () => Response.json({ error: 'profile unavailable' }, { status: 500 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const err = await getAutofillSessionProfile('tok').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ExtensionApiError);
+    expect((err as ExtensionApiError).status).toBe(500);
+    expect((err as ExtensionApiError).message).toBe('profile unavailable (HTTP 500)');
+  });
+
+  it('does not reuse another account\'s cached profile', async () => {
+    await writeAutofillCache('token-a', stored(Date.now()));
+    const otherBody = { data: { ...profile, email: 'other@example.com' }, meta: { candidateId: 'candidate-2', profileRevision: 1 } };
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      Response.json(otherBody, { headers: { ETag: '"v1"' } }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(getAutofillSessionProfile('token-b')).resolves.toEqual(otherBody);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect((init.headers as Record<string, string>)['If-None-Match']).toBeUndefined();
+  });
+
+  it('retries once without If-None-Match when a 304 arrives with no cached body', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 304 }))
+      .mockResolvedValueOnce(Response.json(body, { headers: { ETag: '"v3"' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(getAutofillSessionProfile('tok')).resolves.toEqual(body);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const first = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    const second = fetchMock.mock.calls[1]?.[1] as RequestInit;
+    expect((first.headers as Record<string, string>)['If-None-Match']).toBeUndefined();
+    expect((second.headers as Record<string, string>)['If-None-Match']).toBeUndefined();
   });
 });
 

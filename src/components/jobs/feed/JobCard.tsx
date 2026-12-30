@@ -6,6 +6,8 @@ import { Bookmark, MapPin } from 'lucide-react';
 import type { Job } from '@/lib/jobs/nextkinhr-types';
 import { CompanyLogo } from '@/components/layout/company-logo';
 import { LinkedInIcon } from '@/components/layout/tech-icons';
+import { JobDiscoveryBadge } from '@/components/recruiter-outreach/JobDiscoveryBadge';
+import type { JobDiscoveryStatus } from '@/lib/recruiter-outreach/types';
 import {
   getCountryFlag,
   getCountryName,
@@ -31,6 +33,7 @@ interface JobCardProps {
   atsMatch?: AtsMatchInfo | null;
   isApplied?: boolean;
   hasResumeProfile?: boolean;
+  discoveryStatus?: { status: JobDiscoveryStatus; contactCount: number } | null;
 }
 
 export const JobCard = React.memo(function JobCard({
@@ -42,6 +45,7 @@ export const JobCard = React.memo(function JobCard({
   atsMatch,
   isApplied = false,
   hasResumeProfile,
+  discoveryStatus,
 }: JobCardProps) {
   const countryCode = job.countries?.[0];
   const flag = getCountryFlag(countryCode);
@@ -216,7 +220,7 @@ export const JobCard = React.memo(function JobCard({
       )}
 
       {/* Bottom Source Row */}
-      <div className="flex items-center gap-2 pt-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <span className="inline-flex items-center gap-1.5 rounded-md border border-neutral-200/90 bg-white px-2 py-0.5 text-xs font-medium text-neutral-700 shadow-2xs dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300">
           {rawSource === 'linkedin' ? (
             <LinkedInIcon className="size-3 shrink-0" />
@@ -228,6 +232,15 @@ export const JobCard = React.memo(function JobCard({
             {sourceKindLabel}
           </span>
         </span>
+
+        {discoveryStatus && (
+          <JobDiscoveryBadge
+            jobSlug={job.public_slug}
+            status={discoveryStatus.status}
+            contactCount={discoveryStatus.contactCount}
+            compact
+          />
+        )}
       </div>
     </article>
   );

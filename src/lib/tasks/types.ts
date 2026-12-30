@@ -6,7 +6,8 @@ export type TaskKind =
   | 'resume_tailor'
   | 'application_answers'
   | 'embed_answer_bank'
-  | 'embed_experience_atom';
+  | 'embed_experience_atom'
+  | 'contact_discovery';
 export interface BackgroundTask {
   id: string;
   actor_id: string;
