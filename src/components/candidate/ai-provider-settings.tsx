@@ -57,17 +57,6 @@ import {
 
 export type AiMode = 'server' | 'portal_byok' | 'extension_byok' | 'local';
 
-export type AiProvider =
-  | 'server'
-  | 'openai'
-  | 'openrouter'
-  | 'deepseek'
-  | 'groq'
-  | 'mistral'
-  | 'ollama'
-  | 'lm_studio'
-  | 'custom';
-
 /**
  * Legacy presets kept for API/backward compatibility.
  * The rebuilt UI reads provider metadata from /api/ai/providers and models

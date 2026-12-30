@@ -33,7 +33,3 @@ export function getJobLink(value?: string): string | undefined {
     return undefined;
   }
 }
-
-export function normalizeJobSkill(skill: string): string {
-  return skill.toLowerCase().trim();
-}

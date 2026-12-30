@@ -131,8 +131,6 @@ export function sanitizeReturnTo(raw: unknown, fallback = '/'): string {
   return trimmed;
 }
 
-export const sanitizeOAuthReturnTo = sanitizeReturnTo;
-
 function resolveCookieKey(keyOverride?: string | Buffer): Buffer {
   return getEncryptionKey(keyOverride);
 }
@@ -226,9 +224,6 @@ export function readOAuthStateCookie(
     return null;
   }
 }
-
-export const encryptOAuthCookie = createOAuthStateCookie;
-export const decryptOAuthCookie = readOAuthStateCookie;
 
 export function secureCompareStrings(left: unknown, right: unknown): boolean {
   if (typeof left !== 'string' || typeof right !== 'string') return false;
@@ -373,5 +368,3 @@ export async function exchangeOpenRouterCode(
       : null;
   return { key, userId: providerUserId };
 }
-
-export const exchangeCodeForOpenRouterKey = exchangeOpenRouterCode;

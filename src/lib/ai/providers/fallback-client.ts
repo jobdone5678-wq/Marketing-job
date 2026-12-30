@@ -154,8 +154,6 @@ export interface FallbackProviderClientOptions {
   cooldownSeconds?: number | null;
 }
 
-export type FallbackProviderClientConfig = FallbackProviderClientOptions;
-
 interface NormalizedEntry {
   providerId: string;
   modelId: string;

@@ -174,21 +174,6 @@ export interface AiFallbackPolicyPatch {
   chain?: unknown[];
 }
 
-export interface AiCustomProvider {
-  id: string;
-  user_id: string;
-  label: string;
-  provider_id: string;
-  api_style: string;
-  base_url: string;
-  default_headers: Record<string, unknown>;
-  discovered_models: unknown[];
-  last_discovered_at: string | null;
-  last_discovery_error: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
 export interface AiModelAccess {
   user_id: string;
   provider_id: string;

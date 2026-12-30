@@ -1,14 +1,17 @@
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { hasGmailSendScope } from '@/lib/cover-letters/types';
-import { emailConfig } from '@/lib/email-confirmations/config';
+import {
+  DEFAULT_GMAIL_RETURN_TO as DEFAULT_RETURN_TO,
+  emailConfig,
+  sanitizeGmailReturnTo as sanitizeReturnTo,
+} from '@/lib/email-confirmations/config';
 import { decryptToken, equalSecret } from '@/lib/email-confirmations/crypto';
 import { encryptToken } from '@/lib/email-confirmations/crypto';
 import { gmailJson } from '@/lib/email-confirmations/gmail';
 import { invalidateCachePrefix } from '@/lib/db/cache';
 import { adminClient, checkDb, requireCaptureStaff } from '@/lib/email-confirmations/server';
 
-const DEFAULT_RETURN_TO = '/dashboard/email-confirmations';
 const GMAIL_READONLY_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
 
 function isAllowedRedirectOrigin(origin: string): boolean {
@@ -26,21 +29,6 @@ function isAllowedRedirectOrigin(origin: string): boolean {
       return true;
   } catch {}
   return false;
-}
-
-function sanitizeReturnTo(raw: unknown): string {
-  if (typeof raw !== 'string') return DEFAULT_RETURN_TO;
-  const trimmed = raw.trim();
-  if (
-    !trimmed.startsWith('/dashboard/') ||
-    trimmed.includes('//') ||
-    trimmed.includes('\\') ||
-    trimmed.includes(':') ||
-    /[\r\n\u0000?#]/.test(trimmed)
-  ) {
-    return DEFAULT_RETURN_TO;
-  }
-  return trimmed;
 }
 
 export async function GET(request: Request) {

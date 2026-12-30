@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Inbox, AlertCircle } from 'lucide-react';
+import { AlertCircle } from 'lucide-react';
 
 export function WorkspaceSkeleton({ rows = 5 }: { rows?: number }) {
   return (
@@ -19,29 +19,6 @@ export function WorkspaceSkeleton({ rows = 5 }: { rows?: number }) {
           <div className="skeleton hidden h-8 w-24 rounded-[8px] sm:block" />
         </div>
       ))}
-    </div>
-  );
-}
-
-export function WorkspaceEmpty({
-  title,
-  description,
-  action,
-  icon: Icon = Inbox,
-}: {
-  title: string;
-  description: string;
-  action?: ReactNode;
-  icon?: typeof Inbox;
-}) {
-  return (
-    <div className="border-border animate-fade-rise flex min-h-[18rem] flex-col items-center justify-center gap-3 rounded-[16px] border border-dashed p-8 text-center">
-      <Icon aria-hidden="true" className="text-muted-foreground size-5 stroke-[1.5]" />
-      <div className="max-w-md">
-        <h2 className="text-foreground text-[15px] font-medium tracking-tight">{title}</h2>
-        <p className="text-muted-foreground mt-2 text-[13px] leading-5">{description}</p>
-      </div>
-      {action && <div className="mt-2">{action}</div>}
     </div>
   );
 }
