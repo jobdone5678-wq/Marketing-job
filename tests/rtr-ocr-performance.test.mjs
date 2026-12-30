@@ -166,9 +166,12 @@ test('image OCR extracts recruiter email screenshots and leaves unreadable files
   assert.equal(extracted.vendor_contact_phone, '+1 (602) 555-0123 ext. 124');
   assert.equal(extracted.hourly_rate, '25');
   assert.equal(extracted.notes, 'Rate basis: C2C');
+  assert.equal(extracted.rtr_type, 'c2c');
   assert.equal(extracted.vendor_contact_email, null);
   assert.equal(extracted.rtr_date, null);
 
+  text = text.replace('on C2C', 'on W2');
+  assert.equal((await (await invoke()).json()).extracted.rtr_type, 'w2');
   text = '';
   const unreadable = await invoke();
   assert.equal(unreadable.status, 422);
@@ -225,6 +228,19 @@ test('AI OCR tolerates numeric rates and null enum/array fields', async () => {
   } finally {
     if (originalKey === undefined) delete process.env.OPENAI_API_KEY;
     else process.env.OPENAI_API_KEY = originalKey;
+  }
+});
+
+test('RTR deployment includes the binary for every installed Tesseract CPU variant', async () => {
+  const { readdirSync } = await import('node:fs');
+  const path = await import('node:path');
+  const { default: config } = loadRouteModule('next.config', { path, dotenv: { config() {} } });
+  const patterns = config.outputFileTracingIncludes['/api/rtr/ocr'];
+  const core = './node_modules/tesseract.js-core';
+  const binaries = readdirSync(core).filter((file) => file.endsWith('.wasm'));
+  assert.ok(binaries.length);
+  for (const file of binaries) {
+    assert.ok(patterns.some((pattern) => path.matchesGlob(core + '/' + file, pattern)), file);
   }
 });
 
