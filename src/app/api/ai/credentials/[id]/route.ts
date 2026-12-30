@@ -1,5 +1,6 @@
 import { resolveAuthUserId } from '@/lib/ai/ai-provider-data';
 import { deleteProviderCredential } from '@/lib/ai/providers/store';
+import { writeAuditLog } from '@/lib/audit/log';
 import { cors } from '@/lib/http/cors';
 
 export const runtime = 'nodejs';
@@ -52,6 +53,13 @@ export async function DELETE(request: Request, context?: any) {
         Response.json({ ok: false, error: 'Credential not found.' }, { status: 404 }),
       );
     }
+    // Audit log the credential deletion
+    await writeAuditLog(options.db, {
+      actor: userId,
+      action: 'credential.deleted',
+      entity: 'ai_provider_credentials',
+      entityId: id,
+    });
     return respond(request, Response.json({ ok: true }));
   } catch {
     return respond(

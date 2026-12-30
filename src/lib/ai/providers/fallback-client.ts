@@ -8,6 +8,7 @@ import {
 } from '../provider-client';
 import type { AiFallbackPolicy } from './store';
 import { recordAttemptTelemetry, normalizeUsageTokens } from './usage';
+import { checkProviderCircuit, recordProviderCircuit } from './circuit-breaker';
 
 export type ProviderRetryCategory =
   | 'rate_limit'
@@ -130,6 +131,7 @@ export function isRetryableProviderError(error: unknown, retryOn?: unknown): boo
 export interface FallbackChainEntry {
   providerId: string;
   modelId?: string;
+  credentialId?: string | null;
   client: ProviderClient;
 }
 
@@ -158,6 +160,7 @@ interface NormalizedEntry {
   providerId: string;
   modelId: string;
   client: ProviderClient;
+  credentialId?: string | null;
 }
 
 function normalizeChainEntry(
@@ -181,7 +184,13 @@ function normalizeChainEntry(
     (typeof maybeEntry.modelId === 'string' && maybeEntry.modelId.trim()) ||
     (typeof (client as ProviderClient).model === 'string' && (client as ProviderClient).model) ||
     '';
-  return { providerId, modelId, client };
+  const credentialId =
+    typeof maybeEntry.credentialId === 'string'
+      ? maybeEntry.credentialId
+      : typeof (client as any).credentialId === 'string'
+        ? (client as any).credentialId
+        : null;
+  return { providerId, modelId, client, credentialId };
 }
 
 export class FallbackProviderClient extends ProviderClient {
@@ -300,6 +309,20 @@ export class FallbackProviderClient extends ProviderClient {
         throw lastError ?? timeoutErr;
       }
 
+      // Circuit breaker: check before each attempt; skip entry if blocked
+      // without incrementing attemptsMade so the loop continues to the next entry.
+      if (this.userId && this.db) {
+        const cb = await checkProviderCircuit(this.db, {
+          userId: this.userId,
+          providerId: entry.providerId,
+          credentialId: entry.credentialId,
+          probeSeconds: 10,
+        });
+        if (!cb.allowed) {
+          continue;
+        }
+      }
+
       const attemptNumber = attemptsMade;
       attemptsMade += 1;
       const attemptStart = Date.now();
@@ -313,6 +336,16 @@ export class FallbackProviderClient extends ProviderClient {
         });
         const latencyMs = Date.now() - attemptStart;
         const tokens = normalizeUsageTokens(result.usage as any);
+        if (this.userId && this.db) {
+          await recordProviderCircuit(this.db, {
+            userId: this.userId,
+            providerId: entry.providerId,
+            credentialId: entry.credentialId,
+            ok: true,
+            errorCode: null,
+            cooldownSeconds: this.cooldownSeconds ?? 60,
+          });
+        }
         await recordAttemptTelemetry({
           db: this.db,
           userId: this.userId,
@@ -335,6 +368,17 @@ export class FallbackProviderClient extends ProviderClient {
         const latencyMs = Date.now() - attemptStart;
         if (attemptNumber === 0) originalError = error;
         lastError = error;
+        const errorCategory = classifyProviderRetryCategory(error);
+        if (this.userId && this.db && RETRYABLE_CATEGORIES.has(errorCategory)) {
+          await recordProviderCircuit(this.db, {
+            userId: this.userId,
+            providerId: entry.providerId,
+            credentialId: entry.credentialId,
+            ok: false,
+            errorCode: errorCategory,
+            cooldownSeconds: this.cooldownSeconds ?? 60,
+          });
+        }
 
         await recordAttemptTelemetry({
           db: this.db,

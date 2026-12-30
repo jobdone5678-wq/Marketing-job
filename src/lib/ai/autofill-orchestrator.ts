@@ -655,11 +655,13 @@ async function buildClientFromSelection(
         providerId: selection.providerId,
         modelId: selection.modelId,
         client: primaryClient,
+        credentialId: selection.credentialId ?? null,
       },
       ...fallbackEntries.map((entry, index) => ({ 
         providerId: entry.providerId,
         modelId: entry.modelId,
         client: buildEndpointClient(entry, index + 1, true),
+        credentialId: entry.credentialId ?? null,
       })),
     ];
     return new fallbackModule.FallbackProviderClient({

@@ -9,6 +9,7 @@ import {
 } from './ai-provider-data';
 import { encryptSecret, decryptSecret } from './encryption';
 import { cors } from '@/lib/http/cors';
+import { writeAuditLog } from '@/lib/audit/log';
 import {
   PROVIDERS,
   getProvider,
@@ -1119,6 +1120,14 @@ async function updateSettings(request: Request, options?: SettingsRouteOptions) 
             options?.db,
           ),
         );
+        // Audit log: credential saved
+        await writeAuditLog(options?.db, {
+          actor: userId,
+          action: 'credential.saved',
+          entity: 'ai_provider_credentials',
+          entityId: resolvedProviderId,
+          metadata: { authType: effectiveAuthType, label: v2Label },
+        });
       }
     }
 
@@ -1151,6 +1160,14 @@ async function updateSettings(request: Request, options?: SettingsRouteOptions) 
         fallbackPatch.consentAt = existingFallbackPolicy?.consent_at ?? new Date().toISOString();
       }
       await safeWrite(() => saveFallbackPolicy(userId, fallbackPatch, options?.db));
+      // Audit log: fallback policy saved
+      await writeAuditLog(options?.db, {
+        actor: userId,
+        action: 'fallback_policy.saved',
+        entity: 'ai_fallback_policies',
+        entityId: resolvedProviderId ?? 'unknown',
+        metadata: { enabled: fallbackPatch.enabled, consentVersion: fallbackPatch.consentVersion },
+      });
     }
 
     const payload = await buildSettingsPayload(userId, options?.db);

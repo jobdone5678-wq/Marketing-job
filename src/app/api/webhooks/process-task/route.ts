@@ -2,8 +2,9 @@ import { NextResponse } from 'next/server';
 import { database, checkDb, CaptureError } from '@/lib/db/admin';
 import { aiConfiguration } from '@/lib/ai/config';
 import { claimAndExecuteTask } from '@/lib/tasks/run-task';
-import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
+import { getConfiguredWebhookSecrets, isAuthorizedWebhookRequest } from '@/lib/webhooks/auth';
+import { claimWebhookDelivery, markWebhookProcessed } from '@/lib/webhooks/inbox';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -15,25 +16,6 @@ const DEFERRED_AI_KINDS = new Set([
   'application_answers',
 ]);
 
-function getConfiguredWebhookSecrets(): string[] {
-  return [
-    process.env.WEBHOOK_SECRET,
-    process.env.SUPABASE_WEBHOOK_SECRET,
-    process.env.EMAIL_SYNC_SECRET,
-  ]
-    .map((value) => value?.trim())
-    .filter((value): value is string => Boolean(value && value.length >= 16));
-}
-
-function isAuthorizedWebhookRequest(request: Request, validSecrets: string[]): boolean {
-  const header = request.headers.get('authorization') || request.headers.get('x-webhook-secret');
-  const supplied = header?.replace(/^Bearer\s+/i, '') || '';
-  if (!supplied) return false;
-  const digest = (value: string) => createHash('sha256').update(value).digest();
-  const suppliedDigest = digest(supplied);
-  return validSecrets.some((secret) => timingSafeEqual(suppliedDigest, digest(secret)));
-}
-
 export async function POST(request: Request) {
   const validSecrets = getConfiguredWebhookSecrets();
   if (validSecrets.length === 0) {
@@ -44,12 +26,14 @@ export async function POST(request: Request) {
   }
 
   let targetTaskId: unknown;
+  let bodyDeliveryId: unknown;
   try {
     const body = await request.json();
     if (body?.table && !['background_tasks', 'candidate_documents'].includes(body.table)) {
       return NextResponse.json({ error: 'Provide a valid task identifier.' }, { status: 400 });
     }
     targetTaskId = body?.record?.task_id || body?.record?.id || body?.taskId || body?.id;
+    bodyDeliveryId = body?.deliveryId;
   } catch {
     return NextResponse.json({ error: 'Provide a valid task identifier.' }, { status: 400 });
   }
@@ -79,10 +63,27 @@ export async function POST(request: Request) {
       });
     }
 
+    // Deduplicate only when the caller supplies a per-delivery ID. Never key by
+    // taskId, because retries, lease recoveries, and DLQ replays share taskId.
+    const rawDeliveryId =
+      request.headers.get('x-webhook-delivery-id') ||
+      request.headers.get('x-idempotency-key') ||
+      (typeof bodyDeliveryId === 'string' ? bodyDeliveryId : '');
+    const deliveryId = rawDeliveryId.trim();
+    if (deliveryId) {
+      const webhookClaim = await claimWebhookDelivery(db, 'process-task', deliveryId, null);
+      if (webhookClaim.duplicate) {
+        return NextResponse.json({ success: true, taskId: parsedTaskId.data, status: 'duplicate' });
+      }
+    }
+
     const outcome = await claimAndExecuteTask(db, parsedTaskId.data, {
       fallbackErrorMessage: 'Task processing failed. Check server configuration and retry.',
       isTransient: (error) => error instanceof CaptureError && error.status === 502,
     });
+    if (deliveryId) {
+      await markWebhookProcessed(db, 'process-task', deliveryId);
+    }
     if (!outcome.claimed) {
       return NextResponse.json({ success: true, taskId: parsedTaskId.data, status: 'not_claimed' });
     }
