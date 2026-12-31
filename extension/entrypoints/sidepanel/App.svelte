@@ -391,6 +391,7 @@
     onSignIn={handleSignIn}
     {pageMatch}
     {form}
+    onRescan={refreshPlan}
     {notices}
     {asksApplied}
     appliedCandidate={applied.candidate}
