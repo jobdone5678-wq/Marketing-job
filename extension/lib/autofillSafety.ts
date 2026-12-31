@@ -10,7 +10,7 @@ const factualQuestion =
 const directFactualQuestion =
   /^(?:how many|how much|what (?:is|are) your (?:desired|expected|current|target)?\s*(?:salary|compensation|pay|notice|years|age|degree|name|email|phone|address|city|state|country|postal|zip|location)|when (?:can|are) you available|are you (?:legally |currently )?(?:authorized|eligible|willing|at least|18)|will you (?:now or in the future )?require)/i;
 const proseQuestion =
-  /\b(?:why|describe|tell us|explain|share|summari[sz]e|give an example|walk (?:us|me) through|elaborate|discuss|cover letter|personal statement|motivation|additional (?:information|comments)|anything else|about yourself|approach afterward|what (?:interests|motivates|excites|makes|would|was|is your experience)|how (?:did|have|would) you)\b/i;
+  /\b(?:why|describe|tell us|explain|share|summari[sz]e|give an example|walk (?:us|me) through|elaborate|discuss|cover letter|personal statement|motivation|additional (?:information|comments)|anything else|about yourself|approach afterward|what (?:interests|motivates|excites|makes|would|was|is your experience|is the key|is your approach|do you value|sets you apart|drives you)|how (?:did|have|would|do) you)\b/i;
 const strongProseCue =
   /\b(?:describe|tell us|explain|give an example|walk (?:us|me) through|elaborate|cover letter|personal statement|motivation|about yourself|approach afterward|why (?:do|are|would) you|how (?:did|have|would) you)\b/i;
 

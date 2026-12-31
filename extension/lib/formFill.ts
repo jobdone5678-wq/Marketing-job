@@ -1883,6 +1883,7 @@ async function fillApplication(
 
     if (stopped()) return;
     if (abortAiPlanning) break remainingPhases;
+    let reportedProseError = false;
     for (const field of await remaining()) {
       if (stopped()) return;
       if (field.tag !== 'textarea' || field.combo || !isAutofillProse(field.label)) continue;
@@ -1917,11 +1918,21 @@ async function fillApplication(
             { fieldId: field.fieldId, label: field.label, value: result.answer, frame: field.frame, form: field.form },
           ]);
         }
-      } catch {
+      } catch (err) {
         if (!stopped()) {
+          const reason =
+            err instanceof ExtensionApiError
+              ? `${err.message.replace(/\s*\(HTTP \d+\)$/, '').trim()} (HTTP ${err.status})`
+              : err instanceof Error && err.message.trim()
+                ? err.message.trim()
+                : 'Prose answer generation failed';
           issues.push(field.label);
           setCheckpoint(pid, { execution: 'prose_error', verification: 'failed' }, field);
-          setLifecycle(field, 'failed_after_recovery', { reason: 'Prose answer generation failed', reasonCode: 'PROSE_ERROR' });
+          setLifecycle(field, 'failed_after_recovery', { reason, reasonCode: 'PROSE_ERROR' });
+          if (!reportedProseError) {
+            panel.notice(`AI draft failed for an open-ended question: ${reason}`);
+            reportedProseError = true;
+          }
         }
       }
     }
