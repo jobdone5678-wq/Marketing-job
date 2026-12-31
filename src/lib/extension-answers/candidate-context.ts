@@ -2,17 +2,7 @@ import 'server-only';
 import { z } from 'zod';
 import { extensionProfile } from '@/lib/capture/server';
 import { checkDb, database, CaptureError } from '@/lib/db/admin';
-import { candidateAccess } from '@/lib/resumes/repository';
 import type { UserProfile } from '@/types/database';
-
-export const extensionJobSchema = z.object({
-  jobTitle: z.string().trim().min(1).max(500),
-  companyName: z.string().trim().min(1).max(500),
-  jobDescription: z.string().trim().min(40).max(100000),
-  jobUrl: z.string().url().max(4000),
-  consent: z.literal(true),
-  requestId: z.uuid(),
-});
 
 export type ExtensionJob = {
   jobTitle: string;
@@ -83,24 +73,6 @@ export async function resumeRequestBody(request: Request): Promise<unknown> {
   }
 }
 
-export function canonicalExtensionJob(input: ExtensionJob): ExtensionJob {
-  const url = new URL(input.jobUrl);
-  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) {
-    throw new CaptureError('Provide a valid HTTP(S) job URL.', 400);
-  }
-  url.hash = '';
-  for (const key of [...url.searchParams.keys()]) {
-    if (/^(utm_|fbclid$|gclid$)/i.test(key)) url.searchParams.delete(key);
-  }
-  url.searchParams.sort();
-  return {
-    jobTitle: input.jobTitle,
-    companyName: input.companyName,
-    jobDescription: input.jobDescription,
-    jobUrl: url.toString(),
-  };
-}
-
 export function normalizeCandidate(candidate: unknown): any {
   if (!candidate || typeof candidate !== 'object') return null;
   const cand = candidate as Record<string, any>;
@@ -134,30 +106,6 @@ export function normalizeCandidate(candidate: unknown): any {
     skills,
     employment: rows(facts.employment_history).length ? rows(facts.employment_history) : rows(cand.employment_history),
     education: rows(facts.education_history).length ? rows(facts.education_history) : rows(cand.education_history),
-  };
-}
-
-export async function fingerprint(value: unknown): Promise<string> {
-  const bytes = new TextEncoder().encode(
-    typeof value === 'string' ? value : JSON.stringify(value)
-  );
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
-export function candidateFromText(source: string, filename = ''): any {
-  const raw = text(source).replace(/\r\n/g, '\n');
-  if (raw.length < 30) throw new Error('Resume content too short.');
-  const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
-  const name = lines[0] || 'Candidate';
-  return {
-    name,
-    full_name: name,
-    source_text: raw,
-    filename,
-    skills: [],
-    employment_history: [],
-    education_history: [],
   };
 }
 

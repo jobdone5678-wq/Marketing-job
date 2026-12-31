@@ -1,5 +1,4 @@
 import 'server-only';
-import { cookies } from 'next/headers';
 import { createClient } from '@/lib/supabase/server';
 import { database } from '@/lib/db/admin';
 import { CaptureError } from '@/lib/email-confirmations/server';
@@ -57,22 +56,4 @@ export async function requireProfile(): Promise<UserProfile> {
     throw new CaptureError('An approved active account is required.', 403);
   }
   return profile;
-}
-
-/**
- * Kept for callers that need the raw cookie-derived session key (e.g. tests).
- * Not used for caching anymore — the user id is the stable cache key.
- */
-export async function readSessionKey(): Promise<string> {
-  try {
-    const store = await cookies();
-    const all = store.getAll();
-    if (all.length === 0) return '';
-    return all
-      .map((c) => `${c.name}=${c.value}`)
-      .sort()
-      .join(';');
-  } catch {
-    return '';
-  }
 }

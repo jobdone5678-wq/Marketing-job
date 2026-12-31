@@ -75,11 +75,6 @@ export interface ServerManagedInfo {
   providers: string[];
 }
 
-export interface CatalogMeta {
-  source: string | null;
-  fetchedAt: string | null;
-}
-
 export interface TaskOption {
   task: string;
   label: string;

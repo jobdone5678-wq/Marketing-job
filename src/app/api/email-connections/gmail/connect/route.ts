@@ -1,29 +1,15 @@
 import { cookies } from 'next/headers';
 import { createHash, randomBytes } from 'node:crypto';
-import { emailConfig } from '@/lib/email-confirmations/config';
+import {
+  emailConfig,
+  sanitizeGmailReturnTo as sanitizeReturnTo,
+} from '@/lib/email-confirmations/config';
 import { encryptToken } from '@/lib/email-confirmations/crypto';
 import {
   captureErrorResponse,
   requireCaptureStaff,
   requireSameOrigin,
 } from '@/lib/email-confirmations/server';
-
-const DEFAULT_RETURN_TO = '/dashboard/email-confirmations';
-
-function sanitizeReturnTo(raw: unknown): string {
-  if (typeof raw !== 'string') return DEFAULT_RETURN_TO;
-  const trimmed = raw.trim();
-  if (
-    !trimmed.startsWith('/dashboard/') ||
-    trimmed.includes('//') ||
-    trimmed.includes('\\') ||
-    trimmed.includes(':') ||
-    /[\r\n\u0000?#]/.test(trimmed)
-  ) {
-    return DEFAULT_RETURN_TO;
-  }
-  return trimmed;
-}
 
 export async function POST(request: Request) {
   try {

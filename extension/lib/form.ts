@@ -44,13 +44,6 @@ export function markUserEdited(el: Element): void {
   confirmedUnchecked.delete(el);
 }
 
-/** Clears the user-edited flag on a DOM control (for explicit test or session resets). */
-export function clearUserEdited(el: Element): void {
-  userEditedControls.delete(el);
-  const fp = elementFingerprints.get(el);
-  if (fp) userEditedFingerprints.get(el.ownerDocument)?.delete(fp);
-}
-
 /** Returns true when a DOM control (or its stable fingerprint across re-renders) was manually edited or cleared. */
 export function isUserEdited(el: Element, fingerprint?: string): boolean {
   if (userEditedControls.has(el)) return true;

@@ -1064,4 +1064,47 @@ test('API routes: provider catalog, models/refresh accessibility, credentials de
       restoreEnv();
     }
   });
+
+  await t.test('custom refresh accepts unsaved baseUrl/apiKey and recognizes unbilled models as free', async () => {
+    const unsavedKey = 'hub_unsaved_test_key_1234567890';
+    const baseUrl = 'https://api.hub.sybil.com/v1';
+    let capturedUrl = '';
+    let capturedAuth = '';
+    const response = await refreshProviderModelsRoute(
+      new Request('http://localhost/api/ai/providers/custom/refresh?free=1', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${USER_B}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ baseUrl, apiKey: unsavedKey }),
+      }),
+      {
+        params: Promise.resolve({ id: 'custom' }),
+        db,
+        dnsLookup: PUBLIC_DNS,
+        fetchFn: async (url, init) => {
+          capturedUrl = String(url);
+          capturedAuth = new Headers(init?.headers).get('authorization') || '';
+          return Response.json({
+            data: [
+              { id: 'meta-llama/Llama-3.1-8B-Instruct', unbilled: true, context_length: 131072 },
+              { id: 'paid-model', unbilled: false, pricing: { input: 1, output: 2 } },
+            ],
+          });
+        },
+      },
+    );
+    assert.equal(response.status, 200);
+    assert.equal(capturedUrl, `${baseUrl}/models`);
+    assert.equal(capturedAuth, `Bearer ${unsavedKey}`);
+    const body = await response.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.models.length, 1);
+    assert.equal(body.models[0].modelId, 'meta-llama/Llama-3.1-8B-Instruct');
+    assert.equal(body.models[0].free, true);
+    assert.equal(JSON.stringify(body).includes(unsavedKey), false);
+    const creds = await listProviderCredentials(USER_B, db);
+    assert.equal(creds.some((cred) => cred.provider_id === 'custom'), false);
+  });
 });

@@ -57,17 +57,6 @@ import {
 
 export type AiMode = 'server' | 'portal_byok' | 'extension_byok' | 'local';
 
-export type AiProvider =
-  | 'server'
-  | 'openai'
-  | 'openrouter'
-  | 'deepseek'
-  | 'groq'
-  | 'mistral'
-  | 'ollama'
-  | 'lm_studio'
-  | 'custom';
-
 /**
  * Legacy presets kept for API/backward compatibility.
  * The rebuilt UI reads provider metadata from /api/ai/providers and models
@@ -785,20 +774,38 @@ export function AiProviderSettings({ candidateId }: AiProviderSettingsProps) {
     if (!providerId || providerId === 'server') return;
     try {
       setRefreshingModels(true);
+      const trimmedBaseUrl = baseUrl.trim();
+      const trimmedApiKey = apiKey.trim();
+      const trimmedModelId = modelId.trim();
+      const refreshBody: Record<string, string> = {};
+      if (trimmedBaseUrl) refreshBody.baseUrl = trimmedBaseUrl;
+      if (trimmedApiKey) refreshBody.apiKey = trimmedApiKey;
+      if (trimmedModelId) refreshBody.modelId = trimmedModelId;
       const res = await fetch(
         `/api/ai/providers/${encodeURIComponent(registryProviderId(providerId))}/refresh`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({}),
+          body: JSON.stringify(refreshBody),
         }
       );
+      const body = await res.json().catch(() => null);
       if (!res.ok) {
-        const body = await res.json().catch(() => null);
         throw new Error(apiErrorMessage(body, `HTTP ${res.status}`));
       }
-      toast.success('Models refreshed');
-      setModelRefreshNonce((prev) => prev + 1);
+      const refreshedModels = normalizeModels(body, providerId);
+      if (refreshedModels.length > 0) {
+        setModels(refreshedModels);
+        setModelsError(null);
+      }
+      toast.success(
+        refreshedModels.length > 0
+          ? `Loaded ${refreshedModels.length} models`
+          : 'Models refreshed'
+      );
+      if (!trimmedApiKey && !trimmedBaseUrl) {
+        setModelRefreshNonce((prev) => prev + 1);
+      }
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : 'Failed to refresh models');
     } finally {

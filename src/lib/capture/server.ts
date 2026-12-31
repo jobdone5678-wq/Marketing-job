@@ -116,10 +116,6 @@ export async function extensionProfile(request: Request): Promise<ExtensionProfi
   routeTimingModule()?.markRouteAuth?.();
   return profile;
 }
-export async function extensionActor(request: Request) {
-  const profile = await extensionProfile(request);
-  return profile.id;
-}
 
 export async function recordObservation(actor: string, body: unknown, manual = false) {
   const input = z

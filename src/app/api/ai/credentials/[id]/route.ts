@@ -1,4 +1,5 @@
 import { resolveAuthUserId } from '@/lib/ai/ai-provider-data';
+import { resolveRouteId } from '@/lib/ai/providers/route-helpers';
 import { deleteProviderCredential } from '@/lib/ai/providers/store';
 import { writeAuditLog } from '@/lib/audit/log';
 import { cors } from '@/lib/http/cors';
@@ -7,11 +8,6 @@ export const runtime = 'nodejs';
 
 const corsOptions = { methods: 'DELETE, OPTIONS', credentials: false };
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-type RouteContext = {
-  params?: Promise<{ id?: string }> | { id?: string };
-  db?: unknown;
-};
 
 function respond(request: Request, response: Response) {
   response.headers.set('Cache-Control', 'no-store');
@@ -22,14 +18,6 @@ export function OPTIONS(request: Request) {
   return cors(request, new Response(null, { status: 204 }), corsOptions);
 }
 
-async function resolveId(context: RouteContext | undefined): Promise<string> {
-  const raw = context?.params;
-  const params = raw && typeof (raw as Promise<unknown>).then === 'function'
-    ? await (raw as Promise<{ id?: string }>)
-    : (raw as { id?: string } | undefined);
-  return typeof params?.id === 'string' ? params.id.trim() : '';
-}
-
 export async function DELETE(request: Request, context?: any) {
   try {
     const options = context && typeof context === 'object' ? context : {};
@@ -38,7 +26,7 @@ export async function DELETE(request: Request, context?: any) {
       return respond(request, Response.json({ ok: false, error: 'Unauthorized' }, { status: 401 }));
     }
 
-    const id = await resolveId(options);
+    const id = await resolveRouteId(options);
     if (!id || !UUID_REGEX.test(id)) {
       return respond(
         request,

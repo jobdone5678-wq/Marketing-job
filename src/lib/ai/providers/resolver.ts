@@ -38,8 +38,6 @@ export type TaskType =
   | 'relevance_rank'
   | 'embeddings';
 
-export type ResolutionCapability = CapabilityType;
-
 export type ProviderSelectionSource =
   | 'task_override'
   | 'provider_settings'
@@ -890,20 +888,6 @@ export function hasFallbackConsent(
     : [];
   if (!providerId) return false;
   return consented.includes(String(providerId));
-}
-
-export function assertFallbackConsent(
-  policy: AiFallbackPolicy | null | undefined,
-  providerId: string | null | undefined,
-): void {
-  if (!hasFallbackConsent(policy, providerId)) {
-    throw new ProviderResolutionError(
-      `Fallback to provider "${providerId ?? '(missing)'}" requires an enabled fallback policy and explicit consent.`,
-      'FALLBACK_CONSENT_REQUIRED',
-      403,
-      'fallback_chain',
-    );
-  }
 }
 
 async function resolveFallbackChain(input: {

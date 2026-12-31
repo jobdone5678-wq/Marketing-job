@@ -5,16 +5,6 @@
  * no-ops so existing tests continue to pass without modification.
  */
 
-export type AuditLogRecord = {
-  id: number;
-  actor_profile_id: string;
-  action: string;
-  entity: string;
-  entity_id?: string | null;
-  metadata?: Record<string, unknown> | null;
-  created_at: string;
-};
-
 async function resolveAuditDb(db: unknown): Promise<unknown> {
   if (db !== undefined) return db;
   try {

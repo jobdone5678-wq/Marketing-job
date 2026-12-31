@@ -1,8 +1,6 @@
 import 'server-only';
 import { CaptureError } from '@/lib/db/admin';
 
-export type AIProvider = 'openai';
-
 export function getAIModel(explicitBaseURL?: string, explicitApiKey?: string) {
   const raw = process.env.OPENAI_MODEL?.trim();
   const apiKey = explicitApiKey || process.env.OPENAI_API_KEY?.trim() || '';

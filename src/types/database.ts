@@ -41,21 +41,6 @@ export interface UserProfile {
   updated_at: string;
 }
 
-export interface ExperienceAtomRow {
-  id: string;
-  user_id: string;
-  employment_id: string | null;
-  claim: string;
-  claim_key: string;
-  context: string;
-  metrics: string[];
-  skills: string[];
-  provenance: 'cv_import' | 'stated_in_chat' | 'manual' | 'agent_inferred';
-  source_ref: string;
-  created_at: string;
-  updated_at: string;
-}
-
 export interface Candidate {
   id: string;
   user_id?: string | null;
@@ -181,7 +166,6 @@ export interface AppliedResumeSnapshot {
   resumeId?: string | null;
 }
 
-export type CandidateFormData = Omit<Candidate, 'id' | 'created_at' | 'updated_at'>;
 
 export interface RTRDocumentReference {
   id: string;

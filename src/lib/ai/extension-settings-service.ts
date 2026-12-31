@@ -128,6 +128,8 @@ const credentialSchema = z.object({
   api_key: z.string().max(5000).nullable().optional(),
   accessToken: z.string().max(5000).nullable().optional(),
   access_token: z.string().max(5000).nullable().optional(),
+  baseUrl: z.string().url().max(2000).nullable().optional(),
+  base_url: z.string().url().max(2000).nullable().optional(),
   headers: z.record(z.string(), z.string()).optional(),
   organization: z.string().max(500).nullable().optional(),
   project: z.string().max(500).nullable().optional(),
@@ -305,7 +307,7 @@ function sanitizeError(err: unknown): string {
   return message
     .replace(/\bBearer\s+[A-Za-z0-9._\-~+/]+=*/gi, 'Bearer [REDACTED]')
     .replace(
-      /\b(?:sk|vck|gsk)_[A-Za-z0-9_\-]{8,}|\bsk-[A-Za-z0-9_\-]{8,}|AIzaSy[A-Za-z0-9_\-]{8,}/g,
+      /\b(?:sk|vck|gsk|hub)_[A-Za-z0-9_\-]{8,}|\bsk-[A-Za-z0-9_\-]{8,}|AIzaSy[A-Za-z0-9_\-]{8,}/g,
       '[REDACTED_KEY]',
     );
 }
@@ -610,13 +612,56 @@ function isRealSecret(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== '' && !value.includes('••••');
 }
 
+async function upsertCustomProviderRow(
+  userId: string,
+  providerId: string,
+  baseUrl: string,
+  headers: Record<string, string> | undefined,
+  label: string | undefined,
+  db?: unknown,
+): Promise<void> {
+  const client = await resolveDbClient(db);
+  const now = new Date().toISOString();
+  const safeHeaders = headers ?? {};
+  const rowLabel = label?.trim() || 'Custom OpenAI-Compatible';
+  if (typeof client.query === 'function') {
+    await client.query(
+      `INSERT INTO public.ai_custom_providers (user_id, label, provider_id, api_style, base_url, default_headers, updated_at)
+       VALUES ($1, $2, $3, 'openai-compatible', $4, $5, $6)
+       ON CONFLICT (user_id, provider_id) DO UPDATE SET
+         label = EXCLUDED.label,
+         base_url = EXCLUDED.base_url,
+         default_headers = EXCLUDED.default_headers,
+         updated_at = EXCLUDED.updated_at`,
+      [userId, rowLabel, providerId, baseUrl, JSON.stringify(safeHeaders), now],
+    );
+    return;
+  }
+  if (typeof client.from === 'function') {
+    await client.from('ai_custom_providers').upsert(
+      {
+        user_id: userId,
+        label: rowLabel,
+        provider_id: providerId,
+        api_style: 'openai-compatible',
+        base_url: baseUrl,
+        default_headers: safeHeaders,
+        updated_at: now,
+      },
+      { onConflict: 'user_id,provider_id' },
+    );
+  }
+}
+
 function normalizeCredentialInput(credential: AnyRecord | null | undefined) {
   if (!credential) return null;
   const apiKeyRaw = credential.apiKey !== undefined ? credential.apiKey : credential.api_key;
   const accessTokenRaw =
     credential.accessToken !== undefined ? credential.accessToken : credential.access_token;
+  const baseUrlRaw = credential.baseUrl !== undefined ? credential.baseUrl : credential.base_url;
   const apiKey = isRealSecret(apiKeyRaw) ? apiKeyRaw.trim() : undefined;
   const accessToken = isRealSecret(accessTokenRaw) ? accessTokenRaw.trim() : undefined;
+  const baseUrl = typeof baseUrlRaw === 'string' && baseUrlRaw.trim() ? baseUrlRaw.trim() : undefined;
   const headers =
     credential.headers && typeof credential.headers === 'object'
       ? (credential.headers as Record<string, string>)
@@ -630,6 +675,7 @@ function normalizeCredentialInput(credential: AnyRecord | null | undefined) {
   return {
     apiKey,
     accessToken,
+    baseUrl,
     headers,
     organization: credential.organization,
     project: credential.project,
@@ -644,21 +690,27 @@ function normalizeCredentialInput(credential: AnyRecord | null | undefined) {
 function buildCredentialMetadata(
   normalizedCredential: ReturnType<typeof normalizeCredentialInput>,
   existingCredential?: AnyRecord | null,
+  effectiveBaseUrl?: string | null,
 ) {
   const metadata = normalizeJsonObject(existingCredential?.non_secret_metadata);
-  if (!normalizedCredential) return metadata;
-  if (normalizedCredential.headers !== undefined) metadata.headers = normalizedCredential.headers;
-  if (normalizedCredential.organization !== undefined && normalizedCredential.organization !== null) {
-    metadata.organization = normalizedCredential.organization;
+  if (normalizedCredential) {
+    if (normalizedCredential.headers !== undefined) metadata.headers = normalizedCredential.headers;
+    if (normalizedCredential.organization !== undefined && normalizedCredential.organization !== null) {
+      metadata.organization = normalizedCredential.organization;
+    }
+    if (normalizedCredential.project !== undefined && normalizedCredential.project !== null) {
+      metadata.project = normalizedCredential.project;
+    }
+    if (normalizedCredential.accountId !== undefined && normalizedCredential.accountId !== null) {
+      metadata.accountId = normalizedCredential.accountId;
+    }
+    if (normalizedCredential.region !== undefined && normalizedCredential.region !== null) {
+      metadata.region = normalizedCredential.region;
+    }
   }
-  if (normalizedCredential.project !== undefined && normalizedCredential.project !== null) {
-    metadata.project = normalizedCredential.project;
-  }
-  if (normalizedCredential.accountId !== undefined && normalizedCredential.accountId !== null) {
-    metadata.accountId = normalizedCredential.accountId;
-  }
-  if (normalizedCredential.region !== undefined && normalizedCredential.region !== null) {
-    metadata.region = normalizedCredential.region;
+  const baseCandidate = normalizedCredential?.baseUrl || (effectiveBaseUrl?.trim() || undefined);
+  if (baseCandidate) {
+    metadata.baseUrl = baseCandidate;
   }
   return metadata;
 }
@@ -1075,21 +1127,54 @@ async function updateSettings(request: Request, options?: SettingsRouteOptions) 
       let v2ExpiresAt: string | null | undefined = undefined;
       const v2Label = normalizedCredential?.label || 'default';
 
+      const effectiveCustomBaseUrl =
+        (typeof baseUrl === 'string' && baseUrl.trim() ? baseUrl.trim() : undefined) ||
+        normalizedCredential?.baseUrl ||
+        (typeof existing?.base_url === 'string' && existing.base_url.trim()
+          ? existing.base_url.trim()
+          : undefined);
+
       if (normalizedCredential) {
         newV2Secret = isRealSecret(credentialApiKey)
           ? credentialApiKey
           : isRealSecret(credentialAccessToken)
           ? credentialAccessToken
           : undefined;
-        v2Metadata = buildCredentialMetadata(normalizedCredential, existingDefaultCredential);
+        v2Metadata = buildCredentialMetadata(
+          normalizedCredential,
+          existingDefaultCredential,
+          resolvedProviderId === 'custom' || (baseUrl && baseUrl.trim())
+            ? effectiveCustomBaseUrl
+            : undefined,
+        );
         v2ExpiresAt =
           normalizedCredential.expiresAt !== undefined
             ? normalizedCredential.expiresAt
             : existingDefaultCredential?.expires_at ?? null;
       } else if (isNewLegacyKey && isRealSecret(trimmedApiKey)) {
         newV2Secret = trimmedApiKey;
-        v2Metadata = buildCredentialMetadata(null, existingDefaultCredential);
+        v2Metadata = buildCredentialMetadata(
+          null,
+          existingDefaultCredential,
+          resolvedProviderId === 'custom' || (baseUrl && baseUrl.trim())
+            ? effectiveCustomBaseUrl
+            : undefined,
+        );
         v2ExpiresAt = existingDefaultCredential?.expires_at ?? null;
+      }
+
+      if (resolvedProviderId === 'custom' && effectiveCustomBaseUrl && targetMode !== 'server') {
+        await safeWrite(() =>
+          upsertCustomProviderRow(
+            userId,
+            resolvedProviderId,
+            effectiveCustomBaseUrl,
+            (v2Metadata.headers as Record<string, string> | undefined) ??
+              normalizedCredential?.headers,
+            normalizedCredential?.label,
+            options?.db,
+          ),
+        );
       }
 
       if (newV2Secret && resolvedProviderId) {

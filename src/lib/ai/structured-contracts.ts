@@ -19,5 +19,3 @@ export const ChooseContractSchema = z.object({
   evidenceIds: z.array(z.string()).optional(),
   reason: z.string().optional(),
 });
-
-export type ChooseOutput = z.infer<typeof ChooseContractSchema>;
