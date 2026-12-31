@@ -1,4 +1,4 @@
-import { resolveAuthUserId } from '@/lib/ai/ai-provider-data';
+import { getUserAiProviderConfig, resolveAuthUserId } from '@/lib/ai/ai-provider-data';
 import { checkRateLimit } from '@/lib/shared/rate-limit';
 import { getCatalogModels } from '@/lib/ai/providers/catalog';
 import {
@@ -159,6 +159,14 @@ export async function POST(request: Request, context?: any) {
         : typeof body?.base_url === 'string'
           ? body.base_url.trim()
           : '';
+    const rawBodyApiKey =
+      typeof body?.apiKey === 'string'
+        ? body.apiKey.trim()
+        : typeof body?.api_key === 'string'
+          ? body.api_key.trim()
+          : '';
+    const bodyApiKey =
+      rawBodyApiKey && !rawBodyApiKey.includes('••••') ? rawBodyApiKey : '';
     if (bodyBaseUrl && !definition.allowsCustomBaseUrl) {
       return respond(
         request,
@@ -171,6 +179,7 @@ export async function POST(request: Request, context?: any) {
 
     const db = await resolveRouteDbClient(options.db);
     const customRow = db ? await loadCustomProviderRow(db, userId, providerId) : null;
+    const savedConfig = await getUserAiProviderConfig(userId, options.db).catch(() => null);
 
     let credentialRecord: AiProviderCredential | null = null;
     try {
@@ -185,7 +194,11 @@ export async function POST(request: Request, context?: any) {
     let accessToken: string | undefined;
     let authType: string | undefined;
 
-    if (credentialRecord) {
+    if (bodyApiKey) {
+      apiKey = bodyApiKey;
+      accessToken = bodyApiKey;
+      authType = 'api_key';
+    } else if (credentialRecord) {
       try {
         const secret = decryptProviderCredentialSecret(credentialRecord, userId);
         apiKey = secret;
@@ -237,12 +250,20 @@ export async function POST(request: Request, context?: any) {
         : typeof metadata.base_url === 'string'
           ? metadata.base_url.trim()
           : '';
+    const savedConfigBaseUrl =
+      savedConfig &&
+      (savedConfig.provider === providerId || (providerId === 'custom' && savedConfig.mode !== 'server')) &&
+      typeof savedConfig.base_url === 'string' &&
+      savedConfig.base_url.trim()
+        ? savedConfig.base_url.trim()
+        : '';
     const baseUrl =
       bodyBaseUrl ||
       (typeof customRow?.base_url === 'string' && customRow.base_url.trim()
         ? customRow.base_url.trim()
         : '') ||
       metadataBaseUrl ||
+      savedConfigBaseUrl ||
       definition.defaultBaseUrl.trim();
 
     if (definition.requiresBaseUrl && !baseUrl) {
@@ -304,43 +325,46 @@ export async function POST(request: Request, context?: any) {
     }
 
     const discoveredModels = result.models;
-    const credentialId = credentialRecord?.id ?? null;
-    await recordVerifiedModels(
-      userId,
-      providerId,
-      discoveredModels,
-      credentialId,
-      now,
-      options.db,
-    );
-    if (
-      requestedModelId &&
-      !discoveredModels.some((model) => model.modelId === requestedModelId)
-    ) {
-      await recordModelAccess(
-        userId,
-        {
-          providerId,
-          modelId: requestedModelId,
-          credentialId,
-          accessibility: 'verified_denied',
-          accessibilitySource: 'model_discovery',
-          verifiedAt: now,
-          lastErrorCode: 'MODEL_NOT_LISTED',
-        },
-        options.db,
-      ).catch(() => null);
-    }
-
-    if (customRow) {
-      await updateCustomProviderDiscovery(
-        db,
+    const isUnsavedPreview = Boolean(bodyApiKey) && !credentialRecord;
+    const credentialId = bodyApiKey ? null : credentialRecord?.id ?? null;
+    if (!isUnsavedPreview) {
+      await recordVerifiedModels(
         userId,
         providerId,
         discoveredModels,
+        credentialId,
         now,
-        null,
+        options.db,
       );
+      if (
+        requestedModelId &&
+        !discoveredModels.some((model) => model.modelId === requestedModelId)
+      ) {
+        await recordModelAccess(
+          userId,
+          {
+            providerId,
+            modelId: requestedModelId,
+            credentialId,
+            accessibility: 'verified_denied',
+            accessibilitySource: 'model_discovery',
+            verifiedAt: now,
+            lastErrorCode: 'MODEL_NOT_LISTED',
+          },
+          options.db,
+        ).catch(() => null);
+      }
+
+      if (customRow) {
+        await updateCustomProviderDiscovery(
+          db,
+          userId,
+          providerId,
+          discoveredModels,
+          now,
+          null,
+        );
+      }
     }
 
     const combined = mergeModelLists(getCatalogModels(providerId), discoveredModels);

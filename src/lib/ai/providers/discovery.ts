@@ -253,7 +253,12 @@ function parseApiModelItem(
     cost.output !== null &&
     cost.input === 0 &&
     cost.output === 0;
-  const free = local || zeroPriced || /:free$/i.test(modelId) || record.is_free === true;
+  const free =
+    local ||
+    zeroPriced ||
+    /:free$/i.test(modelId) ||
+    record.is_free === true ||
+    record.unbilled === true;
 
   let contextLimit: number | null = null;
   const contextCandidate = record.context_length ?? record.contextLimit;
