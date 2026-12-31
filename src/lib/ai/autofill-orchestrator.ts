@@ -647,7 +647,13 @@ async function buildClientFromSelection(
   }
 
   const primaryClient = buildEndpointClient(selection, 0, false);
-  if (!wrapFallback) return primaryClient;
+  const attachSelectionMeta = <T extends ProviderClient>(client: T): T => {
+    const meta = client as T & { selectionSource?: string; resolvedProviderId?: string };
+    if (typeof selection?.source === 'string') meta.selectionSource = selection.source;
+    if (typeof selection?.providerId === 'string') meta.resolvedProviderId = selection.providerId;
+    return client;
+  };
+  if (!wrapFallback) return attachSelectionMeta(primaryClient);
 
   try {
     const chain = [
@@ -664,20 +670,22 @@ async function buildClientFromSelection(
         credentialId: entry.credentialId ?? null,
       })),
     ];
-    return new fallbackModule.FallbackProviderClient({
-      chain,
-      policy: selection.fallbackPolicy,
-      consentVersion: selection.fallbackPolicy?.consent_version ?? null,
-      userId: actorId,
-      task,
-      db,
-      capability: selection.capability ?? 'language',
-      selectedProviderId: selection.providerId,
-      selectedModelId: selection.modelId,
-      cooldownSeconds: selection.fallbackPolicy?.cooldown_seconds ?? null,
-    });
+    return attachSelectionMeta(
+      new fallbackModule.FallbackProviderClient({
+        chain,
+        policy: selection.fallbackPolicy,
+        consentVersion: selection.fallbackPolicy?.consent_version ?? null,
+        userId: actorId,
+        task,
+        db,
+        capability: selection.capability ?? 'language',
+        selectedProviderId: selection.providerId,
+        selectedModelId: selection.modelId,
+        cooldownSeconds: selection.fallbackPolicy?.cooldown_seconds ?? null,
+      }),
+    );
   } catch {
-    return primaryClient;
+    return attachSelectionMeta(primaryClient);
   }
 }
 

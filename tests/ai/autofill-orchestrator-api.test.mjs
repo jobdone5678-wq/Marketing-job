@@ -1347,9 +1347,18 @@ test('autofill orchestrator: server-enforced endpoints, feature flag, ownership 
       delete process.env.AI_PROVIDER_DEFAULT_MODEL;
       delete process.env.OPENAI_BASE_URL;
       delete process.env.OPENAI_MODEL;
+      // Mismatched base URL + key prefix must fail loudly instead of silently redirecting or substituting a model.
       process.env.OPENAI_BASE_URL = 'https://stale.example/v1';
       process.env.OPENAI_MODEL = 'hy4-flash:free';
       process.env.OPENAI_API_KEY = 'AIzaSyTestGeminiKey';
+      const mismatch = resolveDefaultServerAiConfig();
+      assert.ok(mismatch.configurationError);
+      assert.equal(mismatch.apiKey, '');
+      assert.notEqual(mismatch.model, 'gemini-2.5-flash');
+
+      // When no conflicting base URL/model override is set, key prefix auto-detection works cleanly.
+      delete process.env.OPENAI_BASE_URL;
+      delete process.env.OPENAI_MODEL;
       assert.equal(resolveDefaultServerAiConfig().baseUrl, 'https://generativelanguage.googleapis.com/v1beta/openai');
       assert.equal(resolveDefaultServerAiConfig().model, 'gemini-2.5-flash');
 

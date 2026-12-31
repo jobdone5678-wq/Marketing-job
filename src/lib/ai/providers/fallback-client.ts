@@ -29,6 +29,14 @@ const RETRYABLE_CATEGORIES: ReadonlySet<ProviderRetryCategory> = new Set([
   'server_error',
 ]);
 
+/**
+ * Categories allowed only when explicitly opted into via fallback policy retry_on.
+ * Never included in DEFAULT_RETRY_ON so unavailable models never trigger silent switching.
+ */
+const OPT_IN_FALLBACK_CATEGORIES: ReadonlySet<ProviderRetryCategory> = new Set([
+  'not_found',
+]);
+
 const DEFAULT_RETRY_ON = ['rate_limit', 'timeout', 'network', 'server_error'];
 
 function normalizeRetryOn(values: unknown): string[] {
@@ -41,14 +49,17 @@ function normalizeRetryOn(values: unknown): string[] {
       .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
       .replace(/[-\s]+/g, '_')
       .toLowerCase();
-    if (snake) normalized.add(snake);
+    if (!snake) continue;
+    if (snake === 'model_not_found') normalized.add('not_found');
+    else normalized.add(snake);
   }
   return [...normalized];
 }
 
 /**
  * Classifies a ProviderError into a retry category. Auth/payment/validation/
- * not_found/aborted categories are never retryable regardless of policy.
+ * aborted categories are never retryable regardless of policy.
+ * `not_found` is only eligible when explicitly opted into via policy `retry_on`.
  */
 export function classifyProviderRetryCategory(error: unknown): ProviderRetryCategory {
   if (!error || typeof error !== 'object') return 'other';
@@ -121,11 +132,16 @@ export function classifyProviderRetryCategory(error: unknown): ProviderRetryCate
 
 export function isRetryableProviderError(error: unknown, retryOn?: unknown): boolean {
   const category = classifyProviderRetryCategory(error);
-  if (!RETRYABLE_CATEGORIES.has(category)) return false;
   const allowed = normalizeRetryOn(
     retryOn === undefined ? DEFAULT_RETRY_ON : retryOn,
   );
-  return allowed.includes(category);
+  if (RETRYABLE_CATEGORIES.has(category)) {
+    return allowed.includes(category);
+  }
+  if (OPT_IN_FALLBACK_CATEGORIES.has(category) && retryOn !== undefined) {
+    return allowed.includes(category);
+  }
+  return false;
 }
 
 export interface FallbackChainEntry {

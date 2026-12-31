@@ -1,5 +1,12 @@
 import { createHash } from 'node:crypto';
 import { OrchestratorError, resolveProviderClient } from '../ai/autofill-orchestrator';
+import {
+  formatModelUnavailableMessage,
+  formatPaymentRequiredMessage,
+  isModelUnavailableError,
+  isPaymentRequiredError,
+  type AiErrorSourceContext,
+} from '../ai/error-utils';
 import { ProviderError, stripMarkdownFences, type ChatMessage, type GenerateCompletionOptions } from '../ai/provider-client';
 import type { DnsLookupFn } from '../ai/ssrf-guard';
 import { cached as cachedValue, cacheGet, cacheSet, CACHE_KEYS } from '../db/cache';
@@ -161,7 +168,11 @@ function formatTruthForPrompt(truth: CandidateTruthContext): string {
   return lines.join('\n');
 }
 
-function mapProviderError(error: unknown, providerMode: string): never {
+function mapProviderError(
+  error: unknown,
+  providerMode: string,
+  sourceContext?: AiErrorSourceContext,
+): never {
   if (error instanceof CoverLetterError) throw error;
   if (error instanceof OrchestratorError) {
     if (error.code === 'DIRECT_PROVIDER_MODE') {
@@ -191,8 +202,15 @@ function mapProviderError(error: unknown, providerMode: string): never {
     throw new CoverLetterError(error.message, error.status || 502, 'PROVIDER_ERROR');
   }
   if (error instanceof ProviderError) {
+    const context: AiErrorSourceContext = { providerMode, ...sourceContext };
+    if (isPaymentRequiredError(error)) {
+      throw new CoverLetterError(formatPaymentRequiredMessage(context), 402, 'PAYMENT_REQUIRED');
+    }
+    if (isModelUnavailableError(error)) {
+      throw new CoverLetterError(formatModelUnavailableMessage(context), 404, 'MODEL_NOT_FOUND');
+    }
     if (error.status === 401 || error.status === 403) {
-      if (providerMode === 'server') {
+      if (context.source === 'server_default' || (!context.source && providerMode === 'server')) {
         throw new CoverLetterError(
           'The server AI provider rejected the configured key or model access. Check the production AI credentials in Vercel.',
           503,
@@ -390,6 +408,21 @@ export async function generateCoverLetter(
     mapProviderError(error, providerMode);
   }
 
+  const clientMeta = client as {
+    model?: string;
+    baseUrl?: string;
+    resolvedProviderId?: string;
+    providerId?: string;
+    selectionSource?: string;
+  };
+  const sourceContext: AiErrorSourceContext = {
+    providerMode,
+    providerId: clientMeta.resolvedProviderId ?? clientMeta.providerId ?? null,
+    modelId: typeof clientMeta.model === 'string' ? clientMeta.model : null,
+    baseUrl: typeof clientMeta.baseUrl === 'string' ? clientMeta.baseUrl : null,
+    source: clientMeta.selectionSource ?? null,
+  };
+
   options?.onStage?.('drafting');
 
   const systemPrompt = [
@@ -477,7 +510,7 @@ export async function generateCoverLetter(
           continue;
         }
       }
-      mapProviderError(error, providerMode);
+      mapProviderError(error, providerMode, sourceContext);
     }
 
     let candidateJson: unknown = completion.rawJson;

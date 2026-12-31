@@ -7,6 +7,13 @@ import { z } from 'zod';
 import { database, checkDb, CaptureError } from '@/lib/db/admin';
 import type { BackgroundTask } from '@/lib/tasks/types';
 import { requireAIConfiguration, getAIResponseFormat } from './config';
+import {
+  formatModelUnavailableMessage,
+  formatPaymentRequiredMessage,
+  isModelUnavailableError,
+  isPaymentRequiredError,
+  type AiErrorSourceContext,
+} from './error-utils';
 import { OrchestratorError, resolveProviderClient } from './autofill-orchestrator';
 import { ProviderError, type ChatMessage } from './provider-client';
 export { getAIModel } from './config';
@@ -174,6 +181,7 @@ export async function structuredAI<T>(
   let legacyConfig: ReturnType<typeof requireAIConfiguration> | null = null;
   let model = '';
   let unifiedProvider = false;
+  let errorSourceContext: AiErrorSourceContext = {};
 
   try {
     if (actorId) {
@@ -184,6 +192,18 @@ export async function structuredAI<T>(
         });
         model = resolvedClient.model;
         unifiedProvider = true;
+        const clientMeta = resolvedClient as {
+          baseUrl?: string;
+          resolvedProviderId?: string;
+          providerId?: string;
+          selectionSource?: string;
+        };
+        errorSourceContext = {
+          providerId: clientMeta.resolvedProviderId ?? clientMeta.providerId ?? null,
+          modelId: model,
+          baseUrl: typeof clientMeta.baseUrl === 'string' ? clientMeta.baseUrl : null,
+          source: clientMeta.selectionSource ?? null,
+        };
       } catch (err: any) {
         if (err instanceof CaptureError) throw err;
         if (err instanceof OrchestratorError) {
@@ -400,14 +420,13 @@ export async function structuredAI<T>(
         422
       );
     if (err instanceof ProviderError) {
-      if (err.status === 402)
-        throw new CaptureError(
-          'The AI provider returned Payment Required (HTTP 402). Check credits, billing status and model access with the configured AI provider, then retry.',
-          402
-        );
+      if (isPaymentRequiredError(err))
+        throw new CaptureError(formatPaymentRequiredMessage(errorSourceContext), 402);
       if (err.status === 401) {
         throw new CaptureError('The AI provider API key is invalid or unauthorized.', 401);
       }
+      if (isModelUnavailableError(err))
+        throw new CaptureError(formatModelUnavailableMessage(errorSourceContext), 404);
       if (err.status === 403)
         throw new CaptureError(
           'The AI provider denied access to the configured model (HTTP 403). Check that your API account plan allows this model, or select an available model and retry.',

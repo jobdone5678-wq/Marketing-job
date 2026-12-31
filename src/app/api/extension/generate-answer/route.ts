@@ -12,6 +12,13 @@ import { z } from 'zod';
 import { isAutofillProse, isPrivateAutofillField, isUrlField } from '@/lib/ai/autofill-field-safety';
 import { isUnreviewedResume } from '@/lib/candidate/confirmed-facts';
 import { OrchestratorError, resolveProviderClient, withUpstreamTransientRetry } from '@/lib/ai/autofill-orchestrator';
+import {
+  formatModelUnavailableMessage,
+  formatPaymentRequiredMessage,
+  isModelUnavailableError,
+  isPaymentRequiredError,
+  type AiErrorSourceContext,
+} from '@/lib/ai/error-utils';
 import { ProviderError } from '@/lib/ai/provider-client';
 import { listExperienceBank } from '@/lib/candidate/experience';
 import { listScreeningAnswerBank } from '@/lib/candidate/answerbank';
@@ -237,10 +244,24 @@ export async function POST(request: Request) {
     }
 
     let rawAnswer: string;
+    let sourceContext: AiErrorSourceContext = {};
     const timeout = AbortSignal.timeout(30_000);
     const signal = AbortSignal.any([request.signal, timeout]);
     try {
       const client = await resolveProviderClient(actor.id, { signal, task: 'generate_answer' });
+      const clientMeta = client as {
+        model?: string;
+        baseUrl?: string;
+        resolvedProviderId?: string;
+        providerId?: string;
+        selectionSource?: string;
+      };
+      sourceContext = {
+        providerId: clientMeta.resolvedProviderId ?? clientMeta.providerId ?? null,
+        modelId: typeof clientMeta.model === 'string' ? clientMeta.model : null,
+        baseUrl: typeof clientMeta.baseUrl === 'string' ? clientMeta.baseUrl : null,
+        source: clientMeta.selectionSource ?? null,
+      };
       const experience = prefetchedExperience;
       if (/recraft|dall-e|midjourney|flux|stable-diffusion/i.test(client.model)) {
         throw new CaptureError('The configured model generates images. Select a text model.', 422);
@@ -307,6 +328,12 @@ Strict Rules:
       if (error instanceof CaptureError) throw error;
       if (error instanceof OrchestratorError) throw new CaptureError(error.message, error.status);
       if (error instanceof ProviderError) {
+        if (isPaymentRequiredError(error)) {
+          throw new CaptureError(formatPaymentRequiredMessage(sourceContext), 402);
+        }
+        if (isModelUnavailableError(error)) {
+          throw new CaptureError(formatModelUnavailableMessage(sourceContext), 404);
+        }
         if (error.status === 401 || error.status === 403 || error.code === 'AUTH_FAILED') {
           throw new CaptureError('The AI provider rejected the configured credentials.', 401);
         }
