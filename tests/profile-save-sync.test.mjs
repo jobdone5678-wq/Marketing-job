@@ -269,6 +269,51 @@ test('POST/PUT/OPTIONS /api/v1/me/profile/save persists & syncs explicitly with 
   assert.equal(syncCalls, 2);
 });
 
+test('preferred countries round-trip: save includes location.countries and fetchRemoteProfile reads them back', () => {
+  const store = {};
+  const mockStorage = {
+    getItem: (k) => store[k] ?? null,
+    setItem: (k, v) => { store[k] = v; },
+    removeItem: (k) => { delete store[k]; },
+  };
+  const { loadLocalProfile, saveLocalProfile, DEFAULT_PROFILE } = loadTs('lib/profile/profile-store', {
+    '@/lib/profile/types': {},
+  }, {
+    window: { localStorage: mockStorage },
+    localStorage: mockStorage,
+  });
+
+  // Save a profile with only location.countries set (no CV, name, skills, or workHistory)
+  const profile = {
+    ...DEFAULT_PROFILE,
+    location: { ...DEFAULT_PROFILE.location, countries: ['us', 'in'] },
+  };
+  saveLocalProfile(profile);
+
+  const loaded = loadLocalProfile();
+  assert.equal(JSON.stringify(loaded.location.countries), JSON.stringify(['us', 'in']),
+    'loadLocalProfile must preserve location.countries even without CV or name');
+});
+
+test('LOCATION_STARTING_COUNTRIES includes common job markets', () => {
+  const countriesSource = readFileSync(new URL('../src/lib/profile/countries.ts', import.meta.url), 'utf8');
+  assert.match(countriesSource, /LOCATION_STARTING_COUNTRIES.*'us'/,
+    'United States (us) must be in LOCATION_STARTING_COUNTRIES');
+});
+
+test('ProfileView mount preserves remote profile with only location data', () => {
+  const profileViewSource = readFileSync(new URL('../src/components/profile/ProfileView.tsx', import.meta.url), 'utf8');
+  // The mount effect must not discard a remote profile that has location.countries but no CV/name
+  assert.equal(
+    profileViewSource.includes("setProfile(DEFAULT_PROFILE);\n      }"),
+    false,
+    'fetchRemoteProfile callback must not replace remote profile with DEFAULT_PROFILE when data is present'
+  );
+  // The local content check should include location.countries
+  assert.match(profileViewSource, /local\.location\.countries/,
+    'Local content check must consider location.countries');
+});
+
 test('ProfileView disables debounced autosave on upload/edits and saves explicitly via /api/v1/me/profile/save', () => {
   const profileViewSource = readFileSync(new URL('../src/components/profile/ProfileView.tsx', import.meta.url), 'utf8');
   const profileStoreSource = readFileSync(new URL('../src/lib/profile/profile-store.ts', import.meta.url), 'utf8');

@@ -1,11 +1,11 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import { Search, X, ChevronDown, Sparkles, Check } from 'lucide-react';
+import { useEffect, useOptimistic, useRef, useState, useTransition } from 'react';
+import { Search, X, ChevronDown, Sparkles, Check, Loader2 } from 'lucide-react';
 import { TechBadgeIcon } from '@/components/layout/tech-icons';
+import { CountryFlag } from '@/components/ui/country-flag';
 import {
   CATEGORY_LABELS,
-  getCountryFlag,
   getCountryName,
   formatCount,
 } from '@/lib/jobs/nextkinhr-formatters';
@@ -210,6 +210,17 @@ function CountryMultiSelect({
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
   const ref = useRef<HTMLDivElement>(null);
+  const [isPending, startToggleTransition] = useTransition();
+  const [optimisticCountries, setOptimistic] = useOptimistic(
+    activeCountries,
+    (current: string[], toggled: string) => {
+      const lc = toggled.toLowerCase();
+      const currentLc = current.map((c) => c.toLowerCase());
+      return currentLc.includes(lc)
+        ? current.filter((c) => c.toLowerCase() !== lc)
+        : [...current, toggled];
+    },
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -220,12 +231,10 @@ function CountryMultiSelect({
     return () => document.removeEventListener('mousedown', onDown);
   }, [open]);
 
-  const activeSet = new Set(activeCountries.map((c) => c.toLowerCase()));
+  const activeSet = new Set(optimisticCountries.map((c) => c.toLowerCase()));
 
-  // Facet countries by count, plus any active country missing from the facets so it
-  // can still be toggled off.
   const options = Object.entries(countryCounts).sort((a, b) => b[1] - a[1]);
-  for (const code of activeCountries) {
+  for (const code of optimisticCountries) {
     if (!(code in countryCounts) && !options.some(([c]) => c.toLowerCase() === code.toLowerCase())) {
       options.unshift([code, 0]);
     }
@@ -239,11 +248,18 @@ function CountryMultiSelect({
     : options;
 
   const label =
-    activeCountries.length === 0
-      ? '🌍 Worldwide'
-      : activeCountries.length === 1
-        ? `${getCountryFlag(activeCountries[0])} ${getCountryName(activeCountries[0])}`
-        : `🌍 ${activeCountries.length} countries`;
+    optimisticCountries.length === 0
+      ? 'Worldwide'
+      : optimisticCountries.length === 1
+        ? getCountryName(optimisticCountries[0])
+        : `${optimisticCountries.length} countries`;
+
+  const handleToggle = (code: string) => {
+    startToggleTransition(() => {
+      setOptimistic(code);
+      onToggleCountry(code);
+    });
+  };
 
   return (
     <div className="relative inline-flex items-center" ref={ref}>
@@ -253,18 +269,24 @@ function CountryMultiSelect({
         aria-expanded={open}
         aria-label="Filter by country"
         onClick={() => setOpen((v) => !v)}
-        className={`flex cursor-pointer items-center gap-1 rounded-lg border py-1.5 pr-7 pl-2.5 text-xs font-medium shadow-2xs focus:outline-none ${
-          activeCountries.length > 0
+        className={`flex cursor-pointer items-center gap-1.5 rounded-lg border py-1.5 pr-7 pl-2.5 text-xs font-medium shadow-2xs focus:outline-none ${
+          optimisticCountries.length > 0
             ? 'border-neutral-400 bg-neutral-50 text-neutral-900 dark:border-neutral-500 dark:bg-neutral-800 dark:text-neutral-100'
             : 'border-neutral-200 bg-white text-neutral-800 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200'
         }`}
       >
+        {optimisticCountries.length === 1 ? (
+          <CountryFlag code={optimisticCountries[0]} name={label} className="size-3.5 shrink-0 rounded-sm" />
+        ) : (
+          <span aria-hidden="true">🌍</span>
+        )}
         {label}
+        {isPending && <Loader2 className="size-3 animate-spin text-neutral-400" />}
       </button>
       <ChevronDown className="pointer-events-none absolute right-2 size-3 text-neutral-400" />
 
       {open && (
-        <div className="absolute top-full left-0 z-20 mt-1 w-60 rounded-lg border border-neutral-200 bg-white p-2 shadow-lg dark:border-neutral-700 dark:bg-neutral-900">
+        <div className="absolute top-full left-0 z-20 mt-1 w-64 rounded-lg border border-neutral-200 bg-white p-2 shadow-lg dark:border-neutral-700 dark:bg-neutral-900">
           <input
             autoFocus
             value={search}
@@ -285,7 +307,7 @@ function CountryMultiSelect({
                   type="button"
                   role="option"
                   aria-selected={selected}
-                  onClick={() => onToggleCountry(code)}
+                  onClick={() => handleToggle(code)}
                   className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition hover:bg-neutral-100 dark:hover:bg-neutral-800 ${
                     selected ? 'font-semibold text-neutral-900 dark:text-neutral-100' : 'text-neutral-700 dark:text-neutral-300'
                   }`}
@@ -293,8 +315,9 @@ function CountryMultiSelect({
                   <span className="flex size-3.5 shrink-0 items-center justify-center">
                     {selected && <Check className="size-3.5 text-emerald-600 dark:text-emerald-400" />}
                   </span>
+                  <CountryFlag code={code} name={getCountryName(code)} className="size-4 shrink-0 rounded-sm" />
                   <span className="flex-1 truncate">
-                    {getCountryFlag(code)} {getCountryName(code)}
+                    {getCountryName(code)}
                   </span>
                   {count > 0 && (
                     <span className="text-[10px] text-neutral-400">{formatCount(count)}</span>

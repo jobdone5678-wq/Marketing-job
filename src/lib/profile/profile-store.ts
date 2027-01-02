@@ -90,7 +90,8 @@ export function loadLocalProfile(): CandidateProfileState {
       parsed.contacts?.email ||
       parsed.dateOfBirth ||
       (Array.isArray(parsed.skills) && parsed.skills.length > 0) ||
-      (Array.isArray(parsed.workHistory) && parsed.workHistory.length > 0)
+      (Array.isArray(parsed.workHistory) && parsed.workHistory.length > 0) ||
+      (Array.isArray(parsed.location?.countries) && parsed.location.countries.length > 0)
     );
     if (!hasManualOrCv) {
       return DEFAULT_PROFILE;
@@ -183,7 +184,8 @@ export async function fetchRemoteProfile(): Promise<CandidateProfileState | null
       (typeof c.full_name === 'string' && c.full_name.trim() && c.full_name !== 'Applicant') ||
       (typeof facts.date_of_birth === 'string' && facts.date_of_birth.trim()) ||
       (Array.isArray(facts.skills) && facts.skills.length > 0) ||
-      (Array.isArray(facts.workHistory) && facts.workHistory.length > 0)
+      (Array.isArray(facts.workHistory) && facts.workHistory.length > 0) ||
+      (Array.isArray(facts.location?.countries) && facts.location.countries.length > 0)
     );
 
     if (!hasParsedOrManualProfile) {

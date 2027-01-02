@@ -72,7 +72,7 @@ export function SiteHeader({ title, subtitle }: { title?: string; subtitle?: str
       <form
         role="search"
         onSubmit={submit}
-        className="w-full max-w-[18rem] shrink-0 sm:max-w-sm md:max-w-md"
+        className="min-w-0 flex-1 max-w-[18rem] sm:max-w-sm md:max-w-md"
       >
         <label htmlFor="workspace-search" className="sr-only">
           Search jobs

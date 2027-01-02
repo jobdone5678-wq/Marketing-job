@@ -233,7 +233,8 @@ export function ProfileView() {
     void Promise.resolve().then(() => {
       const local = loadLocalProfile();
       const hasLocalContent = Boolean(
-        local.cv?.filename || local.contacts.fullName || local.skills.length > 0 || local.workHistory.length > 0
+        local.cv?.filename || local.contacts.fullName || local.skills.length > 0 || local.workHistory.length > 0 ||
+        (local.location.countries && local.location.countries.length > 0)
       );
       if (!hasLocalContent) {
         setProfile(DEFAULT_PROFILE);
@@ -244,17 +245,8 @@ export function ProfileView() {
     });
 
     void fetchRemoteProfile().then((remote) => {
-      if (
-        remote &&
-        (remote.cv?.filename ||
-          remote.contacts.fullName ||
-          remote.skills.length > 0 ||
-          remote.workHistory.length > 0)
-      ) {
-        setProfile(remote);
-      } else {
-        setProfile(DEFAULT_PROFILE);
-      }
+      if (!remote) return;
+      setProfile(remote);
     });
 
     void fetch('/api/v1/me/demographic-preferences', { credentials: 'include', cache: 'no-store' })

@@ -9,5 +9,5 @@ export interface CountryOption {
 
 export const COUNTRIES: CountryOption[] = rawCountries as CountryOption[];
 
-export const POPULAR_COUNTRY_CODES = ['al', 'dz', 'ad', 'ao', 'ar', 'am', 'au', 'at'];
-export const LOCATION_STARTING_COUNTRIES = ['in', 'af', 'ax', 'al', 'dz', 'as', 'ad', 'ao'];
+export const POPULAR_COUNTRY_CODES = ['us', 'in', 'gb', 'ca', 'au', 'de', 'sg', 'ae'];
+export const LOCATION_STARTING_COUNTRIES = ['us', 'in', 'gb', 'ca', 'au', 'de', 'sg', 'ae'];
