@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button, EmptyState } from 'nextkinhr-design-system';
   import { TOP_FRAME } from '../../lib/tools/attachCv';
   import type { HireUser } from '../../lib/auth';
   import type { AppliedJob } from './applied.svelte';
@@ -30,6 +31,7 @@
     onSignIn,
     pageMatch,
     form,
+    onRescan,
     notices,
     asksApplied,
     appliedCandidate,
@@ -64,6 +66,7 @@
     onSignIn: () => void;
     pageMatch: PageMatch;
     form: FormPlan;
+    onRescan: () => Promise<void>;
     notices: string[];
     asksApplied: boolean;
     appliedCandidate: AppliedJob | null;
@@ -104,6 +107,26 @@
    * than a pile of cards.
    */
   let focusForm = $derived(autofilling || form.plan !== null);
+  let emptyScan = $derived(
+    form.read && !focusForm && !form.planError && !form.questionsSeen && !form.sent && !form.closed,
+  );
+  let scanning = $state(false);
+
+  async function rescan() {
+    scanning = true;
+    try {
+      await onRescan();
+    } finally {
+      scanning = false;
+    }
+  }
+
+  // A portal can reveal an already mounted form without changing its controls.
+  $effect(() => {
+    if (!emptyScan) return;
+    const timer = window.setTimeout(onRescan, 1500);
+    return () => window.clearTimeout(timer);
+  });
 
   let missingCard = $state<HTMLElement | null>(null);
 
@@ -194,6 +217,19 @@
           {autofillDiagnostics}
           {autofillDebugReport}
         />
+      {/if}
+
+      {#if emptyScan && pageMatch.status === 'empty' && !pageMatch.canAddJob && !asksApplied}
+        <EmptyState
+          title="No application fields found"
+          description="Open the application form, then scan again. If the form is already visible, check that NextKinHR has access to this site."
+        >
+          {#snippet action()}
+            <Button variant="outline" size="sm" onclick={rescan} disabled={scanning}>
+              {scanning ? 'Scanning…' : 'Scan again'}
+            </Button>
+          {/snippet}
+        </EmptyState>
       {/if}
 
       {#if autofillRefusal}

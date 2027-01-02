@@ -178,6 +178,32 @@ function parseStructuredProbeResult(completion: { rawJson?: unknown; text?: stri
   return Boolean(value && typeof value === 'object' && !Array.isArray(value) && (value as Record<string, unknown>).ok === true);
 }
 
+function extractSafeUpstreamError(responseBody?: string): string | null {
+  if (!responseBody || typeof responseBody !== 'string') return null;
+  let message = '';
+  try {
+    const parsed = JSON.parse(responseBody) as { error?: { message?: unknown } | string; message?: unknown };
+    if (typeof parsed?.error === 'string') message = parsed.error;
+    else if (parsed?.error && typeof parsed.error === 'object' && typeof parsed.error.message === 'string') {
+      message = parsed.error.message;
+    } else if (typeof parsed?.message === 'string') {
+      message = parsed.message;
+    }
+  } catch {
+    return null;
+  }
+  const cleaned = message
+    .replace(/\s+/g, ' ')
+    .replace(/\bBearer\s+[A-Za-z0-9._\-~+/]+=*/gi, 'Bearer [REDACTED]')
+    .replace(
+      /\b(?:sk|vck|gsk|hub)_[A-Za-z0-9_\-]{8,}|\bsk-[A-Za-z0-9_\-]{8,}|AIzaSy[A-Za-z0-9_\-]{8,}/g,
+      '[REDACTED_KEY]',
+    )
+    .trim();
+  if (!cleaned) return null;
+  return cleaned.length > 220 ? `${cleaned.slice(0, 217)}...` : cleaned;
+}
+
 export async function testAiConnection(request: Request, options?: TestConnectionRouteOptions) {
   const json = await runTestAiConnection(request, options);
   return respond(request, json);
@@ -689,7 +715,11 @@ async function runTestAiConnection(request: Request, options?: TestConnectionRou
       }
       const status = error.status === 403 ? 401 : error.status;
       const exposedStatus = [401, 429, 503, 504].includes(status) ? status : 502;
-      return failure(`Chat completion failed (HTTP ${error.status}).`, exposedStatus, {
+      const detail = extractSafeUpstreamError(error.responseBody);
+      const message = detail
+        ? `Chat completion failed (HTTP ${error.status}): ${detail}`
+        : `Chat completion failed (HTTP ${error.status}).`;
+      return failure(message, exposedStatus, {
         providerStatus: error.status,
       });
     }

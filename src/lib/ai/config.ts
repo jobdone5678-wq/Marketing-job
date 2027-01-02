@@ -1,53 +1,11 @@
 import 'server-only';
 import { CaptureError } from '@/lib/db/admin';
+import { resolveDefaultServerAiConfig } from './server-ai-config';
 
-export type AIProvider = 'openai';
-
-export function getAIModel(explicitBaseURL?: string, explicitApiKey?: string) {
-  const raw = process.env.OPENAI_MODEL?.trim();
-  const apiKey = explicitApiKey || process.env.OPENAI_API_KEY?.trim() || '';
-  const baseURL =
-    explicitBaseURL ||
-    (apiKey.startsWith('AIzaSy')
-      ? 'https://generativelanguage.googleapis.com/v1beta/openai/'
-      : apiKey.startsWith('sk-or-')
-        ? 'https://openrouter.ai/api/v1'
-        : apiKey.startsWith('sk-xt-')
-          ? 'https://api.xkiro.com/v1'
-          : process.env.OPENAI_BASE_URL?.trim() || '');
-
-  // Gemini mappings
-  if (apiKey.startsWith('AIzaSy') || baseURL.includes('generativelanguage.googleapis.com')) {
-    if (
-      !raw ||
-      raw === 'gpt-4o-mini' ||
-      raw === 'auto' ||
-      !raw.startsWith('gemini-') ||
-      raw === 'gemini-2.5-flash'
-    ) {
-      return 'gemini-2.0-flash';
-    }
-    return raw;
-  }
-
-  // Mistral mappings
-  if (raw === 'mistralai/mistral-large-4-0' || raw === 'mistral-large-4-0') {
-    return 'mistralai/mistral-large-2512';
-  }
-
-  // Muse Spark mappings
-  if (raw === 'free/muse-spark-1.3' || raw === 'muse-spark-1.3') {
-    if (baseURL.includes('openrouter')) {
-      return 'meta/muse-spark-1.3';
-    }
-    return 'mistralai/mistral-large-2512';
-  }
-
-  if (baseURL.includes('xkiro') && (raw === 'auto' || !raw || raw.startsWith('meta/'))) {
-    return 'mistralai/mistral-large-2512';
-  }
-  return raw || 'gpt-4o-mini';
+export function getAIModel() {
+  return resolveDefaultServerAiConfig().model;
 }
+
 export function getAIResponseFormat() {
   return process.env.OPENAI_RESPONSE_FORMAT?.trim() === 'json_schema'
     ? ('json_schema' as const)
@@ -55,20 +13,15 @@ export function getAIResponseFormat() {
 }
 
 function configuration() {
-  const apiKey = process.env.OPENAI_API_KEY?.trim() || '';
-  let baseURL = process.env.OPENAI_BASE_URL?.trim().replace(/\/+$/, '') || undefined;
+  const resolved = resolveDefaultServerAiConfig();
+  const baseURL = resolved.baseUrl?.trim().replace(/\/+$/, '') || undefined;
+  const missing = resolved.apiKey ? [] : ['OPENAI_API_KEY'];
+  const issues: string[] = [];
 
-  // Auto-detect provider if key has a known provider prefix
-  if (apiKey.startsWith('AIzaSy')) {
-    baseURL = 'https://generativelanguage.googleapis.com/v1beta/openai/';
-  } else if (apiKey.startsWith('sk-or-')) {
-    baseURL = 'https://openrouter.ai/api/v1';
-  } else if (apiKey.startsWith('sk-xt-')) {
-    baseURL = 'https://api.xkiro.com/v1';
+  if (resolved.configurationError) {
+    issues.push(resolved.configurationError);
   }
 
-  const missing = apiKey ? [] : ['OPENAI_API_KEY'];
-  const issues: string[] = [];
   if (baseURL) {
     try {
       const url = new URL(baseURL);
@@ -79,20 +32,31 @@ function configuration() {
         url.password ||
         url.search ||
         url.hash
-      )
+      ) {
         issues.push(
-          'OPENAI_BASE_URL must be an HTTP(S) API base URL without credentials, query parameters or fragments.'
+          'Server AI base URL must be an HTTP(S) API base URL without credentials, query parameters or fragments.',
         );
-      if (process.env.NODE_ENV === 'production' && (isLocal || url.protocol !== 'https:'))
+      }
+      if (process.env.NODE_ENV === 'production' && (isLocal || url.protocol !== 'https:')) {
         issues.push(
-          'Production AI requires a public HTTPS API endpoint. A localhost gateway runs only on your computer.'
+          'Production AI requires a public HTTPS API endpoint. A localhost gateway runs only on your computer.',
         );
+      }
     } catch {
-      issues.push('OPENAI_BASE_URL must be a valid API base URL.');
+      issues.push('Server AI base URL must be a valid API base URL.');
     }
   }
-  return { apiKey, baseURL, model: getAIModel(baseURL, apiKey), missing, issues };
+
+  return {
+    apiKey: resolved.apiKey,
+    baseURL,
+    model: resolved.model,
+    providerId: resolved.providerId,
+    missing: resolved.configurationError ? [] : missing,
+    issues,
+  };
 }
+
 export function aiConfiguration() {
   const { model, missing, issues } = configuration();
   return {
@@ -103,13 +67,15 @@ export function aiConfiguration() {
     issues,
   };
 }
+
 export function requireAIConfiguration() {
   const { apiKey, baseURL, model, missing, issues } = configuration();
-  if (missing.length)
-    throw new CaptureError(
-      'AI is not configured in this server or worker. Set OPENAI_API_KEY on the processing worker (and on this server if its processing webhook is enabled), then restart the configured service.',
-      503
-    );
   if (issues.length) throw new CaptureError(issues.join(' '), 503);
+  if (missing.length) {
+    throw new CaptureError(
+      'AI is not configured in this server or worker. Set OPENAI_API_KEY (or AI_PROVIDER_DEFAULT_API_KEY / AI_GATEWAY_API_KEY) on the processing worker and server, then restart the configured service.',
+      503,
+    );
+  }
   return { apiKey, baseURL: baseURL?.replace('//localhost:', '//127.0.0.1:'), model };
 }

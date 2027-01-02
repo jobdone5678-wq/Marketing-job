@@ -215,3 +215,42 @@ test('provider settings v2: saves encrypted credential, defaults, overrides and 
   assert.equal(removeKey.status, 200);
   assert.equal((await listProviderCredentials(USER, db)).length, 0);
 });
+
+test('provider settings v2: custom provider persists baseUrl in metadata and upserts ai_custom_providers', async () => {
+  const db = await setupDb();
+  const baseUrl = 'https://api.hub.sybil.com/v1';
+  const apiKey = 'hub_test_secret_value_1234567890';
+  const save = await putExtensionAiSettings(
+    req('PUT', {
+      mode: 'portal_byok',
+      providerId: 'custom',
+      authType: 'api_key',
+      baseUrl,
+      modelId: 'meta-llama/Llama-3.1-8B-Instruct',
+      apiKey,
+      credential: { authType: 'api_key', apiKey },
+      configVersion: 1,
+    }),
+    { db }
+  );
+  assert.equal(save.status, 200);
+  const saved = await save.json();
+  assert.equal(saved.ok, true);
+  assert.equal(saved.baseUrl, baseUrl);
+  assert.equal(JSON.stringify(saved).includes(apiKey), false);
+
+  const credential = await getProviderCredential(USER, 'custom', 'api_key', db);
+  assert.ok(credential);
+  const metadata =
+    typeof credential.non_secret_metadata === 'string'
+      ? JSON.parse(credential.non_secret_metadata)
+      : credential.non_secret_metadata;
+  assert.equal(metadata.baseUrl, baseUrl);
+
+  const customRows = await db.query(
+    `SELECT provider_id, base_url FROM public.ai_custom_providers WHERE user_id = $1 AND provider_id = 'custom'`,
+    [USER]
+  );
+  assert.equal(customRows.rows.length, 1);
+  assert.equal(customRows.rows[0].base_url, baseUrl);
+});

@@ -1,5 +1,6 @@
 import { getCatalogModels } from './catalog';
 import { detectProviderFromLegacy, getProvider } from './registry';
+import { loadCustomProviderRow } from './route-helpers';
 import {
   decryptProviderCredentialSecret,
   getFallbackPolicy,
@@ -37,8 +38,6 @@ export type TaskType =
   | 'ocr_extract'
   | 'relevance_rank'
   | 'embeddings';
-
-export type ResolutionCapability = CapabilityType;
 
 export type ProviderSelectionSource =
   | 'task_override'
@@ -606,6 +605,28 @@ async function resolveCandidate(input: {
   };
 }
 
+async function resolveCustomBaseUrlHint(input: {
+  userId: string;
+  rawProviderId: string | undefined;
+  db?: unknown;
+  legacyConfig?: UserAiProviderConfig | null;
+}): Promise<string | undefined> {
+  if (input.rawProviderId !== 'custom') return undefined;
+  const legacy =
+    input.legacyConfig !== undefined
+      ? input.legacyConfig
+      : await getLegacyConfigSafe(input.userId, input.db);
+  const legacyBase =
+    legacy &&
+    legacy.mode !== 'server' &&
+    detectProviderFromLegacy({ provider: legacy.provider, baseUrl: legacy.base_url }) === 'custom'
+      ? asString(legacy.base_url)
+      : undefined;
+  if (legacyBase) return legacyBase;
+  const customRow = await loadCustomProviderRow(input.db, input.userId, 'custom');
+  return asString(customRow?.base_url);
+}
+
 async function resolveFromTaskOverride(input: {
   userId: string;
   task: TaskType;
@@ -613,6 +634,7 @@ async function resolveFromTaskOverride(input: {
   db?: unknown;
   dnsLookup?: DnsLookupFn;
   settings: AiProviderSettings | null;
+  legacyConfig?: UserAiProviderConfig | null;
 }): Promise<ResolvedProviderEndpoint | null> {
   const overrides = await safeGetTaskOverrides(input.userId, input.db);
   const override = overrides.find(
@@ -623,6 +645,13 @@ async function resolveFromTaskOverride(input: {
   const rawModelId = asString(override.model_id);
   if (!rawProviderId && !rawModelId) return null;
 
+  const baseUrlHint = await resolveCustomBaseUrlHint({
+    userId: input.userId,
+    rawProviderId,
+    db: input.db,
+    legacyConfig: input.legacyConfig,
+  });
+
   const endpoint = await resolveCandidate({
     userId: input.userId,
     db: input.db,
@@ -630,6 +659,7 @@ async function resolveFromTaskOverride(input: {
     source: 'task_override',
     rawProviderId,
     rawModelId,
+    baseUrlHint,
     dnsLookup: input.dnsLookup,
     allowLegacySecretFallback: true,
   });
@@ -654,6 +684,7 @@ async function resolveFromSettingsDefaults(input: {
   db?: unknown;
   dnsLookup?: DnsLookupFn;
   settings: AiProviderSettings | null;
+  legacyConfig?: UserAiProviderConfig | null;
 }): Promise<ResolvedProviderEndpoint | null> {
   const settings = input.settings;
   if (!settings) return null;
@@ -667,6 +698,13 @@ async function resolveFromSettingsDefaults(input: {
       : asString(settings.default_language_model_id);
   if (!rawProviderId && !rawModelId) return null;
 
+  const baseUrlHint = await resolveCustomBaseUrlHint({
+    userId: input.userId,
+    rawProviderId,
+    db: input.db,
+    legacyConfig: input.legacyConfig,
+  });
+
   const endpoint = await resolveCandidate({
     userId: input.userId,
     db: input.db,
@@ -674,6 +712,7 @@ async function resolveFromSettingsDefaults(input: {
     source: 'provider_settings',
     rawProviderId,
     rawModelId,
+    baseUrlHint,
     dnsLookup: input.dnsLookup,
     allowLegacySecretFallback: true,
   });
@@ -892,20 +931,6 @@ export function hasFallbackConsent(
   return consented.includes(String(providerId));
 }
 
-export function assertFallbackConsent(
-  policy: AiFallbackPolicy | null | undefined,
-  providerId: string | null | undefined,
-): void {
-  if (!hasFallbackConsent(policy, providerId)) {
-    throw new ProviderResolutionError(
-      `Fallback to provider "${providerId ?? '(missing)'}" requires an enabled fallback policy and explicit consent.`,
-      'FALLBACK_CONSENT_REQUIRED',
-      403,
-      'fallback_chain',
-    );
-  }
-}
-
 async function resolveFallbackChain(input: {
   userId: string;
   task: TaskType;
@@ -982,6 +1007,26 @@ export async function resolveProviderSelection(
   }
 
   const settings = await safeGetSettings(input.userId, input.db);
+  const explicitServerMode =
+    settings?.mode === 'server' || (!settings && input.legacyConfig?.mode === 'server');
+
+  if (explicitServerMode) {
+    const primary = await resolveFromServerDefault({
+      userId: input.userId,
+      capability,
+      db: input.db,
+      dnsLookup: input.dnsLookup,
+    });
+    return {
+      ...primary,
+      task: input.task,
+      capability,
+      source: 'server_default',
+      fallbackPolicy: null,
+      fallbackChain: [],
+      model: primary.model ?? null,
+    };
+  }
 
   let primary: ResolvedProviderEndpoint | null = null;
   primary = await resolveFromTaskOverride({
@@ -991,6 +1036,7 @@ export async function resolveProviderSelection(
     db: input.db,
     dnsLookup: input.dnsLookup,
     settings,
+    legacyConfig: input.legacyConfig,
   });
   if (!primary) {
     primary = await resolveFromSettingsDefaults({
@@ -999,6 +1045,7 @@ export async function resolveProviderSelection(
       db: input.db,
       dnsLookup: input.dnsLookup,
       settings,
+      legacyConfig: input.legacyConfig,
     });
   }
   if (!primary) {

@@ -1,4 +1,4 @@
-import { resolveAuthUserId } from '@/lib/ai/ai-provider-data';
+import { getUserAiProviderConfig, resolveAuthUserId } from '@/lib/ai/ai-provider-data';
 import { checkRateLimit } from '@/lib/shared/rate-limit';
 import { getCatalogModels } from '@/lib/ai/providers/catalog';
 import {
@@ -8,6 +8,13 @@ import {
   mergeModelLists,
 } from '@/lib/ai/providers/discovery';
 import { getProvider } from '@/lib/ai/providers/registry';
+import {
+  loadCustomProviderRow,
+  parseRecordMetadata,
+  parseStoredModels,
+  resolveRouteDbClient,
+  resolveRouteId,
+} from '@/lib/ai/providers/route-helpers';
 import {
   decryptProviderCredentialSecret,
   getModelAccessMap,
@@ -29,89 +36,6 @@ function respond(request: Request, response: Response) {
 
 export function OPTIONS(request: Request) {
   return cors(request, new Response(null, { status: 204 }), corsOptions);
-}
-
-type RouteContext = {
-  params?: Promise<{ id?: string }> | { id?: string };
-  db?: unknown;
-  fetchFn?: typeof fetch;
-  dnsLookup?: any;
-};
-
-async function resolveId(context: RouteContext | undefined): Promise<string> {
-  const raw = context?.params;
-  const params = raw && typeof (raw as Promise<unknown>).then === 'function'
-    ? await (raw as Promise<{ id?: string }>)
-    : (raw as { id?: string } | undefined);
-  return typeof params?.id === 'string' ? params.id.trim() : '';
-}
-
-async function resolveDbClient(db?: unknown): Promise<any | null> {
-  if (db) return db;
-  try {
-    const mod = await import('@/lib/db/admin');
-    return mod.database();
-  } catch {
-    return null;
-  }
-}
-
-function parseRecordMetadata(record: AiProviderCredential | null): Record<string, unknown> {
-  if (!record) return {};
-  const raw = record.non_secret_metadata as unknown;
-  if (!raw) return {};
-  if (typeof raw === 'string') {
-    try {
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
-    } catch {
-      return {};
-    }
-  }
-  return typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-}
-
-function parseStoredModels(value: unknown): unknown[] {
-  if (Array.isArray(value)) return value;
-  if (typeof value === 'string') {
-    try {
-      const parsed = JSON.parse(value);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  }
-  return [];
-}
-
-async function loadCustomProviderRow(
-  db: any,
-  userId: string,
-  providerId: string,
-): Promise<Record<string, any> | null> {
-  if (!db) return null;
-  try {
-    if (typeof db.query === 'function') {
-      const result = await db.query(
-        `SELECT * FROM public.ai_custom_providers WHERE user_id = $1 AND provider_id = $2 LIMIT 1`,
-        [userId, providerId],
-      );
-      return result?.rows?.[0] ?? null;
-    }
-    if (typeof db.from === 'function') {
-      const { data, error } = await db
-        .from('ai_custom_providers')
-        .select('*')
-        .eq('user_id', userId)
-        .eq('provider_id', providerId)
-        .maybeSingle();
-      if (error || !data) return null;
-      return data as Record<string, any>;
-    }
-  } catch {
-    return null;
-  }
-  return null;
 }
 
 async function updateCustomProviderDiscovery(
@@ -199,7 +123,7 @@ export async function POST(request: Request, context?: any) {
       return respond(request, Response.json({ ok: false, error: 'Unauthorized' }, { status: 401 }));
     }
 
-    const providerId = await resolveId(options);
+    const providerId = await resolveRouteId(options);
     const definition = providerId ? getProvider(providerId) : undefined;
     if (!definition) {
       return respond(
@@ -235,6 +159,14 @@ export async function POST(request: Request, context?: any) {
         : typeof body?.base_url === 'string'
           ? body.base_url.trim()
           : '';
+    const rawBodyApiKey =
+      typeof body?.apiKey === 'string'
+        ? body.apiKey.trim()
+        : typeof body?.api_key === 'string'
+          ? body.api_key.trim()
+          : '';
+    const bodyApiKey =
+      rawBodyApiKey && !rawBodyApiKey.includes('••••') ? rawBodyApiKey : '';
     if (bodyBaseUrl && !definition.allowsCustomBaseUrl) {
       return respond(
         request,
@@ -245,8 +177,9 @@ export async function POST(request: Request, context?: any) {
       );
     }
 
-    const db = await resolveDbClient(options.db);
+    const db = await resolveRouteDbClient(options.db);
     const customRow = db ? await loadCustomProviderRow(db, userId, providerId) : null;
+    const savedConfig = await getUserAiProviderConfig(userId, options.db).catch(() => null);
 
     let credentialRecord: AiProviderCredential | null = null;
     try {
@@ -261,7 +194,11 @@ export async function POST(request: Request, context?: any) {
     let accessToken: string | undefined;
     let authType: string | undefined;
 
-    if (credentialRecord) {
+    if (bodyApiKey) {
+      apiKey = bodyApiKey;
+      accessToken = bodyApiKey;
+      authType = 'api_key';
+    } else if (credentialRecord) {
       try {
         const secret = decryptProviderCredentialSecret(credentialRecord, userId);
         apiKey = secret;
@@ -313,12 +250,20 @@ export async function POST(request: Request, context?: any) {
         : typeof metadata.base_url === 'string'
           ? metadata.base_url.trim()
           : '';
+    const savedConfigBaseUrl =
+      savedConfig &&
+      (savedConfig.provider === providerId || (providerId === 'custom' && savedConfig.mode !== 'server')) &&
+      typeof savedConfig.base_url === 'string' &&
+      savedConfig.base_url.trim()
+        ? savedConfig.base_url.trim()
+        : '';
     const baseUrl =
       bodyBaseUrl ||
       (typeof customRow?.base_url === 'string' && customRow.base_url.trim()
         ? customRow.base_url.trim()
         : '') ||
       metadataBaseUrl ||
+      savedConfigBaseUrl ||
       definition.defaultBaseUrl.trim();
 
     if (definition.requiresBaseUrl && !baseUrl) {
@@ -380,43 +325,46 @@ export async function POST(request: Request, context?: any) {
     }
 
     const discoveredModels = result.models;
-    const credentialId = credentialRecord?.id ?? null;
-    await recordVerifiedModels(
-      userId,
-      providerId,
-      discoveredModels,
-      credentialId,
-      now,
-      options.db,
-    );
-    if (
-      requestedModelId &&
-      !discoveredModels.some((model) => model.modelId === requestedModelId)
-    ) {
-      await recordModelAccess(
-        userId,
-        {
-          providerId,
-          modelId: requestedModelId,
-          credentialId,
-          accessibility: 'verified_denied',
-          accessibilitySource: 'model_discovery',
-          verifiedAt: now,
-          lastErrorCode: 'MODEL_NOT_LISTED',
-        },
-        options.db,
-      ).catch(() => null);
-    }
-
-    if (customRow) {
-      await updateCustomProviderDiscovery(
-        db,
+    const isUnsavedPreview = Boolean(bodyApiKey) && !credentialRecord;
+    const credentialId = bodyApiKey ? null : credentialRecord?.id ?? null;
+    if (!isUnsavedPreview) {
+      await recordVerifiedModels(
         userId,
         providerId,
         discoveredModels,
+        credentialId,
         now,
-        null,
+        options.db,
       );
+      if (
+        requestedModelId &&
+        !discoveredModels.some((model) => model.modelId === requestedModelId)
+      ) {
+        await recordModelAccess(
+          userId,
+          {
+            providerId,
+            modelId: requestedModelId,
+            credentialId,
+            accessibility: 'verified_denied',
+            accessibilitySource: 'model_discovery',
+            verifiedAt: now,
+            lastErrorCode: 'MODEL_NOT_LISTED',
+          },
+          options.db,
+        ).catch(() => null);
+      }
+
+      if (customRow) {
+        await updateCustomProviderDiscovery(
+          db,
+          userId,
+          providerId,
+          discoveredModels,
+          now,
+          null,
+        );
+      }
     }
 
     const combined = mergeModelLists(getCatalogModels(providerId), discoveredModels);

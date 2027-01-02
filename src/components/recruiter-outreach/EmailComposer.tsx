@@ -98,6 +98,7 @@ function EmailComposerInner({
   const [connectingGmail, setConnectingGmail] = React.useState(false);
 
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
+  const [errorCode, setErrorCode] = React.useState<string | null>(null);
   const [successMsg, setSuccessMsg] = React.useState<string | null>(null);
   const [sentUrl, setSentUrl] = React.useState<string | null>(null);
   const [draftUrl, setDraftUrl] = React.useState<string | null>(null);
@@ -126,6 +127,7 @@ function EmailComposerInner({
     setGenerating(true);
     setGenerationStatus('Loading verified profile...');
     setErrorMsg(null);
+    setErrorCode(null);
 
     try {
       const response = await fetch(
@@ -150,6 +152,7 @@ function EmailComposerInner({
         const data = await response.json();
         if (!response.ok) {
           setErrorMsg(data.error || 'Failed to generate cover letter.');
+          setErrorCode(typeof data.code === 'string' ? data.code : null);
           return;
         }
         setSubject(data.subject || '');
@@ -181,6 +184,7 @@ function EmailComposerInner({
           setErrorMsg(
             typeof parsed.error === 'string' ? parsed.error : 'Failed to generate cover letter.',
           );
+          setErrorCode(typeof parsed.code === 'string' ? parsed.code : null);
         }
       };
 
@@ -423,7 +427,26 @@ function EmailComposerInner({
           {errorMsg && (
             <div role="alert" className="border-destructive/30 bg-destructive/10 text-destructive flex items-start gap-2 rounded-[12px] border p-3 text-[12px]">
               <AlertCircle className="mt-0.5 size-4 shrink-0" />
-              <span>{errorMsg}</span>
+              <div className="flex flex-col gap-1.5">
+                <span>{errorMsg}</span>
+                {errorCode &&
+                  [
+                    'MODEL_NOT_FOUND',
+                    'PAYMENT_REQUIRED',
+                    'AUTH_FAILED',
+                    'DIRECT_PROVIDER_MODE',
+                    'AI_CONFIG_MISMATCH',
+                    'AI_NOT_CONFIGURED',
+                  ].includes(errorCode) && (
+                    <Link
+                      href="/dashboard/profile?tab=ai"
+                      className="inline-flex w-fit items-center gap-1 font-medium underline underline-offset-2 hover:opacity-80"
+                    >
+                      Open AI Provider Settings
+                      <ExternalLink className="size-3" />
+                    </Link>
+                  )}
+              </div>
             </div>
           )}
 

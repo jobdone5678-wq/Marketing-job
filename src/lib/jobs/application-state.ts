@@ -14,15 +14,6 @@ export type CandidateJobApplication = {
   appliedAt: string;
   jobState: string | null;
 };
-export type AppliedJobsResponse = {
-  candidateId: string | null;
-  candidateName: string | null;
-  requiresCandidate: boolean;
-  applications: CandidateJobApplication[];
-  total: number;
-  hasMore: boolean;
-  appliedKeys: AppliedJobKeys;
-};
 
 export function isAppliedApplication(
   status: string,

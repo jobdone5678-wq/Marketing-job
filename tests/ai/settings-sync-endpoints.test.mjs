@@ -536,7 +536,7 @@ test('AI Settings Sync & Test Connection Endpoints', async (t) => {
     }
   });
 
-  await t.test('Server Test Connection uses the selected server key and reports a chat outage', async (testCase) => {
+  await t.test('Server Test Connection rejects mismatched base URL and uses clean server key for chat outage', async (testCase) => {
     testCase.mock.method(dns, 'lookup', async () => [{ address: '8.8.8.8', family: 4 }]);
     const env = { ...process.env };
     try {
@@ -545,6 +545,17 @@ test('AI Settings Sync & Test Connection Endpoints', async (t) => {
       process.env.OPENAI_API_KEY = 'sk-proj-test';
       process.env.OPENAI_BASE_URL = 'https://stale.example/v1';
       process.env.OPENAI_MODEL = 'hy4-flash:free';
+      const mismatchReq = new Request('http://localhost/api/extension/ai/test-connection', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${USER_1}` },
+        body: JSON.stringify({ mode: 'server', baseUrl: 'https://another.example/v1' }),
+      });
+      const mismatchRes = await testConnection(mismatchReq, { db });
+      assert.equal(mismatchRes.status, 503);
+      assert.equal((await mismatchRes.json()).code, 'AI_CONFIG_MISMATCH');
+
+      delete process.env.OPENAI_BASE_URL;
+      delete process.env.OPENAI_MODEL;
       const req = new Request('http://localhost/api/extension/ai/test-connection', {
         method: 'POST',
         headers: { Authorization: `Bearer ${USER_1}` },

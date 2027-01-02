@@ -150,6 +150,26 @@ function describeValue(value: unknown): string {
 export function ProfileView() {
   const [profile, setProfile] = useState<CandidateProfileState>(DEFAULT_PROFILE);
   const [activeTab, setActiveTab] = useState<'profile' | 'skills' | 'experience' | 'screening' | 'demographics' | 'ai'>('profile');
+
+  useEffect(() => {
+    let active = true;
+    const tab = new URLSearchParams(window.location.search).get('tab');
+    if (
+      tab === 'profile' ||
+      tab === 'skills' ||
+      tab === 'experience' ||
+      tab === 'screening' ||
+      tab === 'demographics' ||
+      tab === 'ai'
+    ) {
+      void Promise.resolve().then(() => {
+        if (active) setActiveTab(tab);
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, []);
   const [demographicsConfigured, setDemographicsConfigured] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'saved' | 'unsaved' | 'saving' | 'error'>('saved');
   const [saveMessage, setSaveMessage] = useState<string>('All changes saved');

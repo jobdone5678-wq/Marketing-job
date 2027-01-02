@@ -253,7 +253,12 @@ function parseApiModelItem(
     cost.output !== null &&
     cost.input === 0 &&
     cost.output === 0;
-  const free = local || zeroPriced || /:free$/i.test(modelId) || record.is_free === true;
+  const free =
+    local ||
+    zeroPriced ||
+    /:free$/i.test(modelId) ||
+    record.is_free === true ||
+    record.unbilled === true;
 
   let contextLimit: number | null = null;
   const contextCandidate = record.context_length ?? record.contextLimit;
@@ -835,5 +840,64 @@ export async function discoverProviderModels(
     models,
     endpoint,
     discoveredAt,
+  };
+}
+
+export interface VerifyModelAvailabilityResult {
+  ok: boolean;
+  available: boolean;
+  providerId: string;
+  modelId: string;
+  endpoint?: string;
+  checkedAt: string;
+  error?: DiscoveryError;
+}
+
+/**
+ * Verifies whether a specific model ID is currently exposed by the configured
+ * provider's models endpoint. Never switches providers or exposes credentials.
+ */
+export async function verifyProviderModelAvailability(
+  input: DiscoverProviderModelsInput & { modelId: string },
+): Promise<VerifyModelAvailabilityResult> {
+  const modelId = normalizeString(input?.modelId) ?? '';
+  const providerId = normalizeString(input?.providerId) ?? '';
+  const checkedAt = new Date().toISOString();
+
+  if (!modelId) {
+    return {
+      ok: false,
+      available: false,
+      providerId,
+      modelId: '',
+      checkedAt,
+      error: {
+        code: 'MODEL_REQUIRED',
+        message: 'A model ID is required to verify availability.',
+      },
+    };
+  }
+
+  const discovery = await discoverProviderModels(input);
+  if (!discovery.ok) {
+    return {
+      ok: false,
+      available: false,
+      providerId: discovery.providerId,
+      modelId,
+      endpoint: discovery.endpoint,
+      checkedAt: discovery.discoveredAt,
+      error: discovery.error,
+    };
+  }
+
+  const available = discovery.models.some((entry) => entry.modelId === modelId);
+  return {
+    ok: true,
+    available,
+    providerId: discovery.providerId,
+    modelId,
+    endpoint: discovery.endpoint,
+    checkedAt: discovery.discoveredAt,
   };
 }

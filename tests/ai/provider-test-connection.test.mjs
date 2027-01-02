@@ -663,4 +663,30 @@ test('provider-aware test-connection endpoint', async (t) => {
     assert.equal(stub.requests[0].headers.get('authorization'), `Bearer ${plaintext}`);
     assert.equal(JSON.stringify(body).includes(plaintext), false);
   });
+
+  await t.test('surfaces safe redacted upstream error detail on HTTP 429', async () => {
+    const userId = await createUser(db);
+    const secret = 'hub_secret_value_should_never_leak';
+    const result = await testAiConnection(
+      makeRequest(userId, {
+        mode: 'portal_byok',
+        providerId: 'custom',
+        baseUrl: 'https://api.hub.sybil.com/v1',
+        modelId: 'meta-llama/Llama-3.1-8B-Instruct',
+        apiKey: secret,
+      }),
+      {
+        db,
+        dnsLookup: PUBLIC_DNS,
+        fetchFn: async () =>
+          errorResponse(429, `Free capacity is full right now for key ${secret}`),
+      },
+    );
+    assert.equal(result.status, 429);
+    const body = await result.json();
+    assert.equal(body.ok, false);
+    assert.match(body.error, /Free capacity is full right now/);
+    assert.equal(body.error.includes(secret), false);
+    assert.equal(body.error.includes('[REDACTED_KEY]'), true);
+  });
 });

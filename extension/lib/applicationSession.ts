@@ -115,7 +115,3 @@ export function getOrRotateApplicationSession(params: {
   sessions.set(params.tabId, created);
   return created;
 }
-
-export function clearApplicationSession(tabId: number): void {
-  sessions.delete(tabId);
-}

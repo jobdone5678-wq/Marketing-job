@@ -485,3 +485,29 @@ test('prose generation preserves provider status after bounded retries', async (
     assert.equal(providerCalls.length, attempts);
   }
 });
+
+test('prose generation allows open-ended approach questions and includes confirmed resume workHistory', async () => {
+  assert.equal(
+    fieldSafety.isAutofillProse('What is the key to a high-performing Implementation team?'),
+    true,
+  );
+  assert.equal(
+    fieldSafety.isAutofillProse('Will you now or in the future require visa sponsorship?'),
+    false,
+  );
+  const { call, candidate, providerCalls } = fixture();
+  candidate.confirmed_facts = {
+    employment_history: [
+      { employer: 'Acme SaaS', title: 'Implementation Lead', start: '2021-01', end: '2024-06' },
+    ],
+  };
+  const res = await call('POST', activeToken, {
+    candidateId,
+    fieldLabel: 'What is the key to a high-performing Implementation team?',
+    fieldType: 'textarea',
+    ...job,
+  });
+  assert.equal(res.status, 200);
+  assert.match(providerCalls[0].messages[0].content, /Acme SaaS/);
+  assert.match(providerCalls[0].messages[0].content, /Implementation Lead/);
+});

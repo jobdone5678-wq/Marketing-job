@@ -448,3 +448,80 @@ test('usage cost: known catalog pricing calculates USD, unknown pricing stays nu
   assert.equal(unknown.estimatedCostUsd, null);
   assert.equal(unknown.modelFound, false);
 });
+
+test('resolver: server mode ignores stale overrides/defaults and custom overrides fall back to stored baseUrl', async () => {
+  const restoreEnv = saveEnv();
+  const db = await setupDb();
+  try {
+    for (const k of ENV_KEYS) delete process.env[k];
+    process.env.AI_PROVIDER = 'openrouter';
+    process.env.OPENAI_BASE_URL = 'https://openrouter.ai/api/v1';
+    process.env.OPENAI_API_KEY = 'sk-or-v1-server-env-test-key';
+    process.env.OPENAI_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b:free';
+
+    const customBase = 'https://custom-compat.example.test/v1';
+    await saveCredential(db, 'custom', 'https://custom-compat.example.test', 'custom-secret-key');
+    await db.query(
+      `INSERT INTO public.ai_custom_providers (user_id, label, provider_id, api_style, base_url)
+       VALUES ($1, 'Custom', 'custom', 'openai-compatible', $2)`,
+      [USER, customBase]
+    );
+    await upsertProviderSettings(
+      USER,
+      {
+        mode: 'portal_byok',
+        default_language_provider_id: 'custom',
+        default_language_model_id: 'custom-model-id',
+      },
+      db
+    );
+    await saveTaskOverride(
+      USER,
+      {
+        task: 'autofill_plan',
+        capability: 'language',
+        provider_id: 'custom',
+        model_id: 'custom-override-model',
+      },
+      db
+    );
+
+    const byokCustom = await resolveProviderSelection({
+      userId: USER,
+      task: 'autofill_plan',
+      db,
+      dnsLookup: PUBLIC_DNS,
+    });
+    assert.equal(byokCustom.source, 'task_override');
+    assert.equal(byokCustom.providerId, 'custom');
+    assert.equal(byokCustom.modelId, 'custom-override-model');
+    assert.equal(byokCustom.baseUrl, customBase);
+    assert.equal(byokCustom.apiKey, 'custom-secret-key');
+
+    await upsertProviderSettings(
+      USER,
+      {
+        mode: 'server',
+        default_language_provider_id: 'custom',
+        default_language_model_id: 'custom-model-id',
+      },
+      db
+    );
+
+    const serverSelection = await resolveProviderSelection({
+      userId: USER,
+      task: 'autofill_plan',
+      db,
+      dnsLookup: PUBLIC_DNS,
+    });
+    assert.equal(serverSelection.source, 'server_default');
+    assert.equal(serverSelection.providerId, 'openrouter');
+    assert.equal(serverSelection.baseUrl, 'https://openrouter.ai/api/v1');
+    assert.equal(serverSelection.modelId, 'nvidia/nemotron-3-ultra-550b-a55b:free');
+    assert.equal(serverSelection.apiKey, 'sk-or-v1-server-env-test-key');
+    assert.deepEqual(serverSelection.fallbackChain, []);
+  } finally {
+    restoreEnv();
+    await db.close?.();
+  }
+});

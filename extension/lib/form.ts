@@ -44,13 +44,6 @@ export function markUserEdited(el: Element): void {
   confirmedUnchecked.delete(el);
 }
 
-/** Clears the user-edited flag on a DOM control (for explicit test or session resets). */
-export function clearUserEdited(el: Element): void {
-  userEditedControls.delete(el);
-  const fp = elementFingerprints.get(el);
-  if (fp) userEditedFingerprints.get(el.ownerDocument)?.delete(fp);
-}
-
 /** Returns true when a DOM control (or its stable fingerprint across re-renders) was manually edited or cleared. */
 export function isUserEdited(el: Element, fingerprint?: string): boolean {
   if (userEditedControls.has(el)) return true;
@@ -668,9 +661,11 @@ function uploadInputs(doc: Document) {
         .normalize('NFD').replace(/\p{M}/gu, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ');
       const isAutofillDropzone =
         !input.required &&
-        !input.id &&
+        !/systemfield_resume/i.test(input.id) &&
         !input.name &&
-        Boolean(input.closest('[class*="autofill-pane" i], [class*="autofillPane" i]'));
+        Boolean(
+          input.closest('[class*="autofill-pane" i], [class*="autofillPane" i], [class*="autofill" i][class*="drop" i], [data-testid*="autofill" i]'),
+        );
       const resume = !isAutofillDropzone &&
         /\b(?:resume|curriculum vitae|cv|lebenslauf)\b/i.test(label) &&
         !/\b(?:cover letter|coverletter|references?|transcript|portfolio)\b/i.test(label);
@@ -685,7 +680,7 @@ function uploadInputs(doc: Document) {
         trigger instanceof HTMLButtonElement && trigger.type === 'button' && !trigger.disabled &&
         !isHidden(trigger) && /upload|attach|choose file|select file|datei hinzufügen/i.test(trigger.textContent ?? '')
       ) return true;
-      for (let box = input.parentElement, depth = 0; box && depth < 3; box = box.parentElement, depth++) {
+      for (let box = input.parentElement, depth = 0; box && depth < 5; box = box.parentElement, depth++) {
         if (box.matches('form, body')) break;
         if (box.querySelectorAll('input[type="file"]').length > 1) break;
         const buttons = Array.from(box.querySelectorAll<HTMLButtonElement>('button')).filter(
@@ -864,7 +859,7 @@ export async function attachSavedResumeVerified(
   const initial = check();
   if (initial) return initial;
 
-  const budget = input.isConnected ? Math.min(timeoutMs, 450) : timeoutMs;
+  const budget = input.isConnected ? Math.min(timeoutMs, 1200) : timeoutMs;
   const deadline = Date.now() + budget;
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 80));

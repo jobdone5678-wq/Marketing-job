@@ -10,13 +10,6 @@
 
 export type CircuitState = 'closed' | 'open' | 'half_open';
 
-export interface CheckResult {
-  allowed: boolean;
-  state: CircuitState;
-  failures: number;
-  cooldown_until?: string; // ISO only present when state === 'open'
-}
-
 /**
  * Call provider_circuit_check via db.rpc; fall through to "allowed" when
  * the RPC is missing / errors or data is malformed.
